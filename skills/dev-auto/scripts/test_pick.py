@@ -36,13 +36,16 @@ M, H = "gpt-6.2-sol:medium", "gpt-6.2-sol:high"
 assert x("plus", plus, M, [M, M, M], 0, 0) is None
 assert x("plus", plus, H, [M, M, M], 0, 0) == "capacity 3 + 2 over 4"
 assert x("plus", plus, M, [], 95, 0).startswith("5-hour 95%")
-assert x("plus", plus, H, [], 0, 97) == "weekly 97%: gpt-6.2-sol medium only"
-assert x("plus", plus, M, [M, M], 0, 90) == "weekly 90%: one ticket at a time"
+# Operator 2026-11-28: Codex runs any effort until 100% weekly, one worker per account from one_ticket on.
+assert x("plus", plus, H, [], 0, 98) is None
+assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
+assert x("plus", plus, M, [M], 0, 90) == "weekly 90%: one worker until the weekly limit"
 assert x("plus", plus, "gpt-6.2-luna:low", [], 0, 0).startswith("no weight")
-# Pro Lite: no caps until 97% weekly, then one Sol worker.
-assert x("prolite", lite, H, [M] * 20, 99, 96) is None
-assert x("prolite", lite, H, [], 0, 97) is None
-assert x("prolite", lite, M, [M], 0, 97) == "weekly 97%: one gpt-6.2-sol worker only"
+# Pro Lite: no caps until 100% weekly (operator 2026-11-28).
+assert x("prolite", lite, H, [M] * 20, 99, 89) is None  # no caps below one_ticket
+assert x("prolite", lite, M, [M], 0, 97) == "weekly 97%: one worker until the weekly limit"
+assert x("prolite", lite, M, [], 0, 97) is None
+assert x("prolite", lite, M, [M], 0, 100) == "weekly 100%: one gpt-6.2-sol worker only"
 # Exercise the CLI against an isolated account, hold file and read-only Orca fixture.
 with TemporaryDirectory() as temp:
     root = Path(temp)
@@ -82,11 +85,11 @@ with TemporaryDirectory() as temp:
 # Bug 2: starts and restarts skip an account nearly out (under 10% of 5 hours or 5% of the week left).
 accounts = {"account": [dict(id=i, label=i, agent="codex", plan=p, host="local", enabled=True)
                         for i, p in (("ais", "plus"), ("lite", "prolite"), ("free", "plus"))]}
-use = {"ais": (91, 10), "lite": (0, 97), "free": (20, 20)}
+use = {"ais": (91, 10), "lite": (0, 100), "free": (20, 20)}
 seat = lambda model: pick.pick(accounts, "codex", model, "medium", "local", 0, holds=[])
 with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     chosen, why = seat("gpt-6.2-astra")
-    assert chosen["id"] == "free" and why == ["lite: weekly 97%: under 5% left", "ais: 5-hour 91%: under 10% left"], why
+    assert chosen is None and why == ["lite: limit reached (5-hour 0%, weekly 100%)", "ais: 5-hour 91%: under 10% left", "free: no weight for gpt-6.2-astra:medium in limits.toml"], why
     use["lite"] = (99, 50)  # Pro Lite has no 5-hour window to run out of
     # Operator 2026-11-23: Astra goes to Pro Lite before any Plus seat; Sol keeps Plus first, Pro Lite last.
     assert seat("gpt-6.2-astra")[0]["id"] == "lite"
@@ -113,6 +116,29 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         assert pick.pick(fleet, *route, 8000, holds=[])[0]["id"] == "ais"
         paired = {"account": [dict(cfg_row, host="other")]}
         assert pick.pick(paired, *route[:3], "other", 1400, holds=[])[0]["id"] == "ais"
+
+        # A reading taken after the limit hit that shows the window open again clears the record;
+        # an older reading, or a newer one still at the limit, does not.
+        saved = lambda: json.loads((Path(temp) / "usage-handoffs.json").read_text())["local"]
+        pick.record_usage_handoff(fleet, "local", "ais", 2000, "weekly limit")
+        assert saved()["ais"] == {"until": 8000, "window": "weekly", "at": 2000}
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free"  # the reading is from 990
+        readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (97, 8000, "weekly")])
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free" and "ais" in saved()
+        assert pick.coordinator(fleet, "local", 2100, "ais")["id"] == "free"
+        readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (0, 8000, "weekly")])
+        assert pick.coordinator(fleet, "local", 2100, "ais") is None and "ais" not in saved()
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "ais"
+        # A second hit on a recorded account moves `at`, so the reading between the two hits is stale again.
+        pick.record_usage_handoff(fleet, "local", "ais", 2200, "weekly limit")
+        readings["codex", "ais"] = (2250, [(10, 2500, "five_hour"), (0, 8000, "weekly")])
+        pick.record_usage_handoff(fleet, "local", "ais", 2300, "5-hour limit")
+        assert saved()["ais"] == {"until": 8000, "window": "weekly", "at": 2300}
+        assert pick.pick(fleet, *route, 2400, holds=[])[0]["id"] == "free"
+        # Records written before `at` existed keep blocking until their window resets.
+        (Path(temp) / "usage-handoffs.json").write_text(json.dumps({"local": {"ais": {"until": 8000, "window": "weekly"}}}))
+        readings["codex", "ais"] = (2500, [(0, 1200, "five_hour"), (0, 8000, "weekly")])
+        assert pick.pick(fleet, *route, 2600, holds=[])[0]["id"] == "free"
 
 # Coordinator: keep the selected Codex account while under its handoff point, else switch.
 row = {"id": "a", "label": "a", "agent": "codex", "plan": "plus"}

@@ -34,13 +34,13 @@ handoff_5h = 97
 # continues in a fresh session on another account.
 [codex.plus]
 capacity = 4            # weights below; e.g. 4 medium, or 2 high, or 1 high + 2 medium
-weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2, "gpt-6.2-astra:medium" = 2, "gpt-6.2-astra:high" = 2 }
+weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # operator 2026-11-27: gpt-6.2-astra reviewers run only on myatminkhinkhin09112006 (Pro Lite)
 handoff_5h = 95
 
 [codex.prolite]         # no 5-hour limit, no session cap
-weekly_handoff = 97     # at 97% weekly: every working session hands off to another account,
+weekly_handoff = 100    # operator 2026-11-28: run until the weekly limit; at 100% weekly: every working session hands off to another account,
 weekly_single_sol = true  # then only one gpt-6.2-sol worker (any effort) runs here at a time
-prefer_models = ["gpt-6.2-astra"]  # operator 2026-11-23: gpt-6.2-astra starts go here before any Plus account
+prefer_models = ["gpt-6.2-astra"]  # operator 2026-11-27: Astra 6.2 medium reviewers replace Opus for Codex-coded tickets, only on this account
 
 [grok]
 weekly_stop = 85        # new starts stop here, and live workers are due for handoff
@@ -50,4 +50,4 @@ weekly_stop = 85        # new starts stop here, and live workers are due for han
 [weekly]
 one_ticket = 90         # one ticket at a time: its coder and reviewer
 claude_sonnet_only = 97
-codex_sol_medium_only = 97
+codex_sol_medium_only = 100  # operator 2026-11-28: Codex runs any effort until 100% weekly

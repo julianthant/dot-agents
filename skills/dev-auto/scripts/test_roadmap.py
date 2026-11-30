@@ -371,6 +371,50 @@ class Roadmap(unittest.TestCase):
                 tick.SNAPSHOT.with_name("starts.sqlite").unlink()
                 self.assertEqual((live["stage"], live["status"]), (0, status))
 
+    def test_a_live_worker_whose_turn_ended_is_idle_not_unavailable(self):
+        # After an Orca restart a resumed worker reads live + done; the card says what the ticket waits for.
+        idle = {"projection": {"stage": {"activity": "done"}, "liveness": {"verdict": "live"}}}
+        live, _ = self.live_rows(idle)
+        self.assertEqual((live["stage"], live["status"], live["warning"]), (0, "idle", False))
+        tick.SNAPSHOT.with_name("starts.sqlite").unlink()
+        self.heads = "green refs/heads/task/lane/1\n"
+        self.runs({"head_branch": "task/lane/1", "head_sha": "green", "event": "push",
+                   "status": "completed", "conclusion": "success"})
+        self.full()
+        with self.local_worker(idle, stage="Merging", sha="green"):
+            live = roadmap.render()["issues"][0]["now"]
+        self.assertEqual((live["stage"], live["status"], live["warning"]), (3, "waiting for PR", False))
+        tick.SNAPSHOT.with_name("starts.sqlite").unlink()
+        question = [{"type": "question", "thread_id": "q1", "from_handle": "dispatch:ctx_coder", "read": 1}]
+        with self.local_worker(idle, mail=question):
+            self.assertEqual(roadmap.render()["issues"][0]["now"]["status"], "needs you")
+
+    def test_the_card_stage_follows_the_review_row(self):
+        done = {"dispatchStatus": "completed", "workerState": "succeeded"}
+        waiting = {"projection": {"stage": {"activity": "waiting"}, "liveness": {"verdict": "live"}}}
+        green = {"head_branch": "task/lane/1", "head_sha": "new", "event": "push",
+                 "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "success"}
+        cases = (
+            # A coder still fixing stays at Coding although its new head is green.
+            ("Fixing", "old", green, waiting, (0, "needs you", False)),
+            ("Fixing", "new", green, done, (0, "finished", False)),
+            ("Fixing", "old", dict(green, status="in_progress", conclusion=None), done, (1, "CI running", False)),
+            # A row held for the operator stays at Review, with or without a pushed, green head.
+            ("Needs you", "new", green, done, (2, "needs you", False)),
+            ("Needs you", None, None, done, (2, "needs you", False)),
+            ("Needs you", "new", dict(green, conclusion="failure"), done, (2, "needs you · CI failed", True)),
+            ("Reviewing", "new", green, done, (2, "waiting for review", False)),
+        )
+        self.heads = "new refs/heads/task/lane/1\n"
+        for phase, sha, run, worker, expected in cases:
+            with self.subTest(phase=phase, sha=sha, run=run):
+                self.runs(*([run] if run else []))
+                self.full()
+                with self.local_worker(worker, stage=phase, sha=sha):
+                    live = roadmap.render()["issues"][0]["now"]
+                tick.SNAPSHOT.with_name("starts.sqlite").unlink()
+                self.assertEqual((live["stage"], live["status"], live["warning"]), expected)
+
     def test_a_red_pr_without_a_worker_still_warns_at_the_pr_stage(self):
         self.warm()
         state = json.loads(roadmap.STATE.read_text())

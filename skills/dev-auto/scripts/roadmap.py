@@ -227,7 +227,7 @@ def live_workers(numbers):
         for sender, threads in questions.items():
             worker = active[sender]
             # Only consult mail when the question could change the projected status.
-            if worker_status(worker) != "worker state unavailable":
+            if worker_status(worker) not in ("worker state unavailable", "idle"):
                 continue
             try:
                 inbox = tick.runtime("orchestration", "inbox", "--terminal", sender, "--limit", "500", "--full")["messages"]
@@ -252,7 +252,15 @@ def worker_status(worker):
     activity = (projection.get("stage") or {}).get("activity")
     if {"input", "approval"}.intersection(attention) or activity == "waiting" or worker.get("operatorQuestion"):
         return "needs you"
-    return "working" if activity == "working" else "worker state unavailable"
+    if activity == "working":
+        return "working"
+    # A live pane whose turn ended (also how a worker resumed after an Orca restart reads) waits for the tick.
+    if activity == "done" and (projection.get("liveness") or {}).get("verdict") == "live":
+        return "idle"
+    return "worker state unavailable"
+
+
+QUIET = ("finished", "no worker", "idle")  # the ticket, not the worker, says what happens next
 
 
 def branch_heads():
@@ -308,27 +316,33 @@ def now_rows(snap, state):
             stage = 3
             if pr_failed:
                 warning = True
-                status = "PR checks failing" if status in ("finished", "no worker") else status + " · PR checks failing"
-            elif status in ("finished", "no worker"):
+                status = "PR checks failing" if status in QUIET else status + " · PR checks failing"
+            elif status in QUIET:
                 status = "PR checks running" if pr["checks"] == "running" else "PR checks green"
         elif head and head == reviewed and phase == "Merging":
             stage = 3
-            if status in ("finished", "no worker"):
+            if status in QUIET:
                 status = "waiting for PR"
+        elif phase == "Needs you":
+            # The row is held for the operator after its push: the card stays at Review whatever task CI shows.
+            stage = 2
+            if ci_failed:
+                warning = True
+                status += " · CI failed"
         elif ci_complete and not ci_failed:
-            stage = 0 if phase == "Fixing" and reviewed == head else 2
-            if stage == 2 and status in ("finished", "no worker"):
+            stage = 0 if phase == "Fixing" else 2
+            if stage == 2 and status in QUIET:
                 status = "waiting for review"
-        elif head and not (phase == "Fixing" and reviewed == head and status == "working"):
+        elif head and not (phase == "Fixing" and reviewed == head and (status == "working" or not ci_failed)):
             stage = 1
             if ci_failed:
                 warning = True
-                status = "CI failed" if status in ("finished", "no worker") else status + " · CI failed"
-            elif status in ("finished", "no worker"):
+                status = "CI failed" if status in QUIET else status + " · CI failed"
+            elif status in QUIET:
                 status = "CI running" if run else "waiting for CI"
         else:
             stage = 0
-        if t["blockers"] and all(worker_status(worker) in ("stopped", "finished") for _, worker in candidates):
+        if t["blockers"] and all(worker_status(worker) in ("stopped", "finished", "idle") for _, worker in candidates):
             status = "parked on " + ", ".join(f"#{blocker}" for blocker in t["blockers"])
             warning = ci_failed or pr_failed
             if ci_failed:

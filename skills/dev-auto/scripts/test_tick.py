@@ -1111,7 +1111,8 @@ def followup_worker(dispatch, terminal, *, task="task", previous="coder"):
 
 def followup_replies(dispatch, terminal="coder-pane", *, previous="coder", delivery="follow_up"):
     return [{"delivery": delivery, "followUpOf": previous, "dispatchId": dispatch},
-            followup_worker(dispatch, terminal, previous=previous)]
+            followup_worker(dispatch, terminal, previous=previous),
+            *([] if delivery == "follow_up" else [{"delivery": None}])]  # the brief mailed after a relaunch
 
 
 # Successful mail and lost-receipt recovery both record the merger before publishing its card.
@@ -1124,10 +1125,15 @@ for lost_receipt in (False, True):
         original = dict(account="coder-seat", label="coder-seat", host="local", agent="codex",
                         model="gpt-6.2-sol", effort="medium", at=123)
         holds.write_text(json.dumps({"old-pane": original}))
-        tasks = []
+        tasks, mailed = [], []
 
         def reply(*args):
             match args[:2]:
+                case "orchestration", "send" if "dispatch:merger" in args:
+                    # A reopened Codex session drops the pasted brief: the merger is mailed it as well.
+                    assert "#41: Merging" in args and "Land the approved change" in args[args.index("--body") + 1]
+                    mailed.append(args)
+                    return {"delivery": None}
                 case "orchestration", "send":
                     assert "dispatch:coder" in args and "#41: Merging" in args
                     tasks.append({"id": "task", "run_id": "run", "created_at": "2026-11-23 08:00:01",
@@ -1158,7 +1164,7 @@ for lost_receipt in (False, True):
                     tick.review_step(db, "run", [], ticket, state, [verdict])
                 holds.write_text("{}")  # the old pane closed and its hold was pruned before recovery
             tick.review_step(db, "run", [], ticket, state, [verdict])
-        assert len(tasks) == 1
+        assert len(tasks) == 1 and len(mailed) == (0 if lost_receipt else 1)
 
 
 ticket, state = review_fixture()
@@ -1179,8 +1185,11 @@ with patch.object(tick, "green_report", return_value=sha), \
     cli.side_effect = followup_replies("landing", delivery="reopened")
     tick.review_step(db, "run", [], ticket, state, [recorded, verdict])
     assert card.call_args.args[1] == "Merging"
-    spec = cli.call_args_list[-2].args[-1]
+    spec = cli.call_args_list[-3].args[-1]
     assert "auto-merge" in spec and "Closes #41" in spec
+    # The reopened session may have dropped that brief, so the new Dispatch is mailed it as well.
+    mailed = cli.call_args_list[-1].args
+    assert "dispatch:landing" in mailed and mailed[-1].endswith(spec)
 
 # Every task PR lands on the repository's trunk, whatever base the ticket recorded (feature branches are gone).
 for repo, trunk in (("hr-relay", "development"), ("dot-agents", "main")):
@@ -1487,6 +1496,33 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
                        {"worktree": {"id": "tree", "path": "/fixture", "branch": "refs/heads/task/ui/header"}}]
     tick.review_tick(args, sqlite3.connect(":memory:"))
     assert step.call_args.args[-2]["expected"] == "coder"
+
+# A ticket with an unusable Reviewer line is reported to the Run once; the phase stays green for the others.
+with sqlite3.connect(":memory:") as db:
+    ticket, state = review_fixture()
+    other = dict(ticket, number=42)
+    for number in (41, 42):
+        tick.review_state(db, "run", number)
+        tick.save_review(db, "run", number, dict(state, host="local"))
+    stepped, sends = [], []
+
+    def step(db, run, actor, ticket, *rest, **kw):
+        if ticket["number"] == 41:
+            tick.review_route("Coder: codex / gpt-6.2-sol / high\nReviewer: antigravity / gemini-4-neon-xhigh / xhigh")
+        stepped.append(ticket["number"])
+
+    def cli(*args):
+        if args[1] == "send":
+            sends.append(args)
+        return {"messages": [], "tasks": []}
+
+    with patch.object(tick, "supervisor", return_value=([], "run")), \
+            patch.object(tick, "tickets", return_value=[ticket, other]), patch.object(tick, "review_step", step), \
+            patch.object(tick, "runtime", side_effect=cli), patch.object(tick, "log"):
+        for _ in range(2):
+            tick.review_tick(SimpleNamespace(issue=None, coder=None), db)
+    assert stepped == [42, 42] and len(sends) == 1
+    assert "#41: reviewer route" in sends[0] and "run:run" in sends[0]
 
 # An uncertain reservation is isolated to its ticket.
 with sqlite3.connect(":memory:") as db:
@@ -1831,7 +1867,7 @@ with sqlite3.connect(":memory:") as db:
 def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncertain=False, remote_race=False,
                   released_projection=False, release_race=False,
                   release_unknown=False, ticks=1, card_fails=False, send_lost=False, rewritten=False, pre_upgrade=None,
-                  rollback=False, remote_worker=False):
+                  rollback=False, remote_worker=False, request_ids=False):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -1935,7 +1971,9 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
                         {"kind": "terminal", "role": "agent", "action": "reused", "id": terminal}]}}
         if args[:2] == ("orchestration", "worker-release"):
             if release_uncertain and args[3] == "ctx_review":
-                return {"state": "release_pending", "reason": pending}
+                # Orca stamps every refused call with a fresh request id (#1066: 156 notices for one state).
+                return {"state": "release_pending",
+                        "reason": f"request {tick.uuid.uuid4()} refused" if request_ids else pending}
             if release_unknown and args[3] == "ctx_review":
                 # After a restart the recorded handle no longer resolves; the CLI exits 1 for release_unknown.
                 raise tick.OrcaError('orca orchestration failed: {"ok": true, "result": {"state": "release_unknown"}}')
@@ -2061,6 +2099,7 @@ for scenario in ({}, {"remote_worker": True}, {"merged": False}, {"dirty": True}
                  {"release_uncertain": True}, {"remote_race": True}, {"release_unknown": True},
                  {"release_uncertain": True, "ticks": 2}, {"release_uncertain": True, "ticks": 3, "card_fails": True},
                  {"release_uncertain": True, "ticks": 3, "send_lost": True},
+                 {"release_uncertain": True, "ticks": 3, "request_ids": True},
                  {"release_uncertain": True, "ticks": 3, "send_lost": True, "rewritten": True},
                  {"release_uncertain": True, "dirty": True, "ticks": 2, "rollback": True},
                  *({"release_uncertain": True, "ticks": 3, "pre_upgrade": pre_upgrade}
@@ -2109,6 +2148,8 @@ assert tick.screen_limit(CLAUDE_AT_LIMIT, {"agent": "claude", "model": "claude-o
 assert tick.screen_limit(CLAUDE_AT_LIMIT[:2], {"agent": "claude", "model": "claude-opus-5-5"}).startswith("⎿  You've hit")
 assert tick.screen_limit(CLAUDE_WORKING, {"agent": "claude", "model": "claude-opus-5-5"}) is None
 assert [l for l in CODEX_NEAR_LIMIT if tick.NEAR_LIMIT.match(l)] == CODEX_NEAR_LIMIT[1:2] + CODEX_NEAR_LIMIT[-1:]
+assert not tick.NEAR_LIMIT.match("⚠ Heads up, you have less than 25% of your 5h limit left. Run /status for a breakdown.")
+assert not tick.NEAR_LIMIT.match("  ⚠ 5h limit: only 24% left · resets at 5:57 PM")
 assert tick.card_agent("coder gpt-6.2-astra medium @jzaw", False, "x2") == "coder gpt-6.2-astra medium @x2"
 assert tick.card_agent("coder m e @a · reviewer m e @b", True, "c") == "coder m e @a · reviewer m e @c"
 
@@ -2157,6 +2198,8 @@ class Fleet:
         self.follow_retried = False  # Orca retried the follow-up Task; its newest attempt has no followUpOf
         self.follow_terminal = "term_follow"  # the fresh pane Orca starts a follow-up in; None before its worker record
         self.tickets_error = None
+        self.cfg = None  # accounts.toml rows, when a test needs labels
+        self.closed = False  # the issue has left the Project's open tickets
         self.receipts = {}  # Orca's recorded receipts by request id
         self.db = sqlite3.connect(":memory:")
 
@@ -2351,12 +2394,12 @@ class Fleet:
         self.events.clear()
         seat = lambda cfg, *route, now=None: (
             (next(({"id": s, "label": s} for s in self.seats if s in [r["id"] for r in cfg["account"]]), None), ["full"]))
-        cfg = {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
+        cfg = self.cfg or {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
         out = io.StringIO()
         with patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", self.orca), \
                 patch.object(tick, "command", self.git), \
-                patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[self.ticket]), patch.object(tick, "review_card", record), \
+                patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
                 patch.object(pick, "main", return_value=0) as self.pick_main, patch.object(pick, "due", return_value=[]), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
@@ -3370,6 +3413,58 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") not in f.tick(1) and f.sent() == []
     assert not f.db.execute("SELECT * FROM watch").fetchall()
 
+# An Orca restart resumes the worker in a new pane: the review row, watch row and hold follow the Dispatch,
+# and a hold the picker pruned with the old pane is rebuilt from the seat on the card.
+for pruned in (False, True):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        f.cfg = {"account": [{"id": "jzaw", "label": "jzaw", "host": "local", "agent": "codex"}, {"id": "x2"}]}
+        tick.review_state(f.db, "run", 553)
+        tick.save_review(f.db, "run", 553, {"coder": "ctx_coder", "expected": "ctx_coder", "coder_terminal": "term_coder"})
+        f.tick()
+        before = json.loads(f.db.execute("SELECT state FROM watch WHERE terminal='term_coder'").fetchone()[0])
+        f.terminal = "term_resumed"
+        if pruned:
+            f.holds.write_text("{}")
+        f.tick(1)
+        assert tick.review_state(f.db, "run", 553)["coder_terminal"] == "term_resumed"
+        rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+        assert list(rows) == ["term_resumed"] and json.loads(rows["term_resumed"])["since"] == before["since"]
+        held = json.loads(f.holds.read_text())
+        assert list(held) == ["term_resumed"] and held["term_resumed"]["account"] == "jzaw"
+        assert ("hold restored" in f.lines[0]) == pruned and f.sent() == []
+        if pruned:
+            assert (held["term_resumed"]["agent"], held["term_resumed"]["model"]) == ("codex", "gpt-6.2-astra")
+
+# A limit seen while the ticket is held at Needs you is still recorded against the account, once.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    tick.review_state(f.db, "run", 553)
+    tick.save_review(f.db, "run", 553, {"coder": "ctx_coder", "coder_terminal": "term_coder", "stage": "Needs you"})
+    assert ("orchestration", "worker-stop") not in f.tick()
+    assert f.usage_handoff.call_args.args[1:4] == ("local", "jzaw", f.now)
+    f.tick(1)
+    f.usage_handoff.assert_not_called()
+
+# A failed Dispatch whose issue has closed is settled: nothing is read from its removed worktree or restarted.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp)
+    f.tick()  # the handoff request leaves a watch row
+    f.checkpoint_failure()
+    f.closed = True
+    calls = f.tick(1)
+    assert ("worktree", "show") not in calls and ("orchestration", "worker-start") not in calls
+    assert "issue closed" in f.lines[0] and not f.db.execute("SELECT * FROM watch").fetchall()
+    assert f.db.execute("SELECT dispatch FROM watch_replaced").fetchall() == [("ctx_coder",)]
+    assert f.tick(1).count(("orchestration", "worker-show")) == 0
+
+# A dispatched worker Orca reports as stop_unknown has no pane to read.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.state = "stop_unknown"
+    assert ("terminal", "read") not in f.tick() and f.sent() == []
+    assert not f.db.execute("SELECT * FROM watch").fetchall()
+
 # A Project lookup failure after the coordinator check still logs one structured watch line, then fails the tick.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp)
@@ -3403,6 +3498,9 @@ with TemporaryDirectory() as tmp:
     with patch.object(tick, "SNAPSHOT", root / "issues.json"), \
             patch.object(tick, "supervisor", return_value=(["--from", args.anchor, "--run", args.run], args.run)) as bind, \
             patch.object(tick, "fleet_workers", return_value=iter([{"dispatchId": "ctx_existing"}])) as roster, \
+            patch.object(tick, "runtime", side_effect=lambda *a: (
+                {"run": {"id": args.run, "coordinator_handle": args.anchor}} if a[1] == "run-show"
+                else {"truncated": False, "terminals": [{"handle": args.anchor}]})), \
             patch.object(tick, "watch_tick", phase("watch")), patch.object(tick, "review_tick", phase("review")), \
             patch.object(tick, "close_tick", phase("close")), patch.object(tick, "fill_tick", phase("fill")), \
             patch.object(tick, "full_run_tick", phase_full := Mock()), \
@@ -3489,7 +3587,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     def orca(*args):
         return {("orchestration", "inbox"): {"messages": []}, ("orchestration", "task-list"): {"tasks": []},
                 ("worktree", "list"): {"worktrees": [], "truncated": False},
-                ("terminal", "list"): {"terminals": [], "truncated": False}}[args[:2]]
+                ("orchestration", "run-show"): {"run": {"id": options.run, "coordinator_handle": options.anchor}},
+                ("terminal", "list"): {"terminals": [{"handle": options.anchor}], "truncated": False}}[args[:2]]
 
     for target, name, value in ((tick, "SNAPSHOT", root / "issues.json"), (tick, "FULL_RUN_STAMP", root / "full-run.json"),
                               (tick, "runtime", orca), (tick, "fleet_workers", Mock(return_value=[])),
@@ -3779,8 +3878,11 @@ def check_anchor(scenario):
         args = SimpleNamespace(anchor="term_old", run="run_live", repo_paths=[root])
         owner = "term_other" if scenario == "other-owner" else "term_old"
         terminals = {"term_other"} if scenario == "other-owner" else set()
-        if scenario == "live-unbound":
+        if scenario in ("live-unbound", "stale-owner"):
             terminals.add("term_old")
+        if scenario == "stale-owner":
+            owner = "term_gone"  # the Run still names the anchor's handle from before the Orca restart
+        new = "term_old" if scenario == "stale-owner" else "term_new"
         calls, watched = [], []
         fail_bind = scenario.startswith("bind-")
 
@@ -3789,6 +3891,8 @@ def check_anchor(scenario):
             verb = args[:2]
             calls.append(args)
             if verb == ("orchestration", "run-current"):
+                if scenario.startswith("stale-") and args[-1] == "term_old" and owner != "term_new":
+                    return {"runId": "run_live"}  # Orca still answers for the handle it fences
                 return {"runId": "run_live" if args[-1] in terminals and args[-1] == owner
                         and scenario != "live-unbound" else None}
             if verb == ("orchestration", "run-show"):
@@ -3803,13 +3907,13 @@ def check_anchor(scenario):
                     terminals.add(owner)
                 return {"terminal": {"handle": "term_new"}}
             if verb == ("orchestration", "run-use"):
-                assert args[2:] == ("--id", "run_live", "--from", "term_new")
+                assert args[2:] == ("--id", "run_live", "--from", new)
                 if fail_bind:
                     fail_bind = False
                     if scenario == "bind-receipt-lost":
                         owner = "term_new"
                     raise tick.OrcaError("interrupted bind")
-                owner = "term_new"
+                owner = new
                 return {"runId": "run_live"}
             raise AssertionError(args)
 
@@ -3832,13 +3936,15 @@ def check_anchor(scenario):
             if scenario.startswith("bind-"):
                 assert tick.scheduled_tick(args) == 1 and not watched
             assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 0
-            assert watched == ["term_new", "term_new"]
-            assert sum(call[:2] == ("terminal", "create") for call in calls) == 1
+            assert watched == [new, new]
+            assert sum(call[:2] == ("terminal", "create") for call in calls) == (new == "term_new")
             assert sum(call[:2] == ("orchestration", "run-use") for call in calls) == (
                 2 if scenario == "bind-interrupted" else 1)
 
 
-for scenario in ("closed", "other-owner", "owner-raced", "bind-interrupted", "bind-receipt-lost", "live-unbound"):
+# stale-*: run-current still answers for the anchor after an Orca restart, but its pane or the Run's owner is gone.
+for scenario in ("closed", "other-owner", "owner-raced", "bind-interrupted", "bind-receipt-lost", "live-unbound",
+                 "stale-pane", "stale-owner"):
     check_anchor(scenario)
 
 # The tick dispatches the development full run at most every 20 minutes and never twice at once.

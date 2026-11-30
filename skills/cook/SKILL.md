@@ -4,7 +4,6 @@ description: >-
   Use this skill when the user types /cook to take a bug, feature or refactor from start to a
   verified, mergeable change by chaining the matching skills. Not for planning only (dev-plan),
   interface work (ui) or finishing a change that is already written (ship-pr).
-disable-model-invocation: true
 ---
 
 # cook

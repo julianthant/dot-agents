@@ -3,4 +3,4 @@ interface:
   short_description: "Chain the ui skills for interface work"
   default_prompt: "Use $ui for this interface change."
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

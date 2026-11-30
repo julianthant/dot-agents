@@ -3,4 +3,4 @@ interface:
   short_description: "Think through an idea without taking action"
   default_prompt: "Use $discuss to think this through with me without planning or making changes."
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

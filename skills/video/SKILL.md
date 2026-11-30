@@ -2,7 +2,6 @@
 name: video
 description: Watch and analyze a supplied video URL or local video file using timestamped captions and sampled frames. Use for /video, video summaries, demonstrations, lectures or questions about a recording. Does not generate or edit videos.
 license: MIT
-disable-model-invocation: true
 ---
 
 # Video

@@ -1,7 +1,6 @@
 ---
 name: status-report
 description: Produce the "where are we" report for a project — four fixed sections (COMPLETE · DRIFT from plan · NEXT · NEEDS YOU), every claim verified against code, gates and git rather than restated from plan docs, delivered as Markdown with an optional derived Operating Review deck. Invoke on `/status-report`, "where are we", "how far along are we", "operating review", "what's done / what's next", "what needs my revision / approval", "how have we drifted from the plan", or "review the work so far and list the next steps". Also "what did I get done" for a time window and weekly recaps of authored commits.
-disable-model-invocation: true
 ---
 
 # /status-report — where are we, verified

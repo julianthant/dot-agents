@@ -1,7 +1,6 @@
 ---
 name: discuss
-description: Think through an idea, tension, design, or unclear request collaboratively without turning it into a plan or taking action. Use only when the user explicitly invokes discuss by name. Read-only fact checks are allowed; files, plans, dispatch, and external state changes are not.
-disable-model-invocation: true
+description: Think through an idea, tension, design, or unclear request collaboratively without turning it into a plan or taking action. Use when the user wants to talk an idea through, weigh a tension or untangle an unclear request without a plan or changes. Read-only fact checks are allowed; files, plans, dispatch, and external state changes are not.
 ---
 
 # Discuss

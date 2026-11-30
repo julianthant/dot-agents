@@ -36,7 +36,8 @@ def main():
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": "CI uses the roadmap. Run ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch>.",
+        "permissionDecisionReason": "CI uses the roadmap. Run ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch> unpiped; "
+                                    "it exits non-zero unless the run is green.",
     }}))
 
 

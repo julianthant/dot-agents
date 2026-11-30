@@ -8,34 +8,45 @@
   - UI and mock work: use `scout` only; make every edit yourself;
   - planner and orchestrator: use `scout` for every repo fact and keep only its `file:line` answer; write no code, so use neither `mechanic` nor `builder`.
 - Never fork a session into a subagent. A subagent's report is a claim: read the diff or re-run the command before relying on it.
-  `scout`, `mechanic` and `builder` carry their model and effort in `~/.claude/agents/`.
-- Worker roles, launched by `dev_auto.py launch`, which starts the agent's CLI in a new Orca
-  terminal in the ticket's worktree; each role's flags are its agent, model and effort:
-  - planner = `--agent claude --model claude-fable-5-2 --effort high`; it works with the operator, runs
-    `/expose`, then `brainstorm`, `grill`, `spec` and `tickets`, and writes tickets titled
-    `feature / lane`; it launches nothing and writes no code;
-  - orchestrator = `--agent claude --model claude-opus-5-5 --effort xhigh`, on any Claude account with a free Opus slot; it
-    runs `dev-auto` (take ready tickets, pick tier and agent, launch, handle STUCK, NEEDS YOU and
-    CLEARED REVIEW), pushes feature branches and opens their pull requests; it plans nothing and
-    writes no code; a ticket that needs re-planning goes back to the planner through a note on the ticket;
-  - hard work = `--agent claude --model claude-opus-5-5 --effort high`; hard tickets wait for a Claude slot and never fall back to another agent; `slot` gives no Opus worker to a Pro account above 70% used.
-  - escalation = `--agent claude --model claude-fable-5-2 --effort high`, only for a hard ticket that still fails after one or two fix rounds: it diagnoses and writes the design on the ticket, writes no code, and is closed when the ticket's coder has the design;
-  - UI and mock work = `--agent claude --model claude-sonnet-5-5 --effort medium`, UI and mock work only;
-  - medium backend = `--agent grok --model grok-4.7 --effort xhigh` when the Grok account row has a slot, otherwise `--agent cursor --model grok-4.7-xhigh` when the Cursor account row is enabled and has a slot, otherwise `--agent codex --model gpt-6.1-sol --effort xhigh`;
-  - easy backend = `--agent grok --model grok-4.7 --effort high` when the Grok account row has a slot, otherwise `--agent cursor --model grok-4.7-high` when the Cursor account row is enabled and has a slot, otherwise `--agent codex --model gpt-6.1-sol --effort medium`;
-  - reviewer = `--agent codex --model gpt-6.1-sol --effort xhigh` on every ticket;
-  - backend coding goes to Grok or Cursor first when it has a slot, so the Codex accounts stay free for reviewers;
-  - scouts = agent type `scout`.
-- Every ticket has a coder and a Codex reviewer, run through `duo`. The reviewer is always a
-  second terminal in the ticket's worktree, on the Codex account `dev_auto.py slot` picks.
-- The `dev-auto` supervisor script owns account slots, account swaps, wake-ups, stalls, relaunches
-  and cleanup when a ticket closes; per-account capacity lives in
-  `~/.agents/skills/dev-auto/accounts.toml`. Message a worker only when it must act; broadcast
-  nothing.
-- Context: at 300k a hook tells a Claude worker to hand off: finish the step, write the handoff to
-  its ticket and stop. Codex, Cursor and Grok workers compact themselves and are never replaced for
-  context. When a hook blocks a repeated failing action, record the blocker on the ticket.
-- Goals: Claude, Codex and Grok prompts start with `/goal <goal line>`. Cursor prompts start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
+- Worker roles; the coordinator starts each with `orca orchestration worker-start --agent <a>
+  --model <m> --effort <e>` in the issue's worktree, on the account `pick.py pick` chooses:
+  - coordinator = the Subaru bot (Codex) in Orca: starts issues from the GitHub Project, pairs
+    coder and reviewer, handles failures, handoffs and operator questions; writes no code;
+  - planner = `claude / claude-fable-5-2 / medium`; it works with the operator, runs `/expose`,
+    then `brainstorm`, `grill`, `spec` and `tickets`, and writes issues titled `feature / lane`;
+    it starts nothing and writes no code;
+  - routes, coder → reviewer; a reviewer is always a different model from its coder:
+    - UI: `claude / claude-sonnet-5-5 / medium` (+ Opus advisor when multi-step, or `claude-opus-5-5 / medium` when it needs Opus every turn) → no reviewer; green task CI clears it (tickets carry `Tier: UI, simple` and `Reviewer: none`);
+    - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review checks that the whole Feature is complete (operator 2026-11-28);
+    - backend, hard: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium` (Astra runs only on the Pro Lite Codex account);
+    - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-neon-xhigh / xhigh`;
+    - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-neon-xhigh / xhigh`;
+    - non-UI reviewers are only these two (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-neon-xhigh / xhigh`;
+    - root cause or hard design: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium`;
+    - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude never reviews non-UI work;
+    - the Opus advisor is `{"advisorModel": "opus"}` in the worktree's `.claude/settings.local.json`;
+  - takeover = `claude / claude-fable-5-2 / low`, only for a hard issue whose coder still fails
+    after one or two fix rounds: it replaces that coder and finishes from its handoff;
+  - explorer, investigator, auditor and researcher = `grok / grok-4.7 / xhigh`, or
+    `cursor / grok-4.7-xhigh` when Grok has no room. Grok 4.7 xhigh takes all of this work; no
+    other model does it:
+    - exploring a large part of the codebase before a coder touches it: mapping dependencies, tracing a
+      feature end to end, summarizing a module. It reports `file:line` facts and edits nothing;
+    - log analysis and root cause: stack traces, server logs and failure paths across files. It names
+      the cause; the issue's coder writes the fix;
+    - scheduled and overnight repo audits: dead code, stale flags and high-risk bugs across whole
+      directories, delivered as findings or draft pull requests for the operator to triage;
+    - live docs and API research, library comparisons and spec drafts before implementation;
+  - scouts = agent type `scout`, for single lookups and one-command checks inside a session.
+- Every issue except simple UI has a coder and a reviewer on the same machine and worktree; the
+  reviewer starts when the coder reports a pushed SHA with green task CI.
+- Accounts: `~/.agents/skills/dev-auto/limits.toml` holds the operator's per-plan limits and
+  `pick.py` applies them; accounts change only through `/handoff` and a fresh session. Message a
+  worker only when it must act; broadcast nothing.
+- Context: at 300k a hook tells a Claude worker to hand off: finish the step, run `/handoff`,
+  report its path and stop. Codex, Cursor and Grok workers compact themselves and are never
+  replaced for context.
+- Goals: Claude, Codex and Grok worker prompts start with `/goal <goal line>`; the orchestrator's prompt has no goal. Cursor prompts start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
 - Reading: grep first, then Read only the needed range with `offset`/`limit`. Do not re-read an
   unchanged file already in context. Send "where is X / what does Y do" lookups to `scout` and keep
   only its `file:line` answer.

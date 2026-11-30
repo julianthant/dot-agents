@@ -1,7 +1,6 @@
 ---
 name: analyze
 description: Answer questions from datasets, tables or query results by checking data quality, computing metrics and assessing trends, comparisons or statistical claims. Use for /analyze or analysis of supplied data. Code diagnosis, diff review and general web research use their own skills.
-disable-model-invocation: true
 ---
 
 # Analyze

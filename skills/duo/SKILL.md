@@ -18,9 +18,11 @@ ticket. The coder runs `ship-pr`; its `review` step, and `interrogate` on hard w
 
 ## Rules
 
-- Before each round, merge the latest base into the branch (never rebase), resolve conflicts, pass
-  typecheck, lint and the ticket's checks, and commit locally. Conflict resolutions are part of the
-  reviewed diff.
+- Merge the latest base into the branch (never rebase) once, before the first round, and again only
+  when the PR shows a conflict; every merge needs a new verdict. Conflict resolutions are part of
+  the reviewed diff.
+- Run checks where the repository says: when it runs tests, typecheck and lint in CI only, the
+  green task run at the SHA is the evidence and nothing runs locally.
 - Merge only the exact SHA the latest `REVIEW VERDICT: PUSH <sha>` cleared. Every later commit,
   including a merge or a fix, needs a new verdict first.
 - Take turns: the coder does not change the commit under review.

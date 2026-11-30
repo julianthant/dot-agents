@@ -60,6 +60,10 @@ class UncertainReview(OrcaError):
     pass
 
 
+class RouteError(OrcaError):
+    """The ticket's own Coder or Reviewer line is unusable; no other ticket is affected."""
+
+
 def orca(*args, ok=True):
     # Headless: launchd gives no ORCA_* pane variables, so strip ours to prove the same path.
     env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_") or k == "ORCA_CLI_COMMAND"}
@@ -313,6 +317,19 @@ def follow_root(dispatch, attempts, run):
             return attempt["taskId"], dispatch
         dispatch = attempt.get("retryOfDispatchId") or attempt.get("followUpOf")
     raise OrcaError(f"follow-up {start} does not reach a coder Task")
+
+
+def resend_brief(actor, receipt, dispatch, subject, body):
+    """A follow-up that relaunches a closed Codex session resumes its old goal and drops the pasted brief
+    (#1167, #1200 on 2026-11-29): the worker saw only "a follow-up worker is active". Mail it the brief too."""
+    if receipt.get("delivery") not in ("reopened", "started_fresh"):
+        return
+    try:
+        runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch, "--subject", subject, "--body",
+                "You are the worker of this follow-up Dispatch. Act on this brief now, unless you already have it:\n\n"
+                + body)
+    except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("follow-up brief not mailed", {"dispatch": dispatch, "reason": str(e)[:200]})
 
 
 def followup_dispatch(receipt, previous, run=None):
@@ -1696,11 +1713,11 @@ def review_route(body):
     route = coder_route("Coder: " + value)
     if coder and coder[0] in ("grok", "cursor") and not research_brief(body):
         if not route or route[0] != "claude" or not route[1].startswith("claude-sonnet-"):
-            raise OrcaError("Grok coding needs a Sonnet reviewer")
+            raise RouteError("Grok coding needs a Sonnet reviewer")
     if re.match(r"(?i)^none\b", value) and re.search(r"(?i)\bTier:\s*UI,?\s+simple\b", body):
         return None
     if not route or route[0] not in ("claude", "codex"):
-        raise OrcaError("issue needs a reviewer route or an explicit simple UI exemption")
+        raise RouteError("issue needs a reviewer route or an explicit simple UI exemption")
     return route
 
 
@@ -2290,6 +2307,7 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                          "--subject", f"#{number}: {stage}", "--body", spec)
         dispatch = followup_dispatch(result, state["coder"], run)
         finish_followup(run, state, stage, followup_attempt(run, state, dispatch), result["followUpOf"])
+        resend_brief(actor, result, dispatch, f"#{number}: {stage}", spec)
     if stage == "Needs you" and state.get("reviewer"):
         state["release"] = state.pop("reviewer")
     state.pop("pending")
@@ -2384,6 +2402,20 @@ def review_tick(args, db):
             review_step(db, run, actor, ticket, state, mailbox, inventory=inventory)
         except UncertainReview as e:
             log("Needs you", {"issue": number, "reason": str(e)})
+        except RouteError as e:
+            # The ticket's own text is wrong: tell the Run once and keep the phase green for the others.
+            db.execute("CREATE TABLE IF NOT EXISTS review_notice (run TEXT, issue INTEGER, reason TEXT,"
+                       " PRIMARY KEY(run,issue,reason))")
+            if not db.execute("SELECT 1 FROM review_notice WHERE run=? AND issue=? AND reason=?",
+                              (run, number, str(e))).fetchone():
+                try:
+                    runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
+                            "--subject", f"#{number}: reviewer route", "--body", str(e))
+                    with db:
+                        db.execute("INSERT INTO review_notice VALUES (?,?,?)", (run, number, str(e)))
+                    log("Needs you", {"issue": number, "reason": str(e)})
+                except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired) as sent:
+                    failures.append(f"#{number}: {e}; notice not sent: {sent}")
         except (OrcaError, OSError, KeyError, ValueError, subprocess.TimeoutExpired) as e:
             failures.append(f"#{number}: {e}")
     if failures:
@@ -2415,6 +2447,8 @@ def review(args):
         with sqlite3.connect(state / "starts.sqlite") as db:
             review_tick(args, db)
 
+
+REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 CLOSE_QUERY = """
 query($number:Int!) {
@@ -2650,24 +2684,26 @@ def close_tick(args, db):
         except (OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
             # One message per blocked state, its request id saved before sending; its card write is retried on its own.
             # Orca may rewrite a body in transit, so the subject alone names the blocked state.
-            digest = hashlib.sha256(str(e).encode()).hexdigest()[:12]
+            # Orca stamps each failed call with fresh request ids; with them every tick would be a new state.
+            reason = REQUEST_ID.sub("<id>", str(e))
+            digest = hashlib.sha256(reason.encode()).hexdigest()[:12]
             subject = f"#{number}: Needs you after close ({digest})"
             notice = db.execute("SELECT reason,sent,carded FROM close_notice WHERE run=? AND issue=?",
                                 (run, number)).fetchone()
-            if not notice or notice[0] != str(e):
-                notice, request = (str(e), 0, 0), str(uuid.uuid4())
+            if not notice or notice[0] != reason:
+                notice, request = (reason, 0, 0), str(uuid.uuid4())
                 with db:
-                    db.execute("INSERT OR REPLACE INTO close_notice VALUES (?,?,?,0,0)", (run, number, str(e)))
-                    db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)", (run, number, str(e), request))
+                    db.execute("INSERT OR REPLACE INTO close_notice VALUES (?,?,?,0,0)", (run, number, reason))
+                    db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)", (run, number, reason, request))
                 retry = ["python3", __file__, "close", "--repo-path", str(repo), "--issue", str(number)]
                 if actor:
                     retry.extend(["--anchor", actor[1], "--run", run])
-                log("Needs you", {"issue": number, "reason": str(e), "retry": shlex.join(retry),
+                log("Needs you", {"issue": number, "reason": reason, "retry": shlex.join(retry),
                                   "retry_from": "plain shell outside Orca" if actor else "coordinating Orca pane"})
             else:
                 # A request saved for another reason belongs to another state's notice.
                 request = db.execute("SELECT request FROM close_request WHERE run=? AND issue=? AND reason=?",
-                                     (run, number, str(e))).fetchone()
+                                     (run, number, reason)).fetchone()
                 request = request and request[0]
             if not notice[1]:
                 landed = False
@@ -2680,20 +2716,20 @@ def close_tick(args, db):
                     for m in messages:
                         head, sep, tail = (m.get("body") or "").partition("\n\nOriginal body:\n")
                         landed = landed or m.get("type") == "status" and (
-                            (m.get("subject") == legacy and m.get("body") == str(e))
+                            (m.get("subject") == legacy and m.get("body") == reason)
                             or (m.get("subject") == "Rejected escalation: " + legacy and sep
-                                and head.startswith("Orca rejected this escalation: ") and tail == str(e)))
+                                and head.startswith("Orca rejected this escalation: ") and tail == reason))
                     if not landed and not (len(messages) >= 10000 or reply.get("truncated")):
                         request = str(uuid.uuid4())
                         with db:
                             db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)",
-                                       (run, number, str(e), request))
+                                       (run, number, reason, request))
                     elif not landed:
                         # It may be past the listing's end: send nothing, keep it pending and fail this tick.
                         unconfirmed.append(number)
                 if request:
                     runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
-                            "--subject", subject, "--body", str(e), "--retry-request", request)
+                            "--subject", subject, "--body", reason, "--retry-request", request)
                 if request or landed:
                     with db:
                         db.execute("UPDATE close_notice SET sent=1 WHERE run=? AND issue=?", (run, number))
@@ -2716,8 +2752,9 @@ def close(args):
 
 # Codex near its limit, seen 2026-11-22: "⚠ Heads up, you have less than 5% of your 5h limit left."
 # and its status line "⚠ 5h limit: only 4% left · resets at 5:57 PM".
-NEAR_LIMIT = re.compile(r"^\s*⚠\s*(?:heads up, you have less than \d+% of your \S+ limit left"
-                        r"|\S+ limit: only \d+% left\b)", re.I)
+# Only the last 5-hour warning (5% or less) hands off; weekly runs to the limit (operator 2026-11-28).
+NEAR_LIMIT = re.compile(r"^\s*⚠\s*(?:heads up, you have less than [0-5]% of your 5h limit left"
+                        r"|5h limit: only [0-5]% left\b)", re.I)
 # Codex's status line under its input box: "GPT-6.1-Sol xhigh · ~/repo".
 QUIET_MINUTES = 20
 HANDOFF = ("Your account is at its usage handoff point ({why}). Finish the current step, run /handoff, then send "
@@ -2939,6 +2976,12 @@ def watch_pass(args, db, actions, errors, reads):
             pending.setdefault("number", number)
             resume_start(terminal, state)
             return
+        usage = not crash and why != CHECKPOINT_HANDOFF
+        # Recorded the moment the limit is seen: a held or replaced worker's account is still out of quota.
+        if usage and state.get("account") and state.get("usage_handoff") != dispatch:
+            pick.record_usage_handoff(cfg, "local", state["account"], now, why)
+            state["usage_handoff"] = dispatch
+            save(terminal, state)
         review = (review_state(db, run, number) or {}) if number is not None else {}
         if review.get("stage") == "Needs you":
             return
@@ -2972,7 +3015,6 @@ def watch_pass(args, db, actions, errors, reads):
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "reported": "checkpoint restart limit"})
                 return
-        usage = not crash and why != CHECKPOINT_HANDOFF
         if usage and not state.get("account"):
             if state.get("escalated") != "account":
                 escalate(number, "limit account unknown", f"Dispatch {dispatch} must restart ({why}), but no hold "
@@ -2982,9 +3024,6 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, state)
                 actions.append({"issue": number, "dispatch": dispatch, "reported": "account"})
             return
-        if usage and state.get("usage_handoff") != dispatch:
-            pick.record_usage_handoff(cfg, "local", state["account"], now, why)
-            state["usage_handoff"] = dispatch
         state["pending"] = {"why": why, "crash": crash}
         if not crash:
             state.setdefault("previous_stage", phase(ticket, state, title))
@@ -3176,6 +3215,7 @@ def watch_pass(args, db, actions, errors, reads):
             if receipt.get("delivery") in ("follow_up", "reopened", "started_fresh"):
                 # The replacement had settled, so the note started a new Dispatch; review must expect that one.
                 new = followup_dispatch(receipt, note["to"], run)
+                resend_brief(actor, receipt, new, note["subject"], note["body"])
                 review = review_state(db, run, number) if number is not None else None
                 coder = review and review.get("coder") == note["to"]
                 reviewer = review and (review.get("reviewer") or {}).get("dispatch") == note["to"]
@@ -3228,6 +3268,55 @@ def watch_pass(args, db, actions, errors, reads):
             save(handle, row)
         if failure:
             raise failure
+
+    def follow_pane(terminal, dispatch, number, state):
+        """An Orca restart resumes a worker in a new pane: its review row, watch row and hold follow the Dispatch."""
+        review = (review_state(db, run, number) or {}) if number is not None else {}
+        reviewer = review.get("reviewer") or {}
+        if review.get("coder") == dispatch:
+            old, review["coder_terminal"] = review.get("coder_terminal"), terminal
+        elif reviewer.get("dispatch") == dispatch:
+            old, reviewer["terminal"] = reviewer.get("terminal"), terminal
+        else:
+            return state
+        if old == terminal:
+            return state
+        moved = None if state else json.loads(saved.get(old) or "null")
+        with db:
+            db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(review)))
+            if moved is not None:
+                db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, old))
+                db.execute("INSERT OR REPLACE INTO watch VALUES (?,?,?)", (run, terminal, json.dumps(moved)))
+        if moved is not None:
+            saved.pop(old, None)
+            saved[terminal] = json.dumps(moved)
+        with pick.edit_holds(holds_path) as edit:
+            if old in edit and terminal not in edit:
+                edit[terminal] = edit.pop(old)
+        if old in holds and terminal not in holds:
+            holds[terminal] = holds.pop(old)
+        actions.append({"issue": number, "dispatch": dispatch, "pane": terminal, "was": old})
+        return state if moved is None else moved
+
+    def card_hold(ticket, title, show):
+        """The hold a live worker lost with its old pane (the picker prunes dead handles), from the seat its card names."""
+        parts = ((ticket or {}).get("agent") or "").split(" · ")
+        reviewer = "review" in title
+        if reviewer and len(parts) < 2:
+            return None
+        _, at, label = parts[1 if reviewer else 0].rpartition("@")
+        rows = [r for r in cfg["account"] if at and r.get("host", "local") == "local" and r.get("label") == label.strip()]
+        if not rows:
+            return None
+        launch = show["worker"]["startOptions"]["launch"]["effective"]
+        route = tuple(launch.get(k) for k in ("agent", "model", "effort"))
+        try:
+            route = followup_route(show, ticket, title) if None in route else route
+        except OrcaError:
+            return None
+        row = next((r for r in rows if r.get("agent") == route[0]), None)
+        return row and dict(account=row["id"], label=row["label"], agent=route[0], model=route[1], effort=route[2],
+                            host="local", at=int(now))
 
     def restore_prompt(ticket, state, title):
         """The forwarded prompt was answered: give the card back so review_tick reads the coder's report."""
@@ -3330,6 +3419,22 @@ def watch_pass(args, db, actions, errors, reads):
             if Path(worktree.partition("::")[2]).parent == research:
                 continue
             released_history.remember(w, show)
+            if not live and number is not None and number not in cards and not state.get("coordinator"):
+                # The issue is closed: its handoffs and crashes have nothing left to restart on.
+                save(terminal, None, replaced_dispatch=dispatch)
+                replaced.add(dispatch)
+                actions.append({"issue": number, "dispatch": dispatch, "skipped": "issue closed"})
+                continue
+            if live and (show.get("worker") or {}).get("state") == "stop_unknown":
+                # Orca lost the stopped worker's process: no pane to read and nothing to restart from here.
+                save(terminal, {"coordinator": state["coordinator"]} if state.get("coordinator") else None)
+                continue
+            if live:
+                state = follow_pane(terminal, dispatch, number, state)
+                if terminal not in holds and (rebuilt := card_hold(ticket, title, show)):
+                    with pick.edit_holds(holds_path) as edit:
+                        holds[terminal] = edit.setdefault(terminal, rebuilt)
+                    actions.append({"issue": number, "dispatch": dispatch, "hold restored": rebuilt["label"]})
             hold = (holds.get(terminal) or {}).get("account")
             if hold and state.get("account") != hold:
                 state["account"] = hold
@@ -3491,27 +3596,35 @@ def scheduled_supervisor(opts, path, checkout):
         tmp.write_text(json.dumps({"run": opts.run, "anchor": opts.anchor, "pending": pending}))
         tmp.replace(path)
 
-    try:
-        supervisor(opts)
-    except OrcaError:
-        require_pane_less(opts.run)
+    def coordinator():
+        run = runtime("orchestration", "run-show", "--id", opts.run, "--full")["run"]
+        if run["id"] != opts.run:
+            raise OrcaError("supervisor recovery returned a different Run")
+        return run["coordinator_handle"]
+
+    def live_handles():
         listing = runtime("terminal", "list", "--limit", "10000")
         if listing["truncated"]:
             raise OrcaError("incomplete Orca terminal inventory for supervisor recovery")
-        handles = {t["handle"] for t in listing["terminals"]}
+        return {t["handle"] for t in listing["terminals"]}
 
-        def coordinator():
-            run = runtime("orchestration", "run-show", "--id", opts.run, "--full")["run"]
-            if run["id"] != opts.run:
-                raise OrcaError("supervisor recovery returned a different Run")
-            return run["coordinator_handle"]
-
+    bound = False
+    try:
+        supervisor(opts)
+        bound = True
+        # After an Orca restart run-current can still answer for a replaced handle while every mutation
+        # from it is refused (consumer_fenced): the anchor must be a live pane and the Run's coordinator.
+        if coordinator() != opts.anchor or opts.anchor not in live_handles():
+            raise OrcaError("supervisor anchor is stale")
+    except OrcaError:
+        require_pane_less(opts.run)
+        handles = live_handles()
         owner = coordinator()
         if owner in handles and owner != opts.anchor:
             raise OrcaError(f"configured Run is held by another live terminal: {owner}")
         if owner and not owner.startswith("term_"):
             raise OrcaError(f"cannot verify whether the configured Run's coordinator is absent: {owner}")
-        if opts.anchor in handles and not saved.get("pending"):
+        if opts.anchor in handles and not saved.get("pending") and not (bound and owner not in handles):
             raise OrcaError("live supervisor anchor is not bound to the configured Run")
         if opts.anchor not in handles:
             result = runtime("terminal", "create", "--worktree", f"path:{checkout.resolve()}",

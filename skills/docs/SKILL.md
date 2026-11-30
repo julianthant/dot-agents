@@ -1,7 +1,6 @@
 ---
 name: docs
 description: Write and simplify technical documentation and agent instructions — tutorials, how-tos, reference, explanations, READMEs, RFCs, PR and commit text — reconcile duplicate or stale guidance, and keep AGENTS.md and CLAUDE.md identical. Use for /docs, writing or rewriting technical docs, documentation refactoring, or requests to reduce agent context. Not for Word/PDF artifacts or changing product requirements.
-disable-model-invocation: true
 ---
 
 # Docs

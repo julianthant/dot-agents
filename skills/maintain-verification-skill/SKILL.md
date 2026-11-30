@@ -1,7 +1,6 @@
 ---
 name: maintain-verification-skill
 description: "Periodic pass that keeps a project's verification skill and feature map honest: a source read of every feature, one live session driving every feature, at most one branch of proven corrections. Use for /maintain-verification-skill or \"audit the verify skill\"."
-disable-model-invocation: true
 ---
 
 # Maintain a verification skill

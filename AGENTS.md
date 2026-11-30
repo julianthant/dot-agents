@@ -29,7 +29,7 @@ operator's chat overrides both.
 - Plan with `/dev-plan`; execute with `/cook`. Planning alone never edits code or starts workers.
   Only the coordinator starts workers, through `orca orchestration worker-start` and the account
   picker in `~/.agents/skills/dev-auto`.
-- `/discuss` is explicit-only; it and `/grill` are stateless. Use `/grill` for real operator choices.
+- `/discuss` and `/grill` are stateless. Use `/grill` for real operator choices.
 
 ## Git
 

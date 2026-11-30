@@ -1,7 +1,6 @@
 ---
 name: update
 description: Check that every agent's plugins and the copied UI sources are current, apply plugin updates, and refresh copied sources only after review. Use for /update, "are my plugins up to date", "update everything", or a scheduled check.
-disable-model-invocation: true
 ---
 
 # /update

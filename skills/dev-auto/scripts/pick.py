@@ -84,11 +84,13 @@ def windows(cfg, row, now):
     return out.get("five_hour", 0.0), out.get("weekly", None if row["agent"] == "grok" else 0.0)
 
 
-def window_readings(row, now):
+def window_readings(row, now, since=None):
+    """Each window's (used %, reset) from the newest reading that has it; `since` keeps only later readings."""
     readings = account_usage.orca_usage(now, row["host"])
     key = account_usage.orca_key(row, now)
     shared = row["agent"] == "codex" or row["host"] != "local"
-    found = [r for r in (readings.get(key), None if shared else account_usage.file_usage(row)) if r]
+    found = [r for r in (readings.get(key), None if shared else account_usage.file_usage(row))
+             if r and (since is None or float(r[0]) > since)]
     out = {}
     for _at, read in sorted(found, key=lambda r: float(r[0])):
         out.update({w: (float(p), float(r) if r else None) for p, r, w in read})
@@ -97,6 +99,24 @@ def window_readings(row, now):
 
 def usage_handoffs(host):
     return (account_usage.load_json(HOLDS.with_name("usage-handoffs.json")) or {}).get(host, {})
+
+
+def usage_handoff(row, host, now):
+    """The account's unexpired limit record, or None. A reading taken after the record that shows
+    its window open again contradicts it: the record is dropped. Records without `at` only expire."""
+    record = usage_handoffs(host).get(row["id"])
+    if not record or now >= record["until"]:
+        return None
+    if "at" in record:
+        window, least = ("weekly", MIN_LEFT_WEEKLY) if record["window"] == "weekly" else ("five_hour", MIN_LEFT_5H)
+        fresh = window_readings(row, now, since=record["at"]).get(window)
+        if fresh and (100 - fresh[0] >= least or (fresh[1] and fresh[1] <= now)):
+            with edit_holds(HOLDS.with_name("usage-handoffs.json")) as records:
+                if records.get(host, {}).get(row["id"]) == record:
+                    # A new dict: edit_holds compares against a shallow copy and saves only a changed one.
+                    records[host] = {a: r for a, r in records[host].items() if a != row["id"]}
+            return None
+    return record
 
 
 def record_usage_handoff(cfg, host, account, now, why):
@@ -121,8 +141,11 @@ def record_usage_handoff(cfg, host, account, now, why):
     until = reset if reset and reset > now else now + seconds
     with edit_holds(HOLDS.with_name("usage-handoffs.json")) as records:
         active = {a: r for a, r in records.get(host, {}).items() if r["until"] > now}
-        if account not in active or active[account]["until"] < until:
-            active[account] = {"until": until, "window": "weekly" if weekly else "5-hour"}
+        record = {"until": until, "window": "weekly" if weekly else "5-hour"}
+        if account in active and active[account]["until"] >= until:
+            record = active[account]
+        # `at` dates the limit hit, so only a later usage reading can contradict the record.
+        active[account] = {**record, "at": now}
         records[host] = active
 
 
@@ -155,16 +178,20 @@ def codex_reason(plan_name, plan, route, held, five, week):
     if plan_name == "prolite":
         if week >= plan["weekly_handoff"] and (not route.startswith("gpt-6.2-sol:") or held):
             return f"weekly {week:.0f}%: one gpt-6.2-sol worker only"
+        if week >= LIM["weekly"]["one_ticket"] and held:
+            return f"weekly {week:.0f}%: one worker until the weekly limit"
         return None
     weights = plan["weights"]
     if route not in weights:
         return f"no weight for {route} in limits.toml"
+    if week >= 100:
+        return f"weekly {week:.0f}%: limit reached"
     if five >= plan["handoff_5h"]:
         return f"5-hour {five:.0f}% at handoff {plan['handoff_5h']}%"
     if week >= LIM["weekly"]["codex_sol_medium_only"] and route != "gpt-6.2-sol:medium":
         return f"weekly {week:.0f}%: gpt-6.2-sol medium only"
-    if week >= LIM["weekly"]["one_ticket"] and len(held) >= 2:
-        return f"weekly {week:.0f}%: one ticket at a time"
+    if week >= LIM["weekly"]["one_ticket"] and len(held) >= 1:
+        return f"weekly {week:.0f}%: one worker until the weekly limit"
     # shortcut: an unknown held route weighs 2, until every start goes through `hold`
     used = sum(weights.get(r, 2) for r in held)
     if used + weights[route] > plan["capacity"]:
@@ -180,7 +207,8 @@ MIN_LEFT_WEEKLY = 5
 def low_quota(plan, five, week):
     if "handoff_5h" in plan and 100 - five < MIN_LEFT_5H:  # Pro Lite has no 5-hour limit
         return f"5-hour {five:.0f}%: under {MIN_LEFT_5H}% left"
-    if 100 - week < MIN_LEFT_WEEKLY:
+    # Codex runs until its weekly hits 100% (operator 2026-11-28); codex_reason keeps it to one worker past one_ticket.
+    if 100 - week < MIN_LEFT_WEEKLY and plan not in LIM.get("codex", {}).values():
         return f"weekly {week:.0f}%: under {MIN_LEFT_WEEKLY}% left"
     return None
 
@@ -192,7 +220,6 @@ def pick(cfg, agent, model, effort, host, now, holds=None):
         holds = live_holds(host)
     route = f"{model}:{effort}"
     why = []
-    handoffs = usage_handoffs(host)
     # A plan's prefer_models go there first; every other model tries that plan's accounts last.
     def rank(row):
         prefer = LIM.get(agent, {}).get(row.get("plan"), {}).get("prefer_models")
@@ -201,8 +228,8 @@ def pick(cfg, agent, model, effort, host, now, holds=None):
         if row["agent"] != agent or row["host"] != host or not row["enabled"]:
             continue
         name = row["label"]
-        handoff = handoffs.get(row["id"])
-        if agent != "cursor" and handoff and now < handoff["until"]:
+        handoff = agent != "cursor" and usage_handoff(row, host, now)
+        if handoff:
             why.append(f"{name}: waiting for {handoff['window']} reset after usage handoff")
             continue
         if agent in SLOT_AGENTS:
@@ -271,8 +298,7 @@ def past_handoff(row, five, week):
 def coordinator(cfg, host, now, active):
     """The selected Codex account also runs the coordinator bot; past its handoff point, choose another."""
     row = next((r for r in cfg["account"] if r.get("host", "local") == host and r["id"] == active), None)
-    cooldown = usage_handoffs(host).get(active)
-    if row is not None and (not cooldown or now >= cooldown["until"]):
+    if row is not None and not usage_handoff(row, host, now):
         five, week = windows(cfg, row, now)
         if five is not None and past_handoff(row, five, week) is None:
             return None

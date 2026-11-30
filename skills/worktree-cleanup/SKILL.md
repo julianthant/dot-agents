@@ -1,7 +1,6 @@
 ---
 name: worktree-cleanup
 description: Audit and clean a repo's git worktrees, assigned branches and associated agent sessions — classify first, then merge in order, remove registered and physical worktrees, delete branches, close finished sessions and verify no residue; optionally reclaim disk. Also resolves conflicts hunk by hunk from primary sources. Use for /worktree-cleanup, worktree or branch cleanup, "what's using my disk", conflicts, and the end of parallel work.
-disable-model-invocation: true
 ---
 
 # /worktree-cleanup — audit, then clean

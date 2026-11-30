@@ -5,7 +5,7 @@
     <key>Label</key>
     <string>com.relay.dev-auto</string>
     <key>StartInterval</key>
-    <integer>60</integer>
+    <integer>180</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>Umask</key>

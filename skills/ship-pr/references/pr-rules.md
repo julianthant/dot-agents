@@ -11,8 +11,8 @@
 - A ticket with `Reviewer: none` runs its focused checks, typecheck and lint, then merges its branch
   into `feature/<feature>` the same way.
 - Fetch origin first. When a branch exists on the remote, `git pull --no-rebase origin <branch>`.
-  Merge the latest base; never rebase or force-push. `git rev-list --left-right --count
-  origin/<base>...HEAD` must show zero behind.
+  Merge the latest base once, before the first review round, and again only on a conflict; never
+  rebase or force-push.
 - Workers never push. Reach a protected branch only through a PR; never
   push to it. Releases happen only on the operator's go.
 

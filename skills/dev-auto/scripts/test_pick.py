@@ -105,7 +105,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
     readings = {("codex", "ais"): (990, [(10, 1200, "five_hour"), (20, 8000, "weekly")]),
                 ("codex", "free"): (990, [(50, 1200, "five_hour")])}
     with patch.object(pick.account_usage, "orca_usage", return_value=readings), \
-            patch.object(pick.account_usage, "orca_key", side_effect=lambda row, now: (row["agent"], row["id"])):
+            patch.object(pick.account_usage, "orca_key", side_effect=lambda row, now: (row["agent"], row["id"])), \
+            patch.object(pick, "live_holds", return_value=[]):
         assert pick.pick(fleet, *route, 1000, holds=[])[0]["id"] == "ais"
         pick.record_usage_handoff(fleet, "local", "ais", 1000, "5-hour limit")
         chosen, why = pick.pick(fleet, *route, 1199, holds=[])

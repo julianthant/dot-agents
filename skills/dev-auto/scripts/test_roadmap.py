@@ -721,6 +721,34 @@ class Roadmap(unittest.TestCase):
                 serving.join(5)
         self.assertIn("roadmap server unavailable", wait(base))
 
+    def test_ci_wait_refuses_a_ref_from_another_checkout(self):
+        script = Path(tick.__file__).with_name("ci-wait")
+        with TemporaryDirectory() as checkout:
+            def run(argv, **env):  # setUp patches subprocess.run
+                with subprocess.Popen(argv, cwd=checkout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      env={**os.environ, **env}) as process:
+                    out, err = process.communicate(timeout=10)
+                    return process.returncode, out, err
+
+            def git(*args):
+                code, out, err = run(["git", *args])
+                self.assertEqual(code, 0, err)
+                return out
+            git("init", "-q")
+            git("remote", "add", "origin", f"https://github.com/{github_poller.OWNER}/hr-relay.git")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "c")
+
+            def wait(ref):
+                code, _, err = run([sys.executable, script, ref], ROADMAP_URL="http://127.0.0.1:9")
+                return code, err
+
+            code, stderr = wait("b" * 40)
+            self.assertEqual(code, 2, stderr)
+            self.assertIn("is not in this hr-relay checkout", stderr)
+            code, stderr = wait(git("rev-parse", "HEAD").strip())
+            self.assertEqual(code, 2, stderr)
+            self.assertIn("roadmap server unavailable", stderr)
+
     def test_a_nonrequired_failing_check_does_not_mark_the_pr_failing(self):
         pr = {"number": 1, "title": "PR", "headRefName": "task/lane/a", "headRefOid": "sha", "autoMergeRequest": None,
               "isDraft": False, "updatedAt": SINCE, "closingIssuesReferences": {"nodes": []},

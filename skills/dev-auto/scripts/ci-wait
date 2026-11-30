@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Wait for task CI against the roadmap's shared GitHub snapshot."""
-from argparse import ArgumentParser
+"""Wait for task CI against the roadmap's shared GitHub snapshot.
+
+Exit 0 green, 1 red, 2 timed out or unavailable. Read the exit status unpiped."""
+from argparse import ArgumentParser, RawDescriptionHelpFormatter
 import re
 import subprocess
 import sys
@@ -16,6 +18,11 @@ def repository():
     if remote.returncode or not match:
         raise Unavailable("run inside an HR Relay or dot-agents checkout, or supply --repo")
     return match[1]
+
+
+def in_checkout(ref):
+    return any(subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
+                              capture_output=True, timeout=5).returncode == 0 for name in (ref, f"origin/{ref}"))
 
 
 def wait(repo, target):
@@ -56,12 +63,16 @@ def wait(repo, target):
 
 
 def main():
-    parser = ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description=__doc__, formatter_class=RawDescriptionHelpFormatter)
     parser.add_argument("ref", metavar="SHA_OR_BRANCH")
     parser.add_argument("--repo", choices=REPOS)
     args = parser.parse_args()
     try:
-        return wait(args.repo or repository(), args.ref)
+        repo = args.repo or repository()
+        # A ref from another repo never gets a run here; fail now instead of after 90 minutes.
+        if not args.repo and not in_checkout(args.ref):
+            raise Unavailable(f"{args.ref} is not in this {repo} checkout; run ci-wait from its checkout or pass --repo")
+        return wait(repo, args.ref)
     except (Unavailable, OSError, subprocess.SubprocessError) as e:
         print(f"ci-wait: {e}", file=sys.stderr)
         return 2

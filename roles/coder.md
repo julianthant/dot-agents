@@ -25,6 +25,9 @@ ask it, not the operator.
 
 ## Push and CI
 
+- Merge `origin/<base>` (never rebase) once, right before the push you will report. Don't merge it
+  again for a FIX round or a PUSH verdict unless the PR shows a conflict: every merge commit
+  needs a new review.
 - Push your task branch; never force-push published history, and never push `main`, `staging`
   or `development`.
 - Wait for the exact pushed head using `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)"`.
@@ -34,7 +37,8 @@ ask it, not the operator.
 
 ## Report
 
-Send `worker_done` with:
+Send `worker_done` only after `ci-wait` reports green at the exact SHA you report; a SHA without
+a green run is sent back. Include:
 - the full SHA and the green run URL;
 - what changed, by file;
 - the tests you ran and their results;
@@ -54,4 +58,5 @@ Send `worker_done` with:
 - When the issue leaves a real choice open, run `orca orchestration ask` with your
   recommendation and wait. Decide routine choices yourself.
 - At a usage or context limit: run `/handoff`, report `worker_done` with the handoff path, and
-  stop.
+  stop. When CI is red at that point, first read `gh run view <run-id> --log-failed` and put the
+  failing job, test name and first error in the handoff so the next session starts from them.

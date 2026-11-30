@@ -1,10 +1,8 @@
----
-name: dev-auto
-description: Pick an eligible account for an Orca worker, record its terminal, or check which live workers are due for handoff.
-disable-model-invocation: true
----
+# Tick and picker reference
 
-# Orca account picker
+How `pick.py` and the launchd `tick.py` behave. The orchestrator workflow is in `../SKILL.md`.
+
+## Account picker
 
 Run these commands from this skill's directory. The picker reads accounts in
 `accounts.toml` order (override the path with `DEV_AUTO_ACCOUNTS`) and applies
@@ -14,11 +12,11 @@ account reads only Orca's per-account reading, never its CLI files.
 Pass the same `--host` to all three commands for a remote environment. The
 default host is `local` and the default effort is `medium`.
 
-Grok and Cursor use their signed-in CLI accounts on the local Mac. Set
-`slots` on each account row. Their picker receipts have an empty `select`
-command because Orca does not switch those sign-ins. Grok needs an Orca
-weekly usage reading below 85%, and its live holds become due at 85%.
-Cursor eligibility depends on its available slots.
+Grok and Cursor (research only; routes live in `~/.claude/CLAUDE.md`) use
+their signed-in CLI accounts on the local Mac. Set `slots` on each account
+row. Their picker receipts have an empty `select` command because Orca does
+not switch those sign-ins. Grok needs an Orca weekly usage reading below 85%,
+and its live holds become due at 85%.
 
 1. **Pick an account** before starting a worker. The JSON output includes the
    account ID, label, plan, and selection command for the caller to run. When no
@@ -66,9 +64,7 @@ every writer before enabling fill. The ledger lock coordinates writes and
 pruning. The separate pick, account-select, start and hold commands still
 require the fleet coordinator to serialize launches on the same host.
 
-Use `grok / grok-4.7 / high` or `cursor / grok-4.7-high / high` for
-coding tickets with a Sonnet reviewer. For research, use `xhigh` in the
-effort and the Cursor model suffix. A ticket with `Branch: none` and
+A ticket with `Branch: none` and
 `Reviewer: none` starts once from a detached local checkout pinned to
 `origin/development`. The brief limits the worker to read-only work and
 sends its `worker_done` report to the owning Run for the orchestrator to
@@ -128,8 +124,9 @@ fill of `~/Projects/hr-relay` or `~/.agents`.
 The roadmap page in `skills/dev-auto/roadmap-app/` polls this JSON. From that
 folder on the Mac, run `pnpm install && pnpm run publish` to deploy the page
 to `~/.orca/bots/subaru-2/roadmap/`.
-Launchd runs it every 15 seconds (`StartInterval` 15). Each run polls issues
-(`since=`), PRs and workflow runs with `If-None-Match` and keeps the ETags in
+`com.relay.roadmap-serve` keeps `scripts/github_poller.py` running; it is the one
+GitHub poller the roadmap, tick and `ci-wait` read (cadence: the interval constants at the
+top of the script). It polls issues (`since=`), PRs and workflow runs with `If-None-Match` and keeps the ETags in
 `roadmap.json` beside the snapshot; a 304 costs no quota. The issue poll's
 `since=` moves every ten minutes with a minute of overlap, and a change is a
 different set of (number, `updated_at`) after it. A changed issue refetches
@@ -205,7 +202,8 @@ Run the installer from a checkout that will stay on disk. When trialing from
 a worktree, set `DEV_AUTO_ACCOUNTS` to the fleet's existing `accounts.toml`
 so launchd uses the holds beside it. The installer validates the anchor and
 installs `com.relay.dev-auto` in the current user's GUI domain.
-launchd starts the job at load and every minute. Each invocation holds the
+launchd starts the job at load and every 180 seconds (`StartInterval` in
+`com.relay.dev-auto.plist`). Each invocation holds the
 same lock as the standalone commands and runs watch, review, close and fill
 against the existing Run and local state. After those, a `full-run` step runs
 `gh workflow run development.yml --ref development` in julianthant/hr-relay at

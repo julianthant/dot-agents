@@ -3542,7 +3542,7 @@ with TemporaryDirectory() as tmp:
             patch.object(install_tick.account_usage, "ACCOUNTS", accounts), \
             patch.object(install_tick.shutil, "which", side_effect=lambda tool: f"/cli/{tool}"):
         agent = install_tick.launch_agent(args)
-    assert agent["StartInterval"] == 60 and agent["RunAtLoad"] is True
+    assert agent["StartInterval"] == 180 and agent["RunAtLoad"] is True
     assert agent["ProgramArguments"] == [sys.executable, str(tick.HERE / "tick.py"), "scheduled",
                                          "--anchor", args.anchor, "--run", args.run,
                                          "--repo-path", str(args.repo_paths[0].resolve()),

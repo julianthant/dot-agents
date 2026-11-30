@@ -1,0 +1,117 @@
+---
+name: dev-auto
+description: >-
+  Use this skill when you are the fleet orchestrator, or supervise Orca workers next to the dev-auto
+  launchd tick: what the tick already does on its own, what you handle on each wake (questions,
+  escalations, third FIX, held tickets, the dev-copy queue, restarts the tick cannot make), the
+  anchor tools for sending as the Run, and account picks. Not for coding or reviewing a ticket
+  (roles/coder.md, roles/reviewer.md) or writing tickets (tickets).
+---
+
+# dev-auto: supervising next to the tick
+
+The launchd tick (`com.relay.dev-auto`, every 180 s) runs the fleet. You handle what it escalates
+and what needs judgment. Never redo a step the tick owns. A hand start it doesn't know about gets
+duplicated or orphaned. Mechanics of the tick and picker: [references/tick.md](references/tick.md).
+
+## What the tick does, so you don't
+
+- **fill**: starts each ready Task or Bug on a picked account, records the hold and the Project
+  card, and comments once on owned-path overlap.
+- **watch**: restarts workers that hit a limit or hand off, relaunches a crash once, nudges a
+  screen quiet for 20 minutes, and sends permission prompts to the Run as **Needs you**.
+- **review**: starts the reviewer on a coder's green SHA and sends FIX findings back to the
+  coder. On PUSH it tells the coder to land. On the third FIX it parks the ticket and mails the
+  Run a `status`.
+- **close**: after a merge, releases the workers, removes the worktree and branch, and clears
+  the card. A blocked close mails the Run once.
+- **full-run**: dispatches the development full run at most every 20 minutes.
+
+The roadmap service (`com.relay.roadmap-serve`) is the only GitHub poller. Read CI and issues
+through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
+
+## Session start
+
+1. Read the handoff the operator names, then the last ~60 lines of its running-notes file.
+2. Kill an orchestrator that Orca auto-resumed (`pgrep -fl 'claude.*--resume'`), so only one
+   runs.
+3. Load the Orca guide (`orca skills get orchestration`). Do **not** `run-use` the Run: the tick's
+   anchor owns it, and the tick stops when another terminal does. Act as the Run only through
+   `scripts/orchestrator/anchor.sh`.
+4. Start `scripts/orchestrator/mail-monitor.sh` as a background watch that wakes you on each line
+   it prints. Re-arm it whenever it expires.
+5. Catch up: `anchor.sh inbox --limit 20` and `anchor.sh worker-list`.
+
+## Tools (`scripts/orchestrator/`)
+
+- `anchor.sh <subcommand> [args]`: runs `orca orchestration <subcommand>` as the anchor. It adds
+  `--from` and `--run` from `~/.local/state/dev-auto/anchor.json`. Use it for `send`, `reply`,
+  `worker-start`, `inbox` and `worker-list`.
+- `rowset.py <issue> '<json patch>'`: patches the tick's review row (`reviews` in
+  `~/.local/state/dev-auto/starts.sqlite`). A `null` value drops a key.
+- `restart.sh <issue> <old-ctx> <task> <worktree-id> <effort> "<note>"`: restarts a dead Codex
+  coder that the tick cannot restart.
+- `tread.sh <terminal> [n]`: prints a terminal's last lines.
+
+## On each wake
+
+- **question**: decide it when you would recommend an answer, and reply with
+  `anchor.sh reply <msg> <body>`. Ask the operator only for sign-in and Duo, live dry runs on
+  real data, releases and scope changes.
+- **escalation / Needs you**: read the worker (`worker-read --dispatch <id>`, `tread.sh`), fix the
+  cause, and leave the ticket for the tick to resume.
+- **third FIX**: when the rounds are converging, reset the row's review count
+  (`rowset.py <n> '{"history": []}'`) before the tick consumes the FIX, and post a final-round
+  ruling on the issue. When the same class of bug keeps coming back, give a rule for the class,
+  not a fix for one phrase. Otherwise change the route, split or narrow the ticket, and record
+  why on the issue.
+- **worker_done with nothing for the tick**: research reports, read-only lanes and inconclusive
+  results. Act on them. To keep the review tick from consuming one,
+  `insert or ignore into review_mail values('<run>','<msg id>')`.
+- Each wake, sweep the review rows
+  (`sqlite3 ~/.local/state/dev-auto/starts.sqlite "select issue,state from reviews"`) and drop
+  rows of closed issues.
+
+## Things the tick can't judge
+
+- **Held tickets**: a PUSHed ticket whose merge gate is pending, such as a copy proof or an
+  operator preview. Keep it at **Needs you** or the tick lands it. When the gate is met, set it
+  to **Merging** and send the lander instructions.
+- **Dev-copy queue**: one holder at a time. Watch each holder's release comment and wake the next
+  one immediately; a missed release idles the queue.
+- **Follow-ups**: a send to a settled Dispatch creates a new follow-up Dispatch in the same
+  terminal. After that send, find the live one (`anchor.sh worker-list`, state `ready`, by
+  worktree) and point the row at it with
+  `rowset.py <n> '{"coder": "<ctx>", "expected": "<ctx>"}'`.
+- **Hand restarts**: the tick restarts handed-off and crashed workers itself, so check before
+  starting one. It cannot restart a worker whose liveness is `unverifiable` (dead after a
+  reboot): use `restart.sh`. Before any other hand restart, insert the old ctx into
+  `watch_replaced`, and send the replacement an explicit "You are the coder for #N" with the
+  findings.
+- **After a reboot**: `open -a Tailscale`, then
+  `launchctl kickstart -k gui/$(id -u)/com.relay.roadmap-serve`. Restart that service as well
+  when the tick logs "roadmap … data is stale", or after you edit `roadmap.py`.
+- **`consumer_fenced` from worker-start**: Orca restarted and the anchor tab has a new handle.
+  Run `orca orchestration run-use --id <run> --from <new handle>` from that tab, then update
+  `anchor.json`.
+
+## Accounts
+
+Usage lives in Orca's panels (`orca account list`); check them before saying seats are out.
+Run these from this skill's directory:
+
+```sh
+python3 scripts/pick.py pick --agent codex --model gpt-6.2-sol   # account JSON, or exit 1 with reasons
+python3 scripts/pick.py hold --terminal "$t" --account "$id" --agent codex --model gpt-6.2-sol
+python3 scripts/pick.py due                                      # live workers past their handoff point
+```
+
+Run the `select` command that `pick` prints before a hand start, and record the hold after it.
+The tick does both for its own starts.
+
+## Handoff
+
+At about 400k context, write `.work/handoff-orchestrator-<date><letter>.md` in the repo. Put the
+open tickets with their next step, operator decisions and new lessons in the file itself. Don't
+write "mechanics unchanged from the previous handoff": the mechanics live in this skill. Then
+stop.

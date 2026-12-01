@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 import github_poller
 import tick
 import roadmap
-import seat as fleet_seat
+import seat as pick
 
 # Replies as `gh api -i` prints them (headers trimmed to the ones read); a 304 exits 1 with an empty body.
 R304 = 'HTTP/2.0 304 Not Modified\r\nEtag: "{tag}"\r\nX-Ratelimit-Remaining: 3992\r\n\r\n'
@@ -176,8 +176,8 @@ class Roadmap(unittest.TestCase):
                   "issues": snap, "heads": {"hr-relay": {"feature/lane": "abc"}}}[source]),
               patch.object(Path, "home", return_value=tick.SNAPSHOT.parent),
               patch.object(tick, "inventory", return_value=set()),
-              patch.object(fleet_seat.account_usage, "load_config", return_value={}),
-              patch.object(fleet_seat, "pick", side_effect=seat)):
+              patch.object(pick.account_usage, "load_config", return_value={}),
+              patch.object(pick, "pick", side_effect=seat)):
             rows = self.full()["issues"]
             self.assertEqual(roadmap.render()["issues"], rows)
             with redirect_stdout(StringIO()) as output:

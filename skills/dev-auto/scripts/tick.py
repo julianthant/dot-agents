@@ -2056,6 +2056,7 @@ def followup_attempt(run, state, dispatch):
 
 
 def finish_followup(run, state, stage, attempt, previous):
+    import seat as pick
     dispatch = attempt["id"]
     terminal = attempt.get("assigneeHandle")
     if not terminal:
@@ -2069,7 +2070,7 @@ def finish_followup(run, state, stage, attempt, previous):
         source = followup_attempt(run, state, previous).get("assigneeHandle")
         saved_hold = None
     if source or saved_hold:
-        with fleet_seat.edit_holds(Path(state.get("holds") or fleet_seat.HOLDS)) as holds:
+        with pick.edit_holds(Path(state.get("holds") or pick.HOLDS)) as holds:
             hold = holds.get(source) or saved_hold
             if hold and hold.get("account") and hold.get("host", "local") == state.get("host", "local"):
                 holds.setdefault(terminal, hold)
@@ -2500,6 +2501,7 @@ def close_workers(run, inventory):
 
 
 def release_close_workers(workers, workspace, run, paths):
+    import seat as pick
     releases, errors = [], []
     for worker in workers:
         dispatch = worker["dispatchId"]
@@ -2553,7 +2555,7 @@ def release_close_workers(workers, workspace, run, paths):
             errors.append(f"{worker['dispatchId']}: release unconfirmed ({state}, {result.get('reason')})")
     for path in paths:
         if dropped and path.exists():
-            with fleet_seat.edit_holds(path) as holds:
+            with pick.edit_holds(path) as holds:
                 for terminal in dropped:
                     holds.pop(terminal, None)
     if any(t.get("worktreeId") == workspace and t.get("agentIdentity") for t in inventory["terminals"]):
@@ -2606,6 +2608,7 @@ def remove_closed_tree(repo, workspace, tree, branch, sha):
 
 
 def close_tick(args, db):
+    import seat as pick
     repo = args.repo_path.resolve()
     remote = command("git", "-C", str(repo), "remote", "get-url", "origin").strip()
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)julianthant/(hr-relay|dot-agents)(?:\.git)?", remote)
@@ -2659,7 +2662,7 @@ def close_tick(args, db):
             merged_prs = verify_closed(number, item)
             with db:
                 db.execute("INSERT OR IGNORE INTO closing VALUES (?,?,?)", (run, number, workspace))
-            paths = {fleet_seat.HOLDS, args.holds or fleet_seat.HOLDS}
+            paths = {pick.HOLDS, args.holds or pick.HOLDS}
             paths.update(Path(review[key]["holds"]) for key in ("hold", "reviewer", "release")
                          if review.get(key) and review[key].get("holds"))
             release_close_workers(workers, workspace, run, paths)
@@ -2779,7 +2782,8 @@ def screen_limit(tail, launch):
 
 def held_label(agent, terminal):
     """The card text with the coder's seat taken from the terminal's hold, when one is recorded."""
-    label = ((fleet_seat.account_usage.load_json(fleet_seat.HOLDS) or {}).get(terminal) or {}).get("label")
+    import seat as pick
+    label = ((pick.account_usage.load_json(pick.HOLDS) or {}).get(terminal) or {}).get("label")
     return card_agent(agent, False, label) if label else agent
 
 

@@ -1688,10 +1688,10 @@ ticket.update(route=advisor, body="Tier: UI, multi-step\nReviewer: Claude Sonnet
 state["model"] = advisor[1]
 for tier, accepted in [("backend, hard", False), ("UI, multi-step", True)]:
     trial = dict(ticket, body=ticket["body"].replace("UI, multi-step", tier))
-    with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "review_account",
-            return_value={"id": "seat", "label": "review"}), patch.object(tick, "worker_settings"), patch.object(
+    with patch.object(tick, "green_report", return_value=sha), patch.object(fleet_seat, "pick",
+            return_value=({"id": "seat", "label": "review"}, [])), patch.object(tick, "worker_settings"), patch.object(
             tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime",
-            side_effect=[{}, {"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]):
+            side_effect=[{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]):
         db = sqlite3.connect(":memory:")
         if accepted:
             tick.review_step(db, "run", [], trial, state, [recorded])
@@ -1708,7 +1708,7 @@ with sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", retur
         patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "held_label", return_value="coder"), patch.object(tick, "worker_settings"), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime", side_effect=[
-            {"workers": [], "page": {"hasMore": False}}, {}, {"claude": {"activeAccountId": "seat"}},
+            {"workers": [], "page": {"hasMore": False}}, {"claude": {"activeAccountId": "seat"}},
             full_start("reader", "pane"), {"workers": [reader], "page": {"hasMore": False}},
         ]):
     assert workers.rows == ()

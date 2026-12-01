@@ -516,11 +516,16 @@ def main(argv=None):
             worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
     if args.keep_open:
         worker_args.append("--keep-open")
-    from tick import runtime
+    from tick import OrcaError, runtime
     run = partial(runtime, pin_local=False)
 
     def abandon(_):
-        run("orchestration", "worker-abandon", "--dispatch", args.retry_of)
+        try:
+            run("orchestration", "worker-abandon", "--dispatch", args.retry_of)
+        except OrcaError:
+            previous = run("orchestration", "worker-show", "--dispatch", args.retry_of, "--full")["dispatch"]
+            if previous["status"] not in ("completed", "failed"):
+                raise
 
     try:
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,

@@ -37,15 +37,17 @@ effort from the model ID.
 
 The picker tries the issue's named route first, then the role's chain from
 `limits.toml`. Tier chooses the UI coder and hard reviewer chains. A
-`wait` entry ends a chain. The picker skips reviewer choices that reuse
-the coder model, with the existing multi-step UI advisor pairing as the
-exception. A usage handoff uses the same chain, with account preference
-limited to the previous route.
+`wait` entry ends a chain. The picker records each coder model and skips
+reviewer choices that reuse any of them. The named multi-step UI advisor
+pairing can reuse Sonnet while every recorded coder model is Sonnet. A
+usage handoff uses the same chain, with account preference limited to the
+previous route.
 
 When a fallback starts, the Agent field and issue comment name the route
 that ran. The receipt contains the account label, route, dispatch and
 terminal. Use `--repo dot-agents` for hand starts on dot-agents issues.
-If every route is unavailable, the picker leaves the card stage in place.
+If a host has ticket capacity and every route is unavailable, the picker
+leaves the card stage in place.
 It records one wait comment and sends one mail to the Run after 60 minutes
 of waiting. The tick retries on each pass. A hand start exits 1 and prints
 the seat reasons to stderr.

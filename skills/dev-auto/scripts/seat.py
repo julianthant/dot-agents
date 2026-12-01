@@ -9,12 +9,13 @@ so an Orca automation can use it as its --precheck and wake the coordinator only
 `start` applies limits.toml and reports the chosen account and worker identity as JSON.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import argparse
 import fcntl
 import hashlib
 import os
 import re
+import sqlite3
 import tempfile
 import json
 import subprocess
@@ -22,7 +23,7 @@ import sys
 import time
 import tomllib
 import uuid
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 
 import account_usage
@@ -365,7 +366,7 @@ def model_name(model):
     return re.sub(r"-(?:low|medium|high|xhigh|max|ultra)$", "", model or "")
 
 
-def routes_for(role, named, tier="", coder_model=None):
+def routes_for(role, named, tier=""):
     ui, hard = (re.search(rf"\b{word}\b", tier, re.I) for word in ("ui", "hard"))
     chain = {"coder": "ui_coder" if ui else "backend_coder",
              "reviewer": "hard_reviewer" if hard else "reviewer", "loop_worker": "loop_worker"}.get(role)
@@ -378,7 +379,7 @@ def routes_for(role, named, tier="", coder_model=None):
             route += (None,)
         if all(previous[:3] != route[:3] for previous in routes):
             routes.append(route)
-    return [route for route in routes if model_name(route[1]) != model_name(coder_model)]
+    return routes
 
 
 def choose(cfg, routes, host, now, *, holds=None, prefer=None):
@@ -500,7 +501,7 @@ def record_hold(rec):
 
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
-          before_start=None, retry_request=None, tier="", coder_model=None, candidates=None, prefer=None):
+          before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts."""
     if role not in ROLES or (issue is not None and issue < 1):
         raise ValueError("start needs a worker role and positive issue number")
@@ -534,7 +535,11 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
         held = live_holds(host, path, reserved)
         named = route
         if candidates is None:
-            candidates = routes_for(role, named, tier, coder_model)
+            candidates = routes_for(role, named, tier)
+        used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
+        pairing = allow_named and used == {named[1]} == {"claude-sonnet-5-5"}
+        candidates = [candidate for candidate in candidates
+                      if model_name(candidate[1]) not in used or (pairing and candidate == named)]
         row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)
         if row is None:
             raise NoSeat(reasons)
@@ -544,7 +549,7 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             first = route_text(named) + ": "
             fallback = next((reason.removeprefix(first) for reason in reasons if reason.startswith(first)),
                             "reviewer model already used by the coder"
-                            if model_name(named[1]) == model_name(coder_model) else "named route unavailable")
+                            if model_name(named[1]) in used else "named route unavailable")
         managed = agent not in (*SLOT_AGENTS, "antigravity")
         if managed:
             prior = account("account", "list")[agent]["activeAccountId"]
@@ -641,13 +646,51 @@ def main(argv=None):
             worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
     if args.keep_open:
         worker_args.append("--keep-open")
-    from tick import OWNER, OrcaError, card_agent, coder_route, command, project_meta, runtime, section
+    from tick import (OWNER, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
+                      recorded_coder_models, remember_coder_models, review_route, runtime, section, ui_advisor_route)
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
     actor = ("--from", getattr(args, "from")) if getattr(args, "from") else ()
+    db_path = STATE / "starts.sqlite"
+
+    @cache
+    def agent_card():
+        meta = project_meta()
+        query = """query($owner:String!,$name:String!,$number:Int!) {
+          repository(owner:$owner,name:$name) { issue(number:$number) {
+            projectItems(first:100) { nodes { id project { id }
+              fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
+            } }
+          } }
+        }"""
+        items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
+                                   "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
+                                   "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
+        item = next((i for i in items if i["project"]["id"] == meta["id"]), {})
+        return meta, item, (item.get("fieldValueByName") or {}).get("text")
+
+    @cache
+    def bound_run():
+        return args.run or run("orchestration", "run-current", *actor).get("runId")
+
+    def reviewer_history():
+        if not db_path.exists():
+            return []
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            models = recorded_coder_models(db, repo, args.issue)
+            if models or not db.execute("SELECT 1 FROM sqlite_master WHERE name='reviews'").fetchone():
+                return models
+            # The older review rows have a current model and are scoped to the bound Run.
+            if not db.execute("SELECT 1 FROM reviews WHERE issue=?", (args.issue,)).fetchone():
+                return []
+            row = db.execute("SELECT state FROM reviews WHERE run=? AND issue=?", (bound_run(), args.issue)).fetchone()
+            state = json.loads(row[0]) if row else {}
+            return recorded_coder_models(db, repo, args.issue, state) if state.get("repo", repo) == repo else []
 
     def notify(note, request):
-        run_id = args.run or run("orchestration", "run-current", *actor)["runId"]
+        run_id = bound_run()
+        if not run_id:
+            raise ValueError("seat wait notification needs a bound Run")
         run("orchestration", "send", *actor, "--to", "run:" + run_id, "--type", "status",
             "--subject", f"#{args.issue}: waiting for a {args.role} seat", "--body", note, "--retry-request", request)
 
@@ -663,10 +706,20 @@ def main(argv=None):
         body = ""
         if args.role != "research" and not args.retry_request:
             body = command("gh", "issue", "view", str(args.issue), "-R", repo, "--json", "body", "--jq", ".body")
-        coder = coder_route(body) if args.role == "reviewer" else None
+        models = []
+        allow_named = False
+        if args.role == "reviewer" and not args.retry_request:
+            coder = coder_route(body)
+            models = reviewer_history()
+            if not models:
+                actual = card_coder_model(agent_card()[2])
+                models = [actual] if actual else [coder[1]] if coder else []
+            if coder and re.search(r"(?i)\bReviewer:", body):
+                named = review_route(body)
+                allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
-                        tier=section(body, "Tier"), coder_model=coder and coder[1])
+                        tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)
     except NoSeat as exc:
         if args.role != "research":
             try:
@@ -675,7 +728,7 @@ def main(argv=None):
                 print(f"seat wait notification pending: {notice_error}", file=sys.stderr)
         print(exc, file=sys.stderr)
         return 1
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
         for reason in getattr(exc, "reasons", [str(exc), *getattr(exc, "__notes__", ())]):
             print(reason, file=sys.stderr)
         return 1
@@ -684,26 +737,18 @@ def main(argv=None):
     print(json.dumps({k: receipt[k] for k in ("label", "route", "dispatch", "terminal")}))
     if args.role != "research":
         try:
+            if args.role == "coder":
+                with closing(sqlite3.connect(db_path)) as db, db:
+                    remember_coder_models(db, repo, args.issue, None, receipt["route"][1])
             if note := fallback_note(route, receipt["route"], receipt.get("fallback")):
-                meta = project_meta()
-                query = """query($owner:String!,$name:String!,$number:Int!) {
-                  repository(owner:$owner,name:$name) { issue(number:$number) {
-                    projectItems(first:100) { nodes { id project { id }
-                      fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
-                    } }
-                  } }
-                }"""
-                items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
-                                           "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
-                                           "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
-                if item := next((i for i in items if i["project"]["id"] == meta["id"]), None):
-                    text = (item.get("fieldValueByName") or {}).get("text")
+                meta, item, text = agent_card()
+                if item:
                     agent = card_agent(text, args.role == "reviewer", receipt["label"], receipt["route"])
                     command("gh", "project", "item-edit", "--project-id", meta["id"], "--id", item["id"],
                             "--field-id", meta["fields"]["Agent"]["id"], "--text", agent)
                 comment_once(command, repo, args.issue, note, receipt["dispatch"])
             clear_wait(repo, args.issue, args.role)
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
             print(f"worker started but route publication failed: {exc}", file=sys.stderr)
     return 0
 

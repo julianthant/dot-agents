@@ -721,7 +721,10 @@ def fill_plan(tickets, seat, issue=None, owed=lambda: ()):
             continue
         account, route, reasons = seat(t, held, local_only=True) if research else seat(t, held)
         if not account:
-            yield dict(t, seat_reasons=reasons), None, "no seat"
+            if isinstance(reasons, str):
+                yield t, None, reasons
+            else:
+                yield dict(t, seat_reasons=reasons), None, "no seat"
             continue
         if route != t["route"]:
             t = dict(t, route=route, named_route=t["route"])
@@ -940,7 +943,6 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
     holds_path = (args.holds or fleet_seat.HOLDS).resolve()
     def seat(ticket, extra, state=snapshot, reservations=pending.copy(), *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
-        unavailable = {}
         available = {}
         now = state[2]
         for host in targets:
@@ -953,7 +955,6 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
                         and rec.get("route") and rec.get("account")]
             missing = sum(rec.get("terminal") not in handles for rec in reserved)
             if state[1].get(host, 0) + len(planned) + missing >= targets[host]:
-                unavailable[host] = "ticket target reached"
                 continue
             for rec in reserved:
                 if rec.get("terminal") in handles and rec["terminal"] in all_holds:
@@ -961,22 +962,24 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
                 agent, model, effort = rec["route"][:3]
                 held.append(dict(account=rec["account"], agent=agent, model=model, effort=effort))
             available[host] = held + planned
+        if not available:
+            return None, None, "ticket target reached"
         role = "research" if ticket.get("research") else "coder"
         reasons = []
+        deferred = False
         candidates = fleet_seat.routes_for(role, ticket["route"], section(ticket.get("body", ""), "Tier"))
         for route in candidates:
             blocked = []
             if route[0] == "codex" and owed():
-                blocked.append("coordinator account restore pending")
-            else:
-                blocked.extend(unavailable.values())
-                for host, held in available.items():
-                    acct, _, why = fleet_seat.choose(cfg, (route,), host, now, holds=held)
-                    if acct:
-                        return acct, route, reasons
-                    blocked.extend(reason.partition(": ")[2] for reason in why)
+                deferred = True
+                continue
+            for host, held in available.items():
+                acct, _, why = fleet_seat.choose(cfg, (route,), host, now, holds=held)
+                if acct:
+                    return acct, route, reasons
+                blocked.extend(reason.partition(": ")[2] for reason in why)
             reasons.append(f"{fleet_seat.route_text(route)}: " + ", ".join(dict.fromkeys(blocked)))
-        return None, None, reasons
+        return None, None, "coordinator account restore pending" if deferred else reasons
 
     count = 0
     decisions = {}
@@ -1004,11 +1007,11 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             candidate = next(fill_plan(current, lambda r, extra, **opts: seat(r, extra, latest, pending, **opts),
                                        n, owed), None)
             # A failed WSL usage refresh can hide its seat while the Mac can still take other tickets.
-            if candidate and candidate[2] == "no seat":
-                if not ticket.get("research"):
+            if candidate and candidate[2] in ("no seat", "ticket target reached", "coordinator account restore pending"):
+                if candidate[2] == "no seat" and not ticket.get("research"):
                     seat_wait(ticket, "coder", candidate[0]["seat_reasons"], lambda: supervisor(args), latest[2])
-                decisions[n] = "no seat"
-                emit("skip", {"issue": n, "host": host, "reason": "no seat"})
+                decisions[n] = candidate[2]
+                emit("skip", {"issue": n, "host": host, "reason": candidate[2]})
                 continue
             if not candidate or not candidate[1] or candidate[1]["id"] != acct["id"] or candidate[1].get("host", "local") != host or any(
                 candidate[0].get(k) != ticket.get(k) for k in ("branch", "base", "route", "paths", "item", "research")):
@@ -1568,7 +1571,9 @@ def record_fill_worker(db, number, rec, path):
     state = dict(path=path, host=rec.get("host", "local"), holds=rec["holds"], model=model, agent=agent,
                  history=[], stage="Coding")
     assign_coder(state, rec["dispatch"], rec["terminal"])
-    save_review(db, run, number, state)
+    with db:
+        remember_coder_models(db, rec.get("repo"), number, state, model)
+        save_review(db, run, number, state)
 
 
 def grok_turn_observed(dispatch):
@@ -1891,6 +1896,10 @@ def latest_coder_report(state, number, mailbox, handled, *, after=-1):
 
         for dispatch, message in sorted(candidates, key=lambda row: row[1]["sequence"], reverse=True):
             if in_coder_chain(dispatch, state["coder"], mailbox.history.run, read=read):
+                launch = ((read(dispatch).get("worker") or {}).get("startOptions") or {}).get("launch") or {}
+                if model := (launch.get("effective") or {}).get("model"):
+                    with mailbox.history.db:
+                        remember_coder_models(mailbox.history.db, state.get("repo"), number, state, model)
                 terminal = message.get("from_handle") or latest.get("from_handle") or state.get("coder_terminal")
                 assign_coder(state, dispatch, terminal)
                 return [message]
@@ -1921,14 +1930,23 @@ def green_report(ticket, body):
         return head
 
 
-def review_seat(ticket, route, coder_model, codex_owed):
-    body = ticket["body"]
-    advisor = (route == ("claude", "claude-sonnet-5-5", "medium", "opus") and ticket["route"] == route)
-    ui_advisor = advisor and re.search(r"(?i)\bTier:\s*UI,?\s+multi-step\b", body)
-    if advisor and not ui_advisor and route[1] == coder_model:
+SONNET_ADVISOR = ("claude", "claude-sonnet-5-5", "medium", "opus")
+
+
+def ui_advisor_route(body, coder, reviewer, models):
+    return (coder == reviewer == SONNET_ADVISOR
+            and re.search(r"(?i)\bTier:\s*UI,?\s+multi-step\b", body)
+            and {fleet_seat.model_name(model) for model in models} == {SONNET_ADVISOR[1]})
+
+
+def review_seat(ticket, route, coder_models, codex_owed):
+    body = ticket.get("body", "")
+    ui_advisor = ui_advisor_route(body, ticket.get("route"), route, coder_models)
+    if (route == ticket.get("route") == SONNET_ADVISOR and SONNET_ADVISOR[1] in coder_models
+            and not re.search(r"(?i)\bTier:\s*UI,?\s+multi-step\b", body)):
         raise OrcaError("reviewer must use a different model from the coder")
-    candidates = fleet_seat.routes_for("reviewer", route, section(body, "Tier"), None if ui_advisor else coder_model)
-    return [r for r in candidates if r[0] != "codex" or not codex_owed]
+    candidates = fleet_seat.routes_for("reviewer", route, section(body, "Tier"))
+    return [r for r in candidates if r[0] != "codex" or not codex_owed], ui_advisor
 
 
 def seat_wait(ticket, role, reasons, supervisor_for_wait, now):
@@ -1960,6 +1978,42 @@ def review_state(db, run, number):
 def save_review(db, run, number, state):
     with db:
         db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(state)))
+
+
+def recorded_coder_models(db, repo, issue, state=None):
+    models = []
+    if repo and db.execute("SELECT 1 FROM sqlite_master WHERE name='review_coder_models'").fetchone():
+        models.extend(model for (model,) in db.execute(
+            "SELECT model FROM review_coder_models WHERE repo=? AND issue=? ORDER BY rowid", (repo, issue)))
+    if state:
+        models.extend((*state.get("coder_models", ()), state.get("model")))
+    return list(dict.fromkeys(model for model in models if model))
+
+
+def remember_coder_models(db, repo, issue, state, *observed):
+    models = recorded_coder_models(db, repo, issue, state)
+    models = list(dict.fromkeys([*models, *(model for model in observed if model)]))
+    if repo and models:
+        db.execute("CREATE TABLE IF NOT EXISTS review_coder_models (repo TEXT, issue INTEGER, model TEXT,"
+                   " PRIMARY KEY(repo,issue,model))")
+        db.executemany("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)",
+                       [(repo, issue, model) for model in models])
+    if state is not None:
+        state["coder_models"] = models
+        if repo:
+            state["repo"] = repo
+        if observed and observed[-1]:
+            state["model"] = observed[-1]
+
+
+def coder_models_for_review(db, ticket, state):
+    repo = f"{OWNER}/{ticket['repo']}" if ticket.get("repo") else None
+    models = recorded_coder_models(db, repo, ticket["number"], state)
+    if models:
+        return models
+    if model := card_coder_model(ticket.get("agent") or (state or {}).get("agent")):
+        return [model]
+    return [ticket["route"][1]] if ticket.get("route") else []
 
 
 def reviewer_spec(ticket, sha, same_model):
@@ -2008,7 +2062,8 @@ def adopt_reviewer(db, run, ticket, state, mailbox, inventory=None):
     route = tuple(state["hold"]["route"]) if state.get("hold") else review_route(ticket["body"])
     if not route:
         raise error
-    spec = reviewer_spec(ticket, state["sha"], route[1] == state["model"])
+    pairing = (state.get("hold") or {}).get("advisor_pairing", route[1] == state.get("model"))
+    spec = reviewer_spec(ticket, state["sha"], pairing)
     matches = [t for t in tasks if t["run_id"] == run and t["task_title"] == title
                and t["spec"] == spec
                and t["created_at"].replace(" ", "T")[:19] >= report["created_at"][:19]]
@@ -2198,6 +2253,7 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
     import account_usage
     number = ticket["number"]
     state = review_state(db, run, number) or initial.copy()
+    state["repo"] = f"{OWNER}/{ticket['repo']}"
     host = state.get("host", "local")
     mailbox = messages if isinstance(messages, ReviewMailbox) else ReviewMailbox(db, run, messages, inventory=inventory)
     db.execute("CREATE TABLE IF NOT EXISTS review_mail (run TEXT, id TEXT, PRIMARY KEY(run,id))")
@@ -2273,7 +2329,8 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                 if owed and route[0] == "codex":
                     log("review", {"issue": number, "waiting": f"coordinator restore still owed by {sorted(owed)}"})
                     return
-                candidates = review_seat(ticket, route, state["model"], owed)
+                coder_models = coder_models_for_review(db, ticket, state)
+                candidates, allow_named = review_seat(ticket, route, coder_models, owed)
                 stage = "Reviewing"
             else:
                 stage = "Merging"
@@ -2311,6 +2368,7 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                 remote_tree_settings(host, path, {"path": state["path"]}, selected)
             state["hold"] = {"account": row["id"], "label": row["label"], "route": selected,
                              "fallback": fleet_seat.fallback_note(route, selected, reason),
+                             "advisor_pairing": allow_named and selected == route,
                              "time": int(time.time()), "holds": str(fleet_seat.HOLDS), "host": host}
             reserve_report()
             if inventory is not None:
@@ -2318,12 +2376,12 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
 
         def review_args(selected):
             return (*actor, "--worktree", "path:" + state["path"], "--task-title", state["review_title"],
-                    "--spec", reviewer_spec(ticket, state["sha"], selected[1] == state["model"]))
+                    "--spec", reviewer_spec(ticket, state["sha"], allow_named and selected == route))
 
         try:
             result = fleet_seat.start(account_usage.load_config(), "reviewer", number, host, route,
                                       runtime=runtime, before_start=prepare, worker_args=review_args,
-                                      candidates=candidates, coder_model=state["model"])
+                                      candidates=candidates, coder_models=coder_models, allow_named=allow_named)
         except fleet_seat.NoSeat as e:
             seat_wait(ticket, "reviewer", e.reasons, lambda: (actor, run), time.time())
             return
@@ -2437,6 +2495,8 @@ def review_tick(args, db):
                 state = {"coder": dispatch, "expected": dispatch, "coder_terminal": show["dispatch"].get("assigneeHandle"),
                          "path": tree["path"], "host": "local", "model": model,
                          "agent": agent, "history": [], "stage": "Coding"}
+                with db:
+                    remember_coder_models(db, f"{OWNER}/{ticket['repo']}", number, state, model)
             elif "host" not in state and state["stage"] not in ("Merging", "Needs you"):
                 worker = next((w for w in pass_workers(run, inventory)
                                if w.get("runId", run) == run and w["dispatchId"] == state["coder"]), None)
@@ -2846,6 +2906,11 @@ def card_agent(text, reviewer, label, route=None):
     return " · ".join(parts)
 
 
+def card_coder_model(text):
+    if match := re.match(r"\s*coder\s+([\w.-]+)(?:/([\w.-]+)/[-\w]+)?(?=\s|$)", text or "", re.I):
+        return match[2] or match[1]
+
+
 ACTIVE = ("Coding", "CI running", "Reviewing", "Fixing", "Handed off")
 
 
@@ -2950,10 +3015,9 @@ def watch_pass(args, db, actions, errors, reads):
             d = history_of(up)["dispatch"]
         return None
 
-    def replacement_for(w, show, number, fresh_handoff, recorded_coder):
+    def replacement_for(w, show, number, fresh_handoff, recorded_coder, role):
         dispatch, task_id = w["dispatchId"], w["taskId"]
         worktree = show["worker"]["worktreeId"]
-        role = role_of(show["dispatch"])
         created = tasks.get(task_id, {}).get("created_at")
         for other in roster:
             found, other_task_id = other["dispatchId"], other["taskId"]
@@ -3031,7 +3095,8 @@ def watch_pass(args, db, actions, errors, reads):
         review = (review_state(db, run, number) or {}) if number is not None else {}
         if review.get("stage") == "Needs you":
             return
-        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder")):
+        observed_role = role_of(show["dispatch"])
+        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder"), observed_role):
             owed = {"coordinator": state["coordinator"]} if state.get("coordinator") else None
             save(terminal, owed, replaced_dispatch=dispatch)
             replaced.add(dispatch)
@@ -3081,17 +3146,22 @@ def watch_pass(args, db, actions, errors, reads):
             route = followup_route(show, ticket, title)
         current_route = route
         body = (ticket or {}).get("body", "")
-        role = "reviewer" if "review" in title or (review.get("reviewer") or {}).get("dispatch") == dispatch else "coder"
-        if usage and body:
-            named = review_route(body) if role == "reviewer" else ticket.get("route")
-            if named:
-                route = tuple(named)
-        coder_model = review.get("model") or ((ticket or {}).get("route") or (None, None))[1]
+        role = "reviewer" if (review.get("reviewer") or {}).get("dispatch") == dispatch else observed_role or "coder"
         candidates = (route,)
-        if usage and ticket and not ticket.get("research"):
-            candidates = (review_seat(ticket, route, coder_model, False) if role == "reviewer" and body else
-                          fleet_seat.routes_for(role, route, section(body, "Tier"),
-                                               coder_model if role == "reviewer" else None))
+        coder_models = []
+        allow_named = False
+        if ticket and not ticket.get("research"):
+            if role == "reviewer":
+                named = review_route(body) if re.search(r"(?i)\bReviewer:", body) else None
+                if named and (usage or named[:3] == route[:3]):
+                    route = named
+                coder_models = coder_models_for_review(db, ticket, review)
+                candidates, allow_named = review_seat(ticket, route, coder_models, False)
+            elif usage:
+                route = tuple(ticket.get("route") or route) if body else route
+                candidates = fleet_seat.routes_for(role, route, section(body, "Tier"))
+        elif role == "reviewer":
+            coder_models = recorded_coder_models(db, review.get("repo"), number, review)
         source = state["account"] if usage and current_route[0] != "grok" else None
         seats = dict(cfg, account=[r for r in cfg["account"] if r["id"] != source])
         owed = set(owed_restores(db)) - {f"watch:{run}:{terminal}"}
@@ -3139,6 +3209,7 @@ def watch_pass(args, db, actions, errors, reads):
             state["pending"].update(starting=True, dispatch=dispatch, task=task_id, number=number, title=title,
                                     worktree=show["worker"]["worktreeId"], route=selected, account=account["id"],
                                     label=account["label"], note=note, retry=retry, role=role,
+                                    previous_model=current_route[1],
                                     fallback=fleet_seat.fallback_note(route, selected, reason))
             if checkpoint:
                 state["pending"]["checkpoint"] = checkpoint
@@ -3147,7 +3218,7 @@ def watch_pass(args, db, actions, errors, reads):
         try:
             started = fleet_seat.start(seats, role, number, "local", route, runtime=runtime,
                                    holds_path=holds_path, before_start=prepare, candidates=candidates,
-                                   coder_model=coder_model if role == "reviewer" else None,
+                                   coder_models=coder_models, allow_named=allow_named,
                                    prefer=(current_route, state["account"]) if state.get("account") and not usage else None,
                                    worker_args=(
                                        *actor, "--task", task_id, *(("--retry-of", dispatch) if retry else ()),
@@ -3209,7 +3280,6 @@ def watch_pass(args, db, actions, errors, reads):
             assign_coder(review, new, handle)
             if review.get("agent"):
                 review["agent"] = card_agent(review["agent"], False, p["label"], route if p.get("fallback") else None)
-            review["model"] = route[1]
         elif review and (review.get("reviewer") or {}).get("dispatch") == p["dispatch"]:
             review["reviewer"].update(dispatch=new, terminal=handle, holds=str(holds_path), route=route)
             review["expected"] = new
@@ -3221,14 +3291,17 @@ def watch_pass(args, db, actions, errors, reads):
             row["checkpoint"] = checkpoint
         if p.get("coordinator"):
             row["coordinator"] = p["coordinator"]
+        role = p.get("role") or ("reviewer" if "review" in p["title"] else "coder")
         if ticket:
             # The card leaves Handed off only once the resume note has a receipt.
-            role = p.get("role") or ("reviewer" if "review" in p["title"] else "coder")
             row["card"] = {"number": number, "stage": (state.get("card") or {}).get("stage") or phase(ticket, state, p["title"]),
                            "agent": card_agent(ticket["agent"], role == "reviewer", p["label"], route if p.get("fallback") else None),
                            "role": role, "fallback": p.get("fallback"), "dispatch": new}
         # One transaction: an interruption leaves either the predecessor row (adopted again) or the new row.
         with db:
+            if role == "coder" and ticket and not ticket.get("research"):
+                repo = f"{OWNER}/{ticket['repo']}"
+                remember_coder_models(db, repo, number, review, p.get("previous_model"), route[1])
             if review:
                 db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(review)))
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))

@@ -62,6 +62,8 @@ with TemporaryDirectory() as temp:
     def fake_orca(args, **kwargs):
         if args[:3] == ("gh", "issue", "view"):
             return subprocess.CompletedProcess(args, 0, "Tier: backend")
+        if args[:3] == ("gh", "api", "graphql"):
+            return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
         if tuple(args[1:3]) == ("orchestration", "worker-start"):
             env = kwargs.get("env")
             if env is None:
@@ -86,6 +88,7 @@ with TemporaryDirectory() as temp:
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
+          patch("tick.project_meta", return_value={"id": "project"}),
           patch("tick.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
@@ -506,7 +509,7 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
               patch.object(pick.account_usage, "antigravity_available", return_value=True, create=True),
               patch.object(pick, "windows", return_value=(0, 0))):
             receipt = pick.start(accounts, "reviewer", 57, "local", GEMINI, runtime=start_gemini,
-                                 worker_args=("--task", "review"), coder_model=coder)
+                                 worker_args=("--task", "review"), coder_models=[coder])
         assert receipt["route"][:3] == expected, receipt
         assert len(launches) == 1 and launches[0][launches[0].index("--model") + 1] == expected[1], launches
         assert ("--effort" in launches[0]) == (expected[0] != "antigravity"), launches

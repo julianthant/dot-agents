@@ -41,11 +41,11 @@ assert x("plus", plus, H, [], 0, 98) is None
 assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
 assert x("plus", plus, M, [M], 0, 90) == "weekly 90%: one worker until the weekly limit"
 assert x("plus", plus, "gpt-6.2-luna:low", [], 0, 0).startswith("no weight")
-# Pro Lite: no caps until 100% weekly (operator 2026-11-28).
-assert x("prolite", lite, H, [M] * 20, 99, 89) is None  # no caps below one_ticket
-assert x("prolite", lite, M, [M], 0, 97) == "weekly 97%: one worker until the weekly limit"
-assert x("prolite", lite, M, [], 0, 97) is None
-assert x("prolite", lite, M, [M], 0, 100) == "weekly 100%: one gpt-6.2-sol worker only"
+# Pro Lite runs one gpt-6.2-astra reviewer at a time and no coders, whatever its weekly (operator 2026-12-01).
+A = "gpt-6.2-astra:medium"
+assert x("prolite", lite, A, [], 99, 97) is None
+assert x("prolite", lite, M, [], 0, 0) == "gpt-6.2-sol:medium: gpt-6.2-astra reviewers only"
+assert x("prolite", lite, A, [A], 0, 0) == "1 held: one gpt-6.2-astra reviewer at a time"
 # Exercise the CLI against an isolated account, hold file and read-only Orca fixture.
 with TemporaryDirectory() as temp:
     root = Path(temp)
@@ -95,7 +95,7 @@ with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     assert seat("gpt-6.2-astra")[0]["id"] == "lite"
     assert seat("gpt-6.2-sol")[0]["id"] == "free"
     use["free"] = (95, 20)
-    assert seat("gpt-6.2-sol")[0]["id"] == "lite"
+    assert seat("gpt-6.2-sol")[0] is None  # Pro Lite takes no coders
 
 # A failed handoff survives hold cleanup and overrides lagging usage until the affected window resets.
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):

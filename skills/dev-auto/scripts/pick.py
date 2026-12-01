@@ -175,11 +175,11 @@ def claude_reason(plan, model, held, five, week):
 
 
 def codex_reason(plan_name, plan, route, held, five, week):
-    if plan_name == "prolite":
-        if week >= plan["weekly_handoff"] and (not route.startswith("gpt-6.2-sol:") or held):
-            return f"weekly {week:.0f}%: one gpt-6.2-sol worker only"
-        if week >= LIM["weekly"]["one_ticket"] and held:
-            return f"weekly {week:.0f}%: one worker until the weekly limit"
+    if plan_name == "prolite":  # operator 2026-12-01: one Astra reviewer at a time, no coders
+        if not route.startswith("gpt-6.2-astra:"):
+            return f"{route}: gpt-6.2-astra reviewers only"
+        if held:
+            return f"{len(held)} held: one gpt-6.2-astra reviewer at a time"
         return None
     weights = plan["weights"]
     if route not in weights:

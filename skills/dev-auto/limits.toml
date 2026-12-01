@@ -34,13 +34,13 @@ handoff_5h = 97
 # continues in a fresh session on another account.
 [codex.plus]
 capacity = 4            # weights below; e.g. 4 medium, or 2 high, or 1 high + 2 medium
-weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # operator 2026-11-27: gpt-6.2-astra reviewers run only on the Pro Lite account
+weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # gpt-6.2-astra reviewers run only on the Pro Lite account
 handoff_5h = 95
 
-[codex.prolite]         # no 5-hour limit, no session cap
-weekly_handoff = 100    # operator 2026-11-28: run until the weekly limit; at 100% weekly: every working session hands off to another account,
-weekly_single_sol = true  # then only one gpt-6.2-sol worker (any effort) runs here at a time
-prefer_models = ["gpt-6.2-astra"]  # operator 2026-11-27: Astra 6.2 medium reviewers replace Opus for Codex-coded tickets, only on this account
+[codex.prolite]         # no 5-hour limit; operator 2026-12-01: one gpt-6.2-astra reviewer at a time, no coders, at any weekly
+weekly_handoff = 100    # at 100% weekly the reviewer hands off to another account
+weekly_single_sol = true  # unused since 2026-12-01: Pro Lite runs no gpt-6.2-sol workers
+prefer_models = ["gpt-6.2-astra"]  # Astra reviews go here first; with no seat here the tick starts an Opus reviewer instead
 
 [grok]
 weekly_stop = 85        # new starts stop here, and live workers are due for handoff

@@ -29,7 +29,8 @@ and its live holds become due at 85%.
    window comes from the newest reading that has it. A Codex account never reads
    the shared sessions file. A plan's
    `prefer_models` in `limits.toml` put those models on its accounts first and
-   every other model on them last (Pro Lite takes gpt-6.2-astra before Plus).
+   every other model on them last. Pro Lite (myatminkhinkhin09112006) runs
+   only gpt-6.2-astra reviewers, one at a time, and refuses Sol coders.
 
    ```sh
    python3 scripts/pick.py pick --agent codex --model gpt-6.2-sol
@@ -172,6 +173,11 @@ and worktree, and resends the resume note until Orca returns a receipt.
 Otherwise it escalates: inspect the Run, then delete that terminal's row from
 the `watch` table in `starts.sqlite`. A failed worker of a **Merging** ticket
 is still current when the review state names its Dispatch.
+
+A `codex / gpt-6.2-astra` Reviewer line with no Astra seat starts the
+reviewer as `claude / claude-opus-5-5 / medium` on a picked Claude account,
+unless the coder ran Opus. The review row's hold and reviewer and the card
+name the route that ran. An explicit Opus Reviewer line stays Opus.
 
 The review tick moves a ticket to **Needs you** on an invalid verdict or a
 reviewer's failed `worker_done` (unless watch is restarting it from a

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-import pick
+import seat as pick
 
 pro, mx = pick.LIM["claude"]["pro"], pick.LIM["claude"]["max"]
 plus, lite = pick.LIM["codex"]["plus"], pick.LIM["codex"]["prolite"]
@@ -54,27 +55,44 @@ with TemporaryDirectory() as temp:
                       f'plan = "pro"\nhome = {json.dumps(temp)}\n')
     account = {"activeAccountId": "fixture"}
     limits = {"updatedAt": 1000, "session": {"usedPercent": 96}}
+    caller = {"ORCA_TERMINAL_HANDLE": "caller-pane", "ORCA_RUNTIME_SOURCE_ID": "caller-source",
+              "ORCA_RUNTIME_SOURCE_INCARNATION": "caller-incarnation", "ORCA_ENVIRONMENT": "caller-home"}
+    starts = []
 
     def fake_orca(args, **kwargs):
+        if tuple(args[1:3]) == ("orchestration", "worker-start"):
+            env = kwargs.get("env")
+            if env is None:
+                env = os.environ
+            assert {key: env.get(key) for key in caller} == caller
+            assert {"--environment", "--from", "--run"}.isdisjoint(args)
+            starts.append(args)
+            result = {"dispatchId": "fixture-dispatch", "effects": [
+                {"kind": "terminal", "role": "agent", "id": "worker"}]}
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
         replies = {
             ("orca", "account", "list", "--json"): {"claude": account, "rateLimits": {"claude": limits}},
-            ("orca", "terminal", "list", "--limit", "10000", "--json"): {"terminals": [{"handle": "worker"}]},
+            ("orca", "terminal", "list", "--limit", "10000", "--json", "--environment", "local"): {
+                "terminals": [{"handle": "worker"}]},
         }
-        return pick.subprocess.CompletedProcess(args, 0, json.dumps({"result": replies[tuple(args)]}))
+        return pick.subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": replies[tuple(args)]}))
 
     loader = pick.account_usage.load_config
     with (patch.object(pick, "HOLDS", root / "holds.json"),
+          patch.object(pick, "STATE", root),
           patch.object(pick.account_usage, "ORCA", "orca"),
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
+          patch("tick.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
         rate_file.write_text(json.dumps({"saved_at": 2, "rate_limits": {"five_hour": {"used_percentage": 5}}}))
-        route = ["--agent", "claude", "--model", S]
-        assert pick.main(["pick", *route]) == 0
-        assert json.loads(output.getvalue())["select"][-1] == "fixture"
-        assert pick.main(["hold", "--terminal", "worker", "--account", "Fixture", *route]) == 0
+        assert pick.main(["start", "--role", "reviewer", "--issue", "42", "--host", "local",
+                                "--route", f"claude/{S}/medium", "--task", "fixture-task"]) == 0
+        assert len(starts) == 1 and starts[0][3:5] == ("--task", "fixture-task")
+        assert json.loads(output.getvalue()) == {"label": "Fixture", "route": ["claude", S, "medium"],
+                                                "dispatch": "fixture-dispatch", "terminal": "worker"}
         assert json.loads(pick.HOLDS.read_text())["worker"]["account"] == "fixture"
         assert pick.main(["due"]) == 1
         limits["updatedAt"] = 3000
@@ -126,10 +144,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free"  # the reading is from 990
         readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (97, 8000, "weekly")])
         assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free" and "ais" in saved()
-        assert pick.coordinator(fleet, "local", 2100, "ais")["id"] == "free"
         readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (0, 8000, "weekly")])
-        assert pick.coordinator(fleet, "local", 2100, "ais") is None and "ais" not in saved()
-        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "ais"
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "ais" and "ais" not in saved()
         # A second hit on a recorded account moves `at`, so the reading between the two hits is stale again.
         pick.record_usage_handoff(fleet, "local", "ais", 2200, "weekly limit")
         readings["codex", "ais"] = (2250, [(10, 2500, "five_hour"), (0, 8000, "weekly")])
@@ -141,16 +157,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         readings["codex", "ais"] = (2500, [(0, 1200, "five_hour"), (0, 8000, "weekly")])
         assert pick.pick(fleet, *route, 2600, holds=[])[0]["id"] == "free"
 
-# Coordinator: keep the selected Codex account while under its handoff point, else switch.
 row = {"id": "a", "label": "a", "agent": "codex", "plan": "plus"}
-other = {"id": "b", "label": "b", "agent": "codex", "plan": "plus"}
-cfg = {"account": [row]}
-with patch.object(pick, "windows", return_value=(40, 10)), patch.object(pick, "pick", return_value=(other, [])):
-    assert pick.coordinator(cfg, "local", 0, "a") is None
-with patch.object(pick, "windows", return_value=(100, 10)), patch.object(pick, "pick", return_value=(other, [])):
-    assert pick.coordinator(cfg, "local", 0, "a") is other
-with patch.object(pick, "windows", return_value=(100, 10)), patch.object(pick, "pick", return_value=(None, [])):
-    assert pick.coordinator(cfg, "local", 0, "a") is None
 assert pick.past_handoff(row, 10, 100).startswith("limit reached")
 
 # Fill: ready = open leaf Task, no open blocker, nobody on it, not parked.
@@ -166,17 +173,14 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
     pick.HOLDS.write_text(original)
     with patch.object(pick.subprocess, "run", return_value=pick.subprocess.CompletedProcess(
             [], 0, '{"result":{"terminals":[],"truncated":true}}')):
-        try:
+        with TestCase().assertRaisesRegex(OSError, "incomplete Orca terminal list"):
             pick.live_holds("local")
-        except SystemExit:
-            pass
     assert pick.HOLDS.read_text() == original
 
 # A prune and a hold on the same ledger use the same lock, including fill's writer.
 import fcntl
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 import tick
 
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
@@ -196,8 +200,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
                     raise AssertionError("pruning must hold the ledger lock during inventory")
                 except BlockingIOError:
                     pass
-            fleet = pool.submit(pick.hold, {"account": [row]}, SimpleNamespace(
-                terminal="fleet", account="a", agent="codex", model=M, effort="medium", host="local"))
+            fleet = pool.submit(pick.record_hold, dict(terminal="fleet", account="a", label="a",
+                                route=("codex", M, "medium"), time=0, holds=pick.HOLDS))
             fill = pool.submit(tick.record_hold, dict(terminal="fill", account="a", label="a",
                                route=("codex", M, "medium", None), time=0, holds=str(pick.HOLDS)))
         finally:
@@ -205,8 +209,6 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         for job in (prune, fleet, fill):
             job.result()
     assert set(json.loads(pick.HOLDS.read_text())) == {"fleet", "fill", "remote"}
-
-print("pick: all checks pass")
 
 # Codex homes share one sessions folder whose newest row names no writer: Codex reads only Orca's per-account
 # reading, even as the active account; each window comes from the newest reading that has it.
@@ -297,8 +299,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         readings["grok", None] = (1, [(85, 100, "weekly")])
         assert pick.pick(cfg, "grok", "grok-4.7", "xhigh", "local", 2, holds=[])[0] is None
         with patch.object(pick, "live_handles", return_value={"live"}):
-            pick.hold(cfg, SimpleNamespace(terminal="live", account=grok["id"], agent="grok",
-                                          model="grok-4.7", effort="high", host="local"))
+            pick.record_hold(dict(terminal="live", account=grok["id"], label=grok["label"],
+                                        route=("grok", "grok-4.7", "high"), time=2, holds=pick.HOLDS))
             assert pick.due(cfg, "local", 2) == [("Grok", "live", "weekly 85%")]
             assert pick.due(cfg, "local", 100) == []
         readings["grok", None] = (1, [(20, 100, "five_hour")])
@@ -312,9 +314,162 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
                 assert pick.pick(cfg, agent, model, "high", "local", 2, holds=[])[0] is None
 
         with (patch.object(pick.account_usage, "load_config", return_value=cfg),
-              patch.object(pick, "live_holds", return_value=[]), patch.object(pick.subprocess, "run") as orca,
+              patch.object(pick, "STATE", Path(temp)),
+              patch.object(pick, "live_handles", return_value=set()),
+              patch("tick.runtime", return_value={"dispatchId": "ctx", "effects": [
+                  {"kind": "terminal", "role": "agent", "id": "cursor-worker"}]}) as orca,
               redirect_stdout(io.StringIO()) as out):
-            assert pick.main(["pick", "--agent", "cursor", "--model", "grok-4.7-high", "--effort", "high"]) == 0
-            assert json.loads(out.getvalue())["select"] == []
-            assert pick.main(["select", "--agent", "cursor", "--account", "cursor-seat"]) == 0
-            orca.assert_not_called()
+            assert pick.main(["start", "--role", "research", "--issue", "42", "--host", "local",
+                                    "--route", "cursor/grok-4.7-high/high", "--spec-file", "brief.txt"]) == 0
+            assert json.loads(out.getvalue())["label"] == "Cursor"
+            assert orca.call_count == 1 and orca.call_args.args[:2] == ("orchestration", "worker-start")
+            assert orca.call_args.args[2:4] == ("--spec-file", "brief.txt")
+
+# Keep a real concurrent caller out until the first start has recorded its hold and restored the account.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)):
+    host = "test-wsl"
+    model = "gpt-6.2-astra"
+    route = ("codex", model, "medium")
+    cfg = {"account": [dict(agent="codex", model=model, host=host, enabled=True, id=name,
+                            label=name, plan="prolite") for name in ("first", "second")]}
+    events, active, alive = [], "before", set()
+    starting, release, competing = threading.Event(), threading.Event(), threading.Event()
+
+    def account(target, verb, *args):
+        global active
+        assert target == host
+        if verb == "list":
+            return {"codex": {"activeAccountId": active}}
+        assert verb == "select"
+        active = args[-1]
+        if active == "before":
+            events.append(("hold", sorted(json.loads(pick.HOLDS.read_text()))))
+        events.append(("select", active))
+
+    def worker(*args):
+        assert args[:2] == ("orchestration", "worker-start") and args[args.index("--on") + 1] == host
+        name = active
+        events.append(("start", name))
+        if name == "first":
+            starting.set()
+            assert release.wait(5)
+        active_terminal = "term-" + name
+        alive.add(active_terminal)
+        return {"dispatchId": "ctx-" + name, "effects": [{"kind": "terminal", "role": "agent", "id": active_terminal}]}
+
+    def second():
+        competing.set()
+        return pick.start(cfg, "coder", 2, host, route, runtime=worker, worker_args=("--task", "second"))
+
+    with (patch.object(pick.account_usage, "remote_account", side_effect=account),
+          patch.object(pick, "live_handles", side_effect=lambda _: set(alive)),
+          ThreadPoolExecutor(2) as pool):
+        first = pool.submit(pick.start, cfg, "coder", 1, host, route, runtime=worker, worker_args=("--task", "first"))
+        try:
+            assert starting.wait(5)
+            with (Path(temp) / f"seat-{host}.lock").open("a") as lock, TestCase().assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            other = pool.submit(second)
+            assert competing.wait(5)
+        finally:
+            release.set()
+        assert (first.result()["dispatch"], other.result()["dispatch"]) == ("ctx-first", "ctx-second")
+    assert events == [("select", "first"), ("start", "first"), ("hold", ["term-first"]), ("select", "before"),
+                      ("select", "second"), ("start", "second"), ("hold", ["term-first", "term-second"]),
+                      ("select", "before")], events
+
+# A remote start frees its own dead seat and leaves holds from hosts it did not inspect alone.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.object(pick, "live_handles", return_value=set()) as handles:
+    pick.HOLDS.write_text(json.dumps({"dead": dict(cfg["account"][0], account="first", effort="medium"),
+                                    "local": {"host": "local"}}))
+    def start_remote(*args):
+        assert args[:2] == ("orchestration", "worker-start") and args[args.index("--on") + 1] == host
+        return {"dispatchId": "ctx-remote", "effects": [{"kind": "terminal", "role": "agent", "id": "term-remote"}]}
+
+    with patch.object(pick.account_usage, "remote_account", return_value={
+            "codex": {"activeAccountId": "first"}}) as remote_account:
+        started = pick.start({"account": cfg["account"][:1]}, "reviewer", 3, host, route,
+                                   runtime=start_remote, worker_args=("--task", "remote"))
+    assert started["terminal"] == "term-remote"
+    remote_account.assert_called_once_with(host, "list")
+    handles.assert_called_once_with(host)
+    assert set(json.loads(pick.HOLDS.read_text())) == {"term-remote", "local"}
+
+# An Orca request replay preserves the original seat even when there are no eligible seats now.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.object(pick, "live_handles", return_value=set()):
+    route = ("codex", "gpt-6.2-astra", "medium")
+    selected = "previous"
+    calls = []
+    lost = tick.OrcaError("start receipt lost")
+    lost.request_id = "request"
+
+    def replay_runtime(*args):
+        global selected
+        calls.append(args[:2])
+        if args[:2] == ("account", "list"):
+            return {"codex": {"activeAccountId": selected}}
+        if args[0] == "account":
+            selected = args[-1]
+            return {}
+        if args[-2:] != ("--retry-request", "request"):
+            assert selected == "first"
+            raise lost
+        assert selected == "previous"
+        return {"dispatchId": "ctx", "effects": [{"kind": "terminal", "role": "agent", "id": "term"}]}
+
+    worker_args = ("--task", "retry-task")
+    with TestCase().assertRaisesRegex(tick.OrcaError, "start receipt lost"):
+        pick.start({"account": [dict(cfg["account"][0], host="local")]}, "reviewer", 3, "local", route,
+                         runtime=replay_runtime, worker_args=worker_args)
+    calls.clear()
+    receipt = pick.start({"account": []}, "reviewer", 3, "local", route, runtime=replay_runtime,
+                               worker_args=worker_args, retry_request="request")
+    assert calls == [("orchestration", "worker-start")]
+    assert receipt["label"] == "first" and json.loads(pick.HOLDS.read_text())["term"]["account"] == "first"
+
+# A manual restart can retry a settled Dispatch after Orca refuses to abandon it again.
+for status in ("failed", "dispatched"):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        cfg = {"account": [dict(agent="codex", id="fixture", label="Fixture", host="local", enabled=True, plan="plus")]}
+        requests = []
+
+        def restart_orca(args, **kwargs):
+            request = args[1:3]
+            if request == ("account", "list"):
+                result = {"codex": {"activeAccountId": "fixture"}}
+            else:
+                requests.append(request[1])
+                if request == ("orchestration", "worker-abandon"):
+                    assert args[3:5] == ("--dispatch", "old")
+                    return subprocess.CompletedProcess(args, 1, '{"ok":false,"error":"abandon refused"}')
+                if request == ("orchestration", "worker-show"):
+                    assert args[3:5] == ("--dispatch", "old")
+                    result = {"dispatch": {"id": "old", "status": status}}
+                else:
+                    assert request == ("orchestration", "worker-start") and args[3:7] == ("--task", "task", "--retry-of", "old")
+                    result = {"dispatchId": "new", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]}
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
+
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+              patch.object(pick, "live_handles", return_value=set()), patch.object(pick, "windows", return_value=(0, 0)),
+              patch.object(pick.account_usage, "load_config", return_value=cfg),
+              patch.object(pick.subprocess, "run", side_effect=restart_orca), redirect_stdout(io.StringIO()) as output):
+            code = pick.main(["start", "--role", "coder", "--issue", "56", "--host", "local",
+                              "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
+        if status == "failed":
+            assert code == 0, "a settled Dispatch must allow its replacement to start"
+            assert json.loads(output.getvalue())["dispatch"] == "new"
+            assert requests == ["worker-abandon", "worker-show", "worker-start"]
+        else:
+            assert code == 1 and requests == ["worker-abandon", "worker-show"]
+
+print("seat: all checks pass")

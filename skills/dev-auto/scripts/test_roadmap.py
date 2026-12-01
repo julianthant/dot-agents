@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 import github_poller
 import tick
 import roadmap
-import pick
+import seat as pick
 
 # Replies as `gh api -i` prints them (headers trimmed to the ones read); a 304 exits 1 with an empty body.
 R304 = 'HTTP/2.0 304 Not Modified\r\nEtag: "{tag}"\r\nX-Ratelimit-Remaining: 3992\r\n\r\n'

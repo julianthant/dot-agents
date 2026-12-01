@@ -35,6 +35,7 @@ import time
 import uuid
 
 import github_poller
+import seat as fleet_seat
 
 ORCA = os.environ.get("ORCA_CLI_COMMAND") or "orca"
 # An agent's own limit message opens its line (from the retired dev_auto.py tick): Claude's
@@ -444,8 +445,10 @@ def command(*args):
                 recovery = data.get("recovery") or {}
                 if data.get("effectsApplied") is False or recovery.get("disposition") == "not_sent":
                     raise StartNotApplied(str(error.get("message")))
-                if recovery.get("orchestrationRequestId"):
-                    raise OrcaError(f"inspect Orca request {recovery['orchestrationRequestId']}")
+                if request_id := recovery.get("orchestrationRequestId"):
+                    failure = OrcaError(f"inspect Orca request {request_id}")
+                    failure.request_id = request_id
+                    raise failure
         raise OrcaError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result.stdout
 
@@ -754,10 +757,9 @@ def post_overlap_note(db, number, rec):
         db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
 
 
-def runtime(*args):
-    # Production calls inherit the caller's Orca identity, including its worker restrictions.
-    # Orca account commands always operate on this host.
-    target = () if args[0] == "account" else ("--environment", "local")
+def runtime(*args, pin_local=True):
+    # Account commands operate locally. The seat CLI keeps the invoking Dispatch's Run home.
+    target = ("--environment", "local") if pin_local and args[0] != "account" else ()
     response = json.loads(command(ORCA, *args, *target, "--json"))
     if response.get("ok") is not True:
         raise OrcaError(str(response.get("error")))
@@ -797,12 +799,7 @@ def _project_fields(meta):
     return project, edits, (stage["id"], needs_you)
 
 
-def record_hold(rec):
-    tier = rec["route"]
-    import pick
-    with pick.edit_holds(Path(rec["holds"])) as holds:
-        holds[rec["terminal"]] = dict(account=rec["account"], label=rec["label"], agent=tier[0],
-                                      model=tier[1], effort=tier[2], host=rec.get("host", "local"), at=rec["time"])
+record_hold = fleet_seat.record_hold
 
 
 def publish_start(db, number, rec):
@@ -848,7 +845,6 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
 
 
 def fill_tick(args, db, *, issues=None, heads=None, emit=log):
-    import pick
     repo_path = args.repo_path.resolve()
     remote = command("git", "-C", str(repo_path), "remote", "get-url", "origin").strip()
     m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)julianthant/(hr-relay|dot-agents)(?:\.git)?", remote)
@@ -899,7 +895,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
         return issues
 
     issues = mark_pending([dict(t) for t in (tickets() if issues is None else issues) if t["repo"] == repo])
-    cfg = pick.account_usage.load_config()
+    cfg = fleet_seat.account_usage.load_config()
     wsl = "Juzzark-WSL"
     targets = {"local": cfg.get("local_target_tickets", float("inf"))}
     paths = {"local": repo_path}
@@ -913,7 +909,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
         if wsl in targets:
             try:
                 if wsl not in paths:
-                    paths[wsl] = Path(pick.account_usage.host_checkout(wsl, repo))
+                    paths[wsl] = Path(fleet_seat.account_usage.host_checkout(wsl, repo))
                 live[wsl] = inventory(paths[wsl], items, repo, emit, wsl, counts)
             except (OSError, ValueError, OrcaError, subprocess.TimeoutExpired) as exc:
                 emit("skip", {"host": wsl, "reason": str(exc)})
@@ -933,7 +929,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             t["skip"].append("task branch exists")
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
-    holds_path = (args.holds or pick.HOLDS).resolve()
+    holds_path = (args.holds or fleet_seat.HOLDS).resolve()
     def seat(route, extra, state=snapshot, reservations=pending.copy(), *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
         reasons = []
@@ -955,7 +951,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
                     continue
                 agent, model, effort = rec["route"][:3]
                 held.append(dict(account=rec["account"], agent=agent, model=model, effort=effort))
-            acct, why = pick.pick(cfg, *route[:3], host, now, holds=held + planned)
+            acct, why = fleet_seat.pick(cfg, *route[:3], host, now, holds=held + planned)
             if acct:
                 return acct, reasons
             reasons.extend(why)
@@ -995,7 +991,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             ref = "refs/heads/" + ticket["base"].removeprefix("origin/")
             wanted = ["refs/heads/" + ticket["branch"]] if ticket["branch"] else []
             path = paths[host]
-            git = command if host == "local" else lambda *args: pick.account_usage.remote_output(host, path, args)
+            git = command if host == "local" else lambda *args: fleet_seat.account_usage.remote_output(host, path, args)
             git("git", "-C", str(path), "fetch", "--no-tags", "origin",
                     ref + ":refs/remotes/" + ticket["base"])
             latest_refs = git("git", "-C", str(path), "ls-remote", "--heads", "origin", ref, *wanted)
@@ -1192,17 +1188,7 @@ print(json.dumps(change))
     return json.loads(account_usage.remote_output(host, repo, ["python3", "-c", script, json.dumps(data)]))
 
 
-def start_identity(receipt):
-    terminals = [effect["id"] for effect in receipt.get("effects", [])
-                 if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
-    if not receipt.get("dispatchId") or len(terminals) != 1:
-        raise OrcaError("incomplete worker start receipt")
-    return receipt["dispatchId"], terminals[0]
-
-
-def codex_active(route):
-    """The Codex account the coordinator bot runs on, read before a Codex worker start selects its own."""
-    return runtime("account", "list")["codex"]["activeAccountId"] if route[0] == "codex" else None
+start_identity = fleet_seat.start_identity
 
 
 def owed_restores(db):
@@ -1224,14 +1210,8 @@ def owed_restores(db):
 
 
 def restore_coordinator(prior):
-    """After a confirmed Codex start, give the coordinator bot its account back, or a fresher one."""
-    import pick
-    if not prior:
-        return
-    target = (pick.coordinator(pick.account_usage.load_config(), "local", time.time(), prior) or {}).get("id") or prior
-    runtime("account", "select", "--agent", "codex", "--account", target)
-    if runtime("account", "list")["codex"]["activeAccountId"] != target:
-        raise OrcaError("coordinator account selection changed")
+    if prior:
+        fleet_seat.restore("local", "codex", prior, runtime)
 
 
 def launch(db, repo_path, t, acct, args, holds_path):
@@ -1250,17 +1230,14 @@ def launch(db, repo_path, t, acct, args, holds_path):
             "SELECT 1 FROM starts WHERE issue=?", (number,)).fetchone():
         raise OrcaError(f"issue #{number} already reserved")
     import account_usage
-    import pick
     host = acct.get("host", "local")
     remote = host != "local"
-    managed_account = route[0] not in pick.SLOT_AGENTS
-    if not managed_account and not pick.mac_host(host):
+    if route[0] in fleet_seat.SLOT_AGENTS and not fleet_seat.mac_host(host):
         raise OrcaError(f"{route[0]} requires the local Mac")
     if research and remote:
         raise OrcaError("detached research requires a local checkout")
     git = command if not remote else lambda *args: account_usage.remote_output(host, repo_path, args)
     tree_command = runtime if not remote else lambda *args: account_usage.host_orca(host, *args)
-    account = runtime if not remote else lambda _, *args: account_usage.remote_account(host, *args)
     branch = t["branch"]
     if research:
         folder = research_root()
@@ -1273,43 +1250,10 @@ def launch(db, repo_path, t, acct, args, holds_path):
         wt = tree_command("worktree", "create", "--repo", "path:" + str(repo_path), "--name", branch[5:].replace("/", "."),
                      "--branch", branch, "--base-branch", t["base"], "--no-parent", "--setup", "skip")["worktree"]
         path = Path(wt["path"])
-    settings_change = task = prior = None
+    settings_change = task = None
     reserved = False
-    try:
-        if research:
-            git("git", "-C", str(repo_path), "worktree", "add", "--detach", str(path), t["sha"])
-            wt = tree_command("worktree", "show", "--worktree", "path:" + str(path))["worktree"]
-            if Path(wt["path"]).resolve() != path or wt.get("isMainWorktree"):
-                raise OrcaError("Orca selected a different research worktree")
-        actual_branch = git("git", "-C", str(path), "branch", "--show-current").strip()
-        if (wt["branch"] or "").removeprefix("refs/heads/") != (branch or "") or actual_branch != (branch or ""):
-            raise OrcaError("created worktree does not match the requested branch state")
-        if git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
-            raise OrcaError("created worktree has a different base commit")
-        if remote:
-            settings_change = remote_tree_settings(host, repo_path, wt, route)
-        else:
-            if not research:
-                settings_change = worker_settings(path, route)
-            prior = codex_active(route)
-        # Owed before the selection: if this start fails and its restore too, the next fill restores it.
-        reserve(db, number, {"not_applied": True, "coordinator": prior})
-        reserved = True
-        if managed_account:
-            account("account", "select", "--agent", route[0], "--account", acct["id"])
-        task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} " + ("research" if research else "coder"),
-                       "--spec", spec, "--full")["task"]["id"]
-        if managed_account and account("account", "list")[route[0]]["activeAccountId"] != acct["id"]:
-            raise OrcaError("selected account changed before worker start")
-        rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path), account=acct["id"], label=acct["label"],
-                   route=route, project=project, item=t["item"], fields=fields, time=int(time.time()),
-                   holds=str(holds_path), waiting_field=waiting_field, coordinator=prior, research=research)
-        if t.get("overlap_note"):
-            rec["overlap_note"] = t["overlap_note"]
-        # The fill lock covers preparation. A durable Task identity precedes the only start call.
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
-    except Exception as e:
+
+    def rollback(e):
         left = ""
         if task:
             try:
@@ -1331,25 +1275,67 @@ def launch(db, repo_path, t, acct, args, holds_path):
         except (OSError, OrcaError, ValueError, subprocess.TimeoutExpired) as cleanup_error:
             log("prelaunch cleanup", {"issue": number, "worktree": str(path), "reason": str(cleanup_error)})
             tree = f"inspect prepared worktree {path}"
-        try:
-            restore_coordinator(prior)
-            if reserved:
-                with db:
-                    db.execute("DELETE FROM starts WHERE issue=?", (number,))
-        except (OSError, OrcaError, ValueError, KeyError, subprocess.TimeoutExpired) as restore_error:
-            left += f"; restore the coordinator's Codex account {prior} ({restore_error})"
-            if reserved:
-                with db:
-                    db.execute("UPDATE starts SET receipt=? WHERE issue=?",
-                               (json.dumps({"not_applied": True, "coordinator": prior}), number))
+        if reserved:
+            with db:
+                db.execute("DELETE FROM starts WHERE issue=?", (number,))
         raise OrcaError(f"#{number}: {e}{left}; {tree}") from e
+
     try:
-        started = runtime("orchestration", "worker-start", *actor, "--task", task, *(("--on", host) if remote else ()),
-                          "--worktree", "path:" + str(path),
-                          "--agent", route[0], "--model", route[1], "--effort", route[2],
-                          *(("--keep-open",) if not research else ()), "--full")
-        rec["dispatch"], rec["terminal"] = start_identity(started)
-        if route[0] == "grok" and started.get("turnStart") == "observed":
+        if research:
+            git("git", "-C", str(repo_path), "worktree", "add", "--detach", str(path), t["sha"])
+            wt = tree_command("worktree", "show", "--worktree", "path:" + str(path))["worktree"]
+            if Path(wt["path"]).resolve() != path or wt.get("isMainWorktree"):
+                raise OrcaError("Orca selected a different research worktree")
+        actual_branch = git("git", "-C", str(path), "branch", "--show-current").strip()
+        if (wt["branch"] or "").removeprefix("refs/heads/") != (branch or "") or actual_branch != (branch or ""):
+            raise OrcaError("created worktree does not match the requested branch state")
+        if git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
+            raise OrcaError("created worktree has a different base commit")
+        if remote:
+            settings_change = remote_tree_settings(host, repo_path, wt, route)
+        else:
+            if not research:
+                settings_change = worker_settings(path, route)
+        reserve(db, number, {"not_applied": True})
+        reserved = True
+        role = "research" if research else "coder"
+        task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} {role}",
+                       "--spec", spec, "--full")["task"]["id"]
+        rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path),
+                   route=route, project=project, item=t["item"], fields=fields, time=int(time.time()),
+                   holds=str(holds_path), waiting_field=waiting_field, research=research)
+        if t.get("overlap_note"):
+            rec["overlap_note"] = t["overlap_note"]
+    except Exception as e:
+        rollback(e)
+
+    attempting = False
+
+    def prepare(row):
+        nonlocal attempting
+        rec.update(account=row["id"], label=row["label"])
+        with db:
+            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
+        attempting = True
+
+    outstanding = []
+    for (raw,) in db.execute("SELECT receipt FROM starts WHERE issue!=? AND receipt IS NOT NULL AND receipt!='done'",
+                             (number,)):
+        try:
+            other = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(other, dict) and other.get("host", "local") == host and other.get("account") and other.get("route"):
+            outstanding.append(other)
+    try:
+        started = fleet_seat.start(account_usage.load_config(), role, number, host, route, runtime=runtime, holds_path=holds_path,
+                               reserved=outstanding, before_start=prepare, worker_args=(
+                                   *actor, "--task", task, "--worktree", "path:" + str(path),
+                                   *(("--keep-open",) if not research else ())))
+        rec.update(dispatch=started["dispatch"], terminal=started["terminal"])
+        if error := started.get("restore_error"):
+            log("seat restore pending", {"issue": number, "host": host, "reason": error})
+        if route[0] == "grok" and started["turn_observed"]:
             rec["turn_observed"] = True
         with db:
             db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
@@ -1358,8 +1344,13 @@ def launch(db, repo_path, t, acct, args, holds_path):
         with db:
             db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
         drop_unapplied(db, number, rec)
-        raise OrcaError(f"#{number}: Orca confirmed no start effects; inspect prepared worktree {path}: {e}") from e
-    except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        failure = OrcaError(f"#{number}: Orca confirmed no start effects; inspect prepared worktree {path}: {e}")
+        for note in getattr(e, "__notes__", ()):
+            failure.add_note(note)
+        raise failure from e
+    except (OrcaError, OSError, ValueError, KeyError, fleet_seat.NoSeat, subprocess.TimeoutExpired) as e:
+        if not attempting:
+            rollback(e)
         log("start receipt unavailable", {"issue": number, "task": task, "reason": str(e)})
     reconcile_start(db, number, rec, actor, getattr(args, "workers", None))
 
@@ -1891,8 +1882,7 @@ def green_report(ticket, body):
 
 
 def review_account(route, host):
-    import pick
-    account, reasons = pick.pick(pick.account_usage.load_config(), *route[:3], host, time.time())
+    account, reasons = fleet_seat.pick(fleet_seat.account_usage.load_config(), *route[:3], host, time.time())
     if account is None:
         raise OrcaError("no reviewer seat: " + ", ".join(reasons))
     return account
@@ -1969,7 +1959,6 @@ def review_dispatch(run, task, state, inventory=None):
 
 
 def adopt_reviewer(db, run, ticket, state, mailbox, inventory=None):
-    import pick
     number = ticket["number"]
     error = UncertainReview(f"inspect uncertain Orca action for message {state['pending']} before continuing")
     report = next((m for m in mailbox.successes.get(state["coder"], ()) if m["id"] == state["pending"]), None)
@@ -2026,7 +2015,7 @@ def adopt_reviewer(db, run, ticket, state, mailbox, inventory=None):
         raise error
     hold = state.get("hold")
     if not hold:
-        with pick.edit_holds(pick.HOLDS) as holds:
+        with fleet_seat.edit_holds(fleet_seat.HOLDS) as holds:
             entry = holds.get(terminal)
         if (entry and entry.get("host", "local") == host
                 and all(entry.get(k) == v for k, v in zip(("agent", "model", "effort"), route))):
@@ -2037,7 +2026,7 @@ def adopt_reviewer(db, run, ticket, state, mailbox, inventory=None):
             label = ticket["agent"].rsplit("@", 1)[1]
         else:
             raise error
-        hold = {"route": route, "label": label, "holds": str(pick.HOLDS)}
+        hold = {"route": route, "label": label, "holds": str(fleet_seat.HOLDS)}
     assign_reviewer(state, dispatch, terminal, hold)
     state.pop("pending")
     state.pop("review_title", None)
@@ -2068,7 +2057,7 @@ def followup_attempt(run, state, dispatch):
 
 
 def finish_followup(run, state, stage, attempt, previous):
-    import pick
+    import seat as pick
     dispatch = attempt["id"]
     terminal = attempt.get("assigneeHandle")
     if not terminal:
@@ -2126,12 +2115,11 @@ def recover_followup(run, ticket, state, mailbox, message_id):
 
 def publish_review(db, run, ticket, state):
     if state.get("release"):
-        import pick
         reviewer = state["release"]
         result = runtime("orchestration", "worker-release", "--dispatch", reviewer["dispatch"])
         if result.get("state") not in RELEASED:
             raise OrcaError("previous reviewer release unconfirmed")
-        with pick.edit_holds(Path(reviewer["holds"])) as holds:
+        with fleet_seat.edit_holds(Path(reviewer["holds"])) as holds:
             holds.pop(reviewer["terminal"], None)
         state.pop("release")
         save_review(db, run, ticket["number"], state)
@@ -2165,7 +2153,6 @@ def review_coordinator(db, run, number, state):
 
 def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
     import account_usage
-    import pick
     number = ticket["number"]
     state = review_state(db, run, number) or initial.copy()
     host = state.get("host", "local")
@@ -2252,20 +2239,8 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                 path = Path(state["path"])
                 if host == "local":
                     worker_settings(path, route)
-                    account_rpc = lambda *args: runtime("account", *args)
-                    prior = state.get("coordinator") or codex_active(route)
-                else:
-                    if route[0] == "codex" or route[3]:
-                        remote_tree_settings(host, path, {"path": state["path"]}, route)
-                    account_rpc = lambda *args: account_usage.remote_account(host, *args)
-                    prior = None
-                if prior:
-                    # Owed from here on: the next tick restores it before reading this report again.
-                    state["coordinator"] = prior
-                    save_review(db, run, number, state)
-                account_rpc("select", "--agent", route[0], "--account", account["id"])
-                if account_rpc("list")[route[0]]["activeAccountId"] != account["id"]:
-                    raise OrcaError("reviewer account selection changed")
+                elif route[0] == "codex" or route[3]:
+                    remote_tree_settings(host, path, {"path": state["path"]}, route)
                 stage = "Reviewing"
             else:
                 stage = "Merging"
@@ -2280,38 +2255,46 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
     if account:
         spec = reviewer_spec(ticket, state["sha"], route[1] == state["model"])
         state["review_title"] = f"#{number} reviewer {message['id']}"
-        state["hold"] = {"account": account["id"], "label": account["label"], "route": route,
-                         "time": int(time.time()), "holds": str(pick.HOLDS), "host": host}
     else:
         spec = coder_spec(ticket, stage, instructions)
         if stage != "Needs you":
-            hold = (pick.account_usage.load_json(state.get("holds") or pick.HOLDS) or {}).get(state.get("coder_terminal"))
+            hold = (fleet_seat.account_usage.load_json(state.get("holds") or fleet_seat.HOLDS) or {}).get(state.get("coder_terminal"))
             state["followup"] = {"stage": stage, "spec": spec, "hold": hold}
-    # A lost response may already have launched a worker. Reserve before issuing the command.
-    state["pending"] = message["id"]
-    with db:
-        db.execute("INSERT INTO review_mail VALUES (?,?)", (run, message["id"]))
-        db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(state)))
+    def reserve_report():
+        # A lost response may already have launched a worker.
+        state["pending"] = message["id"]
+        with db:
+            db.execute("INSERT INTO review_mail VALUES (?,?)", (run, message["id"]))
+            save_review(db, run, number, state)
+
+    if not account:
+        reserve_report()
     state["card_agent"] = state["agent"]
     if account:
-        if inventory is not None:
-            inventory.invalidate()  # A lost response can still leave a new worker for close to see.
+        def prepare(row):
+            state["hold"] = {"account": row["id"], "label": row["label"], "route": route,
+                             "time": int(time.time()), "holds": str(fleet_seat.HOLDS), "host": host}
+            reserve_report()
+            if inventory is not None:
+                inventory.invalidate()
+
         try:
-            result = runtime("orchestration", "worker-start", *actor, *(("--on", host) if host != "local" else ()),
-                             "--worktree", "path:" + state["path"],
-                             "--agent", route[0], "--model", route[1], "--effort", route[2],
-                             "--task-title", state["review_title"], "--spec", spec, "--full")
+            result = fleet_seat.start(account_usage.load_config(), "reviewer", number, host, route, runtime=runtime, before_start=prepare,
+                                  worker_args=(*actor, "--worktree", "path:" + state["path"],
+                                               "--task-title", state["review_title"], "--spec", spec))
+        except fleet_seat.NoSeat as e:
+            raise OrcaError(f"no reviewer seat: {e}") from e
         except StartNotApplied as e:
-            # No reviewer exists: drop the reservation so the report is read again, then restore the coordinator.
+            # No reviewer exists: drop the reservation so the report is read again.
             for key in ("pending", "review_title", "hold"):
                 state.pop(key, None)
             with db:
                 db.execute("DELETE FROM review_mail WHERE run=? AND id=?", (run, message["id"]))
                 db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(state)))
-            review_coordinator(db, run, number, state)
             raise OrcaError(f"#{number}: Orca confirmed no reviewer start effects: {e}") from e
-        dispatch, terminal = start_identity(result)
-        assign_reviewer(state, dispatch, terminal, state["hold"])
+        assign_reviewer(state, result["dispatch"], result["terminal"], state["hold"])
+        if error := result.get("restore_error"):
+            log("seat restore pending", {"issue": number, "host": host, "reason": error})
         state.pop("review_title")
     elif stage == "Needs you":
         # From the Run's own pane Orca accepts only status mail to run:<id> (sender_not_assignee otherwise).
@@ -2519,7 +2502,7 @@ def close_workers(run, inventory):
 
 
 def release_close_workers(workers, workspace, run, paths):
-    import pick
+    import seat as pick
     releases, errors = [], []
     for worker in workers:
         dispatch = worker["dispatchId"]
@@ -2626,7 +2609,7 @@ def remove_closed_tree(repo, workspace, tree, branch, sha):
 
 
 def close_tick(args, db):
-    import pick
+    import seat as pick
     repo = args.repo_path.resolve()
     remote = command("git", "-C", str(repo), "remote", "get-url", "origin").strip()
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)julianthant/(hr-relay|dot-agents)(?:\.git)?", remote)
@@ -2800,7 +2783,7 @@ def screen_limit(tail, launch):
 
 def held_label(agent, terminal):
     """The card text with the coder's seat taken from the terminal's hold, when one is recorded."""
-    import pick
+    import seat as pick
     label = ((pick.account_usage.load_json(pick.HOLDS) or {}).get(terminal) or {}).get("label")
     return card_agent(agent, False, label) if label else agent
 
@@ -2830,27 +2813,16 @@ def watch_tick(args, db):
 
 
 def watch_pass(args, db, actions, errors, reads):
-    import contextlib
-    import io
-    import pick
     actor, run = supervisor(args)
     now = time.time()
-    # While a restore is owed the active Codex account may be a worker's seat, not the coordinator's.
-    owed = owed_restores(db)
     try:
-        if owed:
-            actions.append({"coordinator": f"rotation deferred: restore owed by {sorted(owed)}"})
-        else:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                pick.main(["coordinator"])
-            if out.getvalue().strip():
-                actions.append({"coordinator": out.getvalue().strip()})
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit, sqlite3.Error) as e:
-        errors.append({"coordinator": str(e)})
-    cfg = pick.account_usage.load_config()
-    holds_path = Path(args.holds or pick.HOLDS)
+        fleet_seat.recover_local_selection(runtime)
+    except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        errors.append({"seat restore pending": str(e)})
+    cfg = fleet_seat.account_usage.load_config()
+    holds_path = Path(args.holds or fleet_seat.HOLDS)
     holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
-    due = {handle: why for _, handle, why in pick.due(cfg, "local", now)}
+    due = {handle: why for _, handle, why in fleet_seat.due(cfg, "local", now)}
     tasks = {t["id"]: t for t in runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]}
     cards = {t["number"]: t for t in tickets()}
     grok_starting = set()
@@ -2998,7 +2970,7 @@ def watch_pass(args, db, actions, errors, reads):
         usage = not crash and why != CHECKPOINT_HANDOFF
         # Recorded the moment the limit is seen: a held or replaced worker's account is still out of quota.
         if usage and state.get("account") and state.get("usage_handoff") != dispatch:
-            pick.record_usage_handoff(cfg, "local", state["account"], now, why)
+            fleet_seat.record_usage_handoff(cfg, "local", state["account"], now, why)
             state["usage_handoff"] = dispatch
             save(terminal, state)
         review = (review_state(db, run, number) or {}) if number is not None else {}
@@ -3054,72 +3026,64 @@ def watch_pass(args, db, actions, errors, reads):
             route = followup_route(show, ticket, title)
         source = state["account"] if usage and route[0] != "grok" else None
         seats = dict(cfg, account=[r for r in cfg["account"] if r["id"] != source])
-        account, reasons = pick.pick(seats, *route, "local", now)
-        if account is None:
-            actions.append({"issue": number, "dispatch": dispatch, "waiting for seat": reasons})
-            return
         owed = route[0] == "codex" and set(owed_restores(db)) - {f"watch:{run}:{terminal}"}
         if owed:
             actions.append({"issue": number, "dispatch": dispatch, "waiting for coordinator restore": sorted(owed)})
             return
-        fresh = inspect_worker(dispatch)
-        attempt = fresh["dispatch"]
-        original = show["dispatch"]
-        owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
-        if (any(attempt.get(key) != original.get(key) for key in
-                ("id", "runId", "taskId", "assigneeHandle", "status", "lastFailure"))
-                or attempt.get("assigneeHandle") != terminal
-                or owner not in (None, dispatch)
-                or (fresh.get("worker") or {}).get("worktreeId") != show["worker"]["worktreeId"]):
-            raise OrcaError("Dispatch identity changed before restart")
-        if attempt["status"] == "dispatched":
-            if crash and not worker_exited(fresh):
-                raise OrcaError("worker is no longer exited")
-            if usage and not crash:
-                tail = runtime("terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
-                if f"usage limit ({screen_limit(tail, launch)})" != why:
-                    raise OrcaError("usage limit changed before restart")
-        # An unconfirmed restore from an earlier start is still the coordinator's account.
-        prior = state.get("coordinator") or codex_active(route)
-        if prior:
-            # Owed until confirmed: the next tick restores it before another start.
-            state["coordinator"] = prior
-            save(terminal, state)
-        if route[0] not in pick.SLOT_AGENTS:
-            runtime("account", "select", "--agent", route[0], "--account", account["id"])
-            if runtime("account", "list")[route[0]]["activeAccountId"] != account["id"]:
-                raise OrcaError("selected account changed before restart")
         note = (f"You replace Dispatch {dispatch}, which stopped: {why}."
                 + (f" Its handoff: {report['reportPath']}." if isinstance(report, dict) and report.get("reportPath") else "")
                 + (f" Its last report:\n{report['body'][:1500]}\n" if isinstance(report, dict) and report.get("body") else " ")
                 + "Read its handoff first if there is one; otherwise continue from the last commit on this branch."
                 + (f"\n\nIts own resume note, never delivered:\n{state['note']['body']}" if state.get("note") else ""))
-        if show["dispatch"]["status"] == "dispatched":
-            # --retry-of takes a settled attempt, so fence the old one first.
-            stop = runtime("orchestration", "worker-stop", "--dispatch", dispatch, "--full")
-            actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})
         # --retry-of names a failed Task's last attempt; after an Orca restart the Task can be ready again.
         retry = show["dispatch"]["status"] == "dispatched" or task.get("status") != "ready"
-        # Everything adoption needs if the start response is lost.
-        state["pending"].update(starting=True, dispatch=dispatch, task=task_id, number=number, title=title,
-                                worktree=show["worker"]["worktreeId"], route=route, account=account["id"],
-                                label=account["label"], note=note, coordinator=prior, retry=retry)
-        if checkpoint:
-            state["pending"]["checkpoint"] = checkpoint
-        save(terminal, state)
-        # The same Task keeps its title, dependencies and retry lineage for the review tick.
+
+        def prepare(account):
+            fresh = inspect_worker(dispatch)
+            attempt = fresh["dispatch"]
+            original = show["dispatch"]
+            owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
+            if (any(attempt.get(key) != original.get(key) for key in
+                    ("id", "runId", "taskId", "assigneeHandle", "status", "lastFailure"))
+                    or attempt.get("assigneeHandle") != terminal
+                    or owner not in (None, dispatch)
+                    or (fresh.get("worker") or {}).get("worktreeId") != show["worker"]["worktreeId"]):
+                raise OrcaError("Dispatch identity changed before restart")
+            if attempt["status"] == "dispatched":
+                if crash and not worker_exited(fresh):
+                    raise OrcaError("worker is no longer exited")
+                if usage and not crash:
+                    tail = runtime("terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                    if f"usage limit ({screen_limit(tail, launch)})" != why:
+                        raise OrcaError("usage limit changed before restart")
+            if show["dispatch"]["status"] == "dispatched":
+                # --retry-of takes a settled attempt, so fence the old one first.
+                stop = runtime("orchestration", "worker-stop", "--dispatch", dispatch, "--full")
+                actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})
+            state["pending"].update(starting=True, dispatch=dispatch, task=task_id, number=number, title=title,
+                                    worktree=show["worker"]["worktreeId"], route=route, account=account["id"],
+                                    label=account["label"], note=note, retry=retry)
+            if checkpoint:
+                state["pending"]["checkpoint"] = checkpoint
+            save(terminal, state)
+
         try:
-            started = runtime("orchestration", "worker-start", *actor, "--task", task_id,
-                              *(("--retry-of", dispatch) if retry else ()),
-                              "--worktree", "id:" + show["worker"]["worktreeId"], "--agent", route[0],
-                              "--model", route[1], "--effort", route[2], "--full")
+            started = fleet_seat.start(seats, "reviewer" if "review" in title else "coder", number, "local", route, runtime=runtime,
+                                   holds_path=holds_path, before_start=prepare, worker_args=(
+                                       *actor, "--task", task_id, *(("--retry-of", dispatch) if retry else ()),
+                                       "--worktree", "id:" + show["worker"]["worktreeId"]))
+        except fleet_seat.NoSeat as e:
+            actions.append({"issue": number, "dispatch": dispatch, "waiting for seat": e.reasons})
+            return
         except StartNotApplied as e:
-            # Nothing started: the next tick restarts afresh, and the coordinator's account is restored or kept owed.
+            # Nothing started: the next tick can try again.
             state["pending"] = {"why": why, "crash": crash}
             save(terminal, state)
             send_note(terminal, state)
             raise OrcaError(f"restart of {dispatch} not applied: {e}") from e
-        adopt(terminal, state, *start_identity(started), turn_observed=started.get("turnStart") == "observed")
+        if error := started.get("restore_error"):
+            errors.append({"seat restore pending": error})
+        adopt(terminal, state, started["dispatch"], started["terminal"], turn_observed=started["turn_observed"])
 
     def resume_start(terminal, state):
         """Adopt the retry Orca started for a lost worker-start response; otherwise ask the Run once."""
@@ -3146,10 +3110,10 @@ def watch_pass(args, db, actions, errors, reads):
     def adopt(terminal, state, new, handle, *, turn_observed=False):
         p = state["pending"]
         number, route, ticket = p["number"], p["route"], cards.get(p["number"])
-        with pick.edit_holds(holds_path) as edit:
+        with fleet_seat.edit_holds(holds_path) as edit:
             edit.pop(terminal, None)
-            edit[handle] = dict(account=p["account"], label=p["label"], agent=route[0], model=route[1],
-                                effort=route[2], host="local", at=int(now))
+            edit.setdefault(handle, dict(account=p["account"], label=p["label"], agent=route[0], model=route[1],
+                                         effort=route[2], host="local", at=int(now)))
         if route[0] == "grok" and not turn_observed and not grok_turn_observed(new):
             grok_starting.add(p["task"])
             if state.get("escalated") != "turn":
@@ -3258,7 +3222,7 @@ def watch_pass(args, db, actions, errors, reads):
             moved = None
             if receipt.get("delivery") in ("follow_up", "reopened", "started_fresh") and terminal != handle:
                 moved = terminal
-                with pick.edit_holds(holds_path) as edit:
+                with fleet_seat.edit_holds(holds_path) as edit:
                     if handle in edit:
                         edit[moved] = edit.pop(handle)
                 if handle in holds:
@@ -3309,7 +3273,7 @@ def watch_pass(args, db, actions, errors, reads):
         if moved is not None:
             saved.pop(old, None)
             saved[terminal] = json.dumps(moved)
-        with pick.edit_holds(holds_path) as edit:
+        with fleet_seat.edit_holds(holds_path) as edit:
             if old in edit and terminal not in edit:
                 edit[terminal] = edit.pop(old)
         if old in holds and terminal not in holds:
@@ -3451,7 +3415,7 @@ def watch_pass(args, db, actions, errors, reads):
             if live:
                 state = follow_pane(terminal, dispatch, number, state)
                 if terminal not in holds and (rebuilt := card_hold(ticket, title, show)):
-                    with pick.edit_holds(holds_path) as edit:
+                    with fleet_seat.edit_holds(holds_path) as edit:
                         holds[terminal] = edit.setdefault(terminal, rebuilt)
                     actions.append({"issue": number, "dispatch": dispatch, "hold restored": rebuilt["label"]})
             hold = (holds.get(terminal) or {}).get("account")

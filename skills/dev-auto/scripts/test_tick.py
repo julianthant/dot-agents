@@ -8,10 +8,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import tick
+import seat as pick
+
+ACCOUNT_SELECT = tuple("account select".split())
 
 _snapshot_dir = TemporaryDirectory()  # never read or write the live issue snapshot
 tick.SNAPSHOT = tick.Path(_snapshot_dir.name) / "issues.json"
 tick.PROJECT_CACHE = tick.Path(_snapshot_dir.name) / "project.json"
+pick.STATE = tick.Path(_snapshot_dir.name)
+pick.HOLDS = pick.STATE / "holds.json"
+patch.object(pick, "live_handles", return_value=set()).start()
+patch.object(pick.account_usage, "load_config", return_value={"account": []}).start()
 
 def fixture_roadmap(source, **query):
     if source == "heads":
@@ -48,8 +55,8 @@ with patch.dict(tick.os.environ, {"ORCA_TERMINAL_HANDLE": "term_x", "ORCA_CLI_CO
     assert run.call_args.args[0] == [tick.ORCA, "status", "--json"]
 
 with patch.object(tick, "command", return_value='{"ok": true, "result": {}}') as cli:
-    tick.runtime("account", "select", "--agent", "codex", "--account", "seat")
-    cli.assert_called_once_with(tick.ORCA, "account", "select", "--agent", "codex", "--account", "seat", "--json")
+    tick.runtime(*ACCOUNT_SELECT, "--agent", "codex", "--account", "seat")
+    cli.assert_called_once_with(tick.ORCA, *ACCOUNT_SELECT, "--agent", "codex", "--account", "seat", "--json")
     tick.runtime("account", "list")
     cli.assert_called_with(tick.ORCA, "account", "list", "--json")
     tick.runtime("terminal", "list")
@@ -329,7 +336,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
             return {"runId": "fixture"}
         if verb == ("worktree", "create"):
             return {"worktree": {"path": str(root), "branch": "refs/heads/" + ticket["branch"], "head": "sha", "id": "wt"}}
-        if verb == ("account", "select"):
+        if verb == ACCOUNT_SELECT:
             return {}
         if verb == ("account", "list"):
             return {"claude": {"activeAccountId": "seat"}}
@@ -346,7 +353,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
 
     with patch.object(tick, "project_fields", return_value=("project", [("s","progress"),("c","coding"),("a",None)], ("c","needs-you"))), \
          patch.object(tick, "runtime", local), patch.object(tick, "command", cli), \
-         patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), redirect_stdout(io.StringIO()):
+         patch.object(pick, "pick", return_value=(account, [])), patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), redirect_stdout(io.StringIO()):
         with check.assertRaisesRegex(tick.OrcaError, "comment receipt lost"):
             tick.launch(db, root, dict(ticket, overlap_note="Overlaps #40 on `src/a`."), account, args, root / "holds.json")
         rec = json.loads(db.execute("SELECT receipt FROM starts WHERE issue=51").fetchone()[0])
@@ -386,7 +393,7 @@ with TemporaryDirectory() as tmp:
         if verb == ("orchestration", "task-create") and task_fails[0]:
             task_fails[0] = False
             raise tick.OrcaError("task store down")
-        if verb == ("account", "select"):
+        if verb == ACCOUNT_SELECT:
             if restore_fails[0] and argv[-1] == "coord":
                 restore_fails[0] = False
                 raise tick.OrcaError("account switch refused")
@@ -440,14 +447,13 @@ with TemporaryDirectory() as tmp:
             return ""
         return cli(*argv)
 
-    import pick
     with (patch.object(tick, "project_fields", return_value=("project", [("field", "coding")], ("field","needs-you"))),
           patch.object(tick, "runtime", recovery_runtime), patch.object(tick, "command", recovery_command),
           patch.object(tick, "tickets", return_value=[]), patch.object(tick, "inventory", return_value=set()),
-          patch.object(pick.account_usage, "load_config", return_value={}), patch.object(pick, "coordinator", return_value=None),
+          patch.object(pick, "pick", return_value=(account, [])), patch.object(pick, "STATE", root),
           patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "fixture"}), redirect_stdout(io.StringIO()) as output):
         with sqlite3.connect(ledger) as db:
-            with check.assertRaisesRegex(tick.OrcaError, f"selected account changed.*worktree {root}"):
+            with check.assertRaisesRegex(tick.OrcaError, f"codex account selection changed.*worktree {root}"):
                 tick.launch(db, root, codex_ticket, account, args, holds)
             check.assertEqual(cancels, [("orchestration", "task-update", "--id", "fixture-task",
                                          "--status", "failed", "--result", "cancelled")])
@@ -463,38 +469,35 @@ with TemporaryDirectory() as tmp:
                 tick.launch(db, root, codex_ticket, account, args, holds)
             check.assertEqual(db.execute("SELECT count(*) FROM starts").fetchone(), (0,))
             check.assertEqual((selects[-2:], active), (["seat", "coord"], ["coord"]))
-            # The restore fails once after a refused start: the next fill restores it without a Dispatch lookup.
+            # A failed restore is journaled even for a known no-effect start.
             restore_fails[0] = True
-            with check.assertRaisesRegex(tick.OrcaError, "account switch refused"):
+            with check.assertRaisesRegex(tick.OrcaError, "no start effects") as exc:
                 tick.launch(db, root, codex_ticket, account, args, holds)
-            check.assertTrue(json.loads(db.execute("SELECT receipt FROM starts").fetchone()[0])["not_applied"])
-            operations.clear()
-            tick.fill_tick(args, db)
+            check.assertIn("account switch refused", str(exc.exception.__notes__))
             check.assertEqual(db.execute("SELECT count(*) FROM starts").fetchone(), (0,))
+            check.assertEqual(active, ["seat"])
+            operations.clear()
+            pick.recover_local_selection(recovery_runtime)
             check.assertEqual((selects[-1], active), ("coord", ["coord"]))
             check.assertNotIn(("orchestration", "dispatch-show"), operations)
-            # Task creation and the restore both fail: the restore was owed before the selection, so the next fill
-            # gives the coordinator its account back without a Task or Dispatch.
-            task_fails[0] = restore_fails[0] = True
-            with check.assertRaisesRegex(tick.OrcaError, "task store down; restore the coordinator's Codex account coord"):
+            # A failed Task creation leaves the account alone and the issue available on the next fill.
+            task_fails[0] = True
+            selected = len(selects)
+            with check.assertRaisesRegex(tick.OrcaError, "task store down"):
                 tick.launch(db, root, codex_ticket, account, args, holds)
-            check.assertEqual(active, ["seat"])
-            check.assertEqual(json.loads(db.execute("SELECT receipt FROM starts").fetchone()[0]),
-                              {"not_applied": True, "coordinator": "coord"})
-            tick.fill_tick(args, db)
             check.assertEqual(db.execute("SELECT count(*) FROM starts").fetchone(), (0,))
-            check.assertEqual((selects[-1], active), ("coord", ["coord"]))
+            check.assertEqual((len(selects), active), (selected, ["coord"]))
             operations.clear()
             refused = False
             with check.assertRaisesRegex(tick.OrcaError, "fixture-task"):
                 tick.launch(db, root, codex_ticket, account, args, holds)
-            # Lost reply, Dispatch not yet visible: the worker's selection stays until its attempt is verified.
-            check.assertEqual(active, ["seat"])
-            check.assertEqual(json.loads(db.execute("SELECT receipt FROM starts").fetchone()[0])["coordinator"], "coord")
+            # A lost reply still restores the previous account and preserves the pending Task for adoption.
+            check.assertEqual(active, ["coord"])
+            check.assertEqual(json.loads(db.execute("SELECT receipt FROM starts").fetchone()[0])["account"], "seat")
         with sqlite3.connect(ledger) as db:
             tick.fill_tick(args, db)
             check.assertIn("no Dispatch", output.getvalue())
-            check.assertEqual(active, ["seat"])
+            check.assertEqual(active, ["coord"])
             visible = True
             edit_fails[0] = True  # the Project write fails; the restoration does not depend on it
             tick.fill_tick(args, db)
@@ -535,7 +538,6 @@ with sqlite3.connect(":memory:") as db, patch.object(tick, "project_fields", ret
 
 
 # Dry-run reads the existing account ledger without pruning it or starting work.
-import pick
 from contextlib import ExitStack
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp)
@@ -775,9 +777,15 @@ for interrupted in ("clean", "committed", "untracked", "preexisting"):
                 check.assertNotIn("--force", argv)
                 git_at(repo, "worktree", "remove", str(checkout))
                 return {"removed": True}
+            if verb == ("orchestration", "task-create"):
+                return {"task": {"id": "fixture-task"}}
+            if verb == ("orchestration", "task-update"):
+                return {}
             if verb == ("account", "list"):
                 return {"codex": {"activeAccountId": "coord"}}
-            if verb == ("account", "select"):
+            if verb == ACCOUNT_SELECT:
+                if argv[-1] == "coord":
+                    return {}
                 if interrupted == "committed":
                     git_at(checkout, "commit", "--allow-empty", "-m", "someone's new commit")
                 if interrupted == "untracked":
@@ -786,6 +794,7 @@ for interrupted in ("clean", "committed", "untracked", "preexisting"):
             raise AssertionError(argv)
 
         with (patch.object(tick, "runtime", worktree_runtime),
+              patch.object(pick, "pick", return_value=(account, [])),
               patch.object(tick, "project_fields", return_value=("p", [], ("s","needs-you"))),
               patch.object(tick, "supervisor", return_value=([], "run")),
               redirect_stdout(io.StringIO()), check.assertRaisesRegex(tick.OrcaError, "account selection failed")):
@@ -1169,17 +1178,17 @@ for lost_receipt in (False, True):
 ticket, state = review_fixture()
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), \
-        patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "worker_settings"), patch.object(tick, "record_hold") as hold, \
         patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
-    cli.side_effect = [{}, {"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
+    cli.side_effect = [{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
     tick.review_step(db, "run", [], ticket, state, [recorded])
     assert "--full" in cli.call_args.args and hold.call_args.args[0]["terminal"] == "pane"
     assert card.call_args.args[1] == "Reviewing" and hold.call_count == 1
     spec = cli.call_args.args[cli.call_args.args.index("--spec") + 1]
     assert spec.splitlines()[1] == "Role: follow ~/.agents/roles/reviewer.md."
     tick.review_step(db, "run", [], ticket, state, [recorded])
-    assert cli.call_count == 3
+    assert cli.call_count == 2
     verdict = report("reader", "REVIEW VERDICT: PUSH " + sha + "\nReviewed the diff.", msg_id="v")
     cli.side_effect = followup_replies("landing", delivery="reopened")
     tick.review_step(db, "run", [], ticket, state, [recorded, verdict])
@@ -1235,8 +1244,9 @@ ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
         patch.object(tick, "review_seat", return_value=({"id": "seat", "label": "jur"}, OPUS)), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "jur"}, [])), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
-    cli.side_effect = [{}, {"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
+    cli.side_effect = [{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
     tick.review_step(db, "run", [], ticket, state, [recorded])
     start = cli.call_args.args
     assert start[start.index("--agent") + 1:start.index("--effort") + 2] == ("claude", "--model", "claude-opus-5-5", "--effort", "medium")
@@ -1247,14 +1257,14 @@ with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "w
 ticket, state = review_fixture()
 ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card"), \
-        patch.object(pick, "coordinator", return_value=None), patch.object(pick.account_usage, "load_config", return_value={}), \
+        patch.object(pick.account_usage, "load_config", return_value={}), \
         patch.object(tick, "runtime") as cli:
     cli.side_effect = [{"codex": {"activeAccountId": "coord"}}, {}, {"codex": {"activeAccountId": "seat"}},
                        full_start("reader", "pane"), {}, {"codex": {"activeAccountId": "coord"}}]
     tick.review_step(sqlite3.connect(":memory:"), "run", [], ticket, state, [recorded])
-    assert [c.args[-1] for c in cli.call_args_list if c.args[:2] == ("account", "select")] == ["seat", "coord"]
+    assert [c.args[-1] for c in cli.call_args_list if c.args[:2] == ACCOUNT_SELECT] == ["seat", "coord"]
 
 # A watch restart, or a reviewer of the same issue in another Run, still owes the coordinator's account:
 # the Codex reviewer waits, and the report is read again later.
@@ -1284,7 +1294,7 @@ for lose_start in (False, True):
     active, selects = ["coord"], []
     def codex_review(*args):
         verb = args[:2]
-        if verb == ("account", "select"):
+        if verb == ACCOUNT_SELECT:
             selects.append(args[-1])
             active[0] = args[-1]
             return {}
@@ -1308,15 +1318,15 @@ for lose_start in (False, True):
     db = sqlite3.connect(":memory:")
     mail = [dict(recorded, created_at="2026-11-23T07:59:00Z")]
     with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-            patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
-            patch.object(tick, "record_hold"), patch.object(pick, "coordinator", return_value=None), \
+            patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+            patch.object(tick, "record_hold"), \
             patch.object(pick.account_usage, "load_config", return_value={}), \
             patch.object(tick, "review_card", side_effect=[tick.OrcaError("Project unavailable"), None]) as card, \
             patch.object(tick, "runtime", side_effect=codex_review):
         with check.assertRaisesRegex(tick.OrcaError, "timed out" if lose_start else "Project unavailable"):
             tick.review_step(db, "run", [], ticket, state, mail)
         if lose_start:
-            assert selects == ["seat"] and tick.review_state(db, "run", 41)["coordinator"] == "coord"
+            assert selects == ["seat", "coord"] and tick.review_state(db, "run", 41)["pending"]
             with check.assertRaisesRegex(tick.OrcaError, "Project unavailable"):
                 tick.review_step(db, "run", [], ticket, state, mail)  # adopts the started reviewer
         assert selects == ["seat", "coord"] and active == ["coord"]
@@ -1329,7 +1339,7 @@ ticket, state = review_fixture()
 ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 active, selects, refuse = ["coord"], [], [True]
 def refused_review(*args):
-    if args[:2] == ("account", "select"):
+    if args[:2] == ACCOUNT_SELECT:
         selects.append(args[-1])
         active[0] = args[-1]
         return {}
@@ -1341,8 +1351,8 @@ def refused_review(*args):
     return full_start("reader", "pane")
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
-        patch.object(tick, "record_hold"), patch.object(pick, "coordinator", return_value=None), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(tick, "record_hold"), \
         patch.object(pick.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=refused_review):
     with check.assertRaisesRegex(tick.OrcaError, "no reviewer start effects"):
@@ -1359,7 +1369,7 @@ ticket, state = review_fixture()
 ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 active, selects, raced = ["coord"], [], [True]
 def racing_review(*args):
-    if args[:2] == ("account", "select"):
+    if args[:2] == ACCOUNT_SELECT:
         selects.append(args[-1])
         active[0] = args[-1]
         return {}
@@ -1372,30 +1382,26 @@ def racing_review(*args):
     return full_start("reader", "pane")
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
-        patch.object(tick, "record_hold"), patch.object(pick, "coordinator", return_value=None), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(tick, "record_hold"), \
         patch.object(pick.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=racing_review):
-    with check.assertRaisesRegex(tick.OrcaError, "reviewer account selection changed"):
+    with check.assertRaisesRegex(ValueError, "codex account selection changed"):
         tick.review_step(db, "run", [], ticket, state, [recorded])
-    assert tick.review_state(db, "run", 41)["coordinator"] == "coord"
+    assert active == ["coord"] and not db.execute("SELECT * FROM review_mail").fetchall()
     tick.review_step(db, "run", [], ticket, state, [recorded])
     assert selects == ["seat", "coord", "seat", "coord"] and active == ["coord"]
     assert card.call_args.args[1] == "Reviewing"
 
-# The coordinator moves to pick.coordinator's choice when its own account is past handoff; a race is reported.
-for fresh, listed in ((None, "coord"), ({"id": "fresh"}, "fresh"), (None, "other")):
-    with patch.object(pick, "coordinator", return_value=fresh) as choose, \
-            patch.object(pick.account_usage, "load_config", return_value={}), \
-            patch.object(tick, "runtime", side_effect=[{}, {"codex": {"activeAccountId": listed}}]) as cli:
+# A legacy restore uses the exact prior selection and verifies it.
+for listed in ("coord", "other"):
+    with patch.object(tick, "runtime", side_effect=[{}, {"codex": {"activeAccountId": listed}}]) as cli:
         if listed == "other":
-            with check.assertRaisesRegex(tick.OrcaError, "coordinator account"):
+            with check.assertRaisesRegex(ValueError, "codex account selection changed"):
                 tick.restore_coordinator("coord")
         else:
             tick.restore_coordinator("coord")
-        assert choose.call_args.args[3] == "coord"
-        assert cli.call_args_list[0].args == ("account", "select", "--agent", "codex", "--account",
-                                              (fresh or {}).get("id") or "coord")
+        assert cli.call_args_list[0].args == (*ACCOUNT_SELECT, "--agent", "codex", "--account", "coord")
 tick.restore_coordinator(None)  # a Claude start never touches the Codex account
 
 # A coder report refreshes the card's seat from the reporting terminal's hold.
@@ -1682,10 +1688,10 @@ ticket.update(route=advisor, body="Tier: UI, multi-step\nReviewer: Claude Sonnet
 state["model"] = advisor[1]
 for tier, accepted in [("backend, hard", False), ("UI, multi-step", True)]:
     trial = dict(ticket, body=ticket["body"].replace("UI, multi-step", tier))
-    with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "review_account",
-            return_value={"id": "seat", "label": "review"}), patch.object(tick, "worker_settings"), patch.object(
+    with patch.object(tick, "green_report", return_value=sha), patch.object(pick, "pick",
+            return_value=({"id": "seat", "label": "review"}, [])), patch.object(tick, "worker_settings"), patch.object(
             tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime",
-            side_effect=[{}, {"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]):
+            side_effect=[{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]):
         db = sqlite3.connect(":memory:")
         if accepted:
             tick.review_step(db, "run", [], trial, state, [recorded])
@@ -1699,10 +1705,10 @@ ticket, state = review_fixture()
 workers = tick.WorkerInventory("run")
 reader = {"dispatchId": "reader"}
 with sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", return_value=sha), \
-        patch.object(tick, "review_account", return_value={"id": "seat", "label": "review"}), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "held_label", return_value="coder"), patch.object(tick, "worker_settings"), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime", side_effect=[
-            {"workers": [], "page": {"hasMore": False}}, {}, {"claude": {"activeAccountId": "seat"}},
+            {"workers": [], "page": {"hasMore": False}}, {"claude": {"activeAccountId": "seat"}},
             full_start("reader", "pane"), {"workers": [reader], "page": {"hasMore": False}},
         ]):
     assert workers.rows == ()
@@ -1710,7 +1716,6 @@ with sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", retur
     assert workers.rows == (reader,)
 
 # Recover a pre-upgrade reservation whose start succeeded, then retire that reviewer on FIX.
-import pick
 ticket, state = review_fixture()
 ticket.update(stage="Reviewing", agent="coder · reviewer claude-sonnet-5-5 medium @review")
 state.update(pending=recorded["id"], sha=sha)
@@ -2214,7 +2219,7 @@ class Fleet:
         self.note_error = None
         self.select_error = None  # selecting the coordinator's account fails
         self.stop_lost = False  # worker-stop applies, but its reply is lost
-        self.active, self.fresh = "coord", None  # the coordinator bot's Codex account; pick.coordinator's choice
+        self.active = "coord"
         self.events, self.cards, self.now = [], [], 1_795_389_500
         self.head = "a" * 40
         self.next_start = ("ctx_restart", "term_restart")
@@ -2347,7 +2352,7 @@ class Fleet:
                 self.stop_lost = False
                 raise tick.OrcaError("timed out")
             return {"dispatchId": self.dispatch, "processAction": "closed_agent_terminal"}
-        if verb == ("account", "select"):
+        if verb == ACCOUNT_SELECT:
             if self.select_error and args[-1] == "coord":
                 raise self.select_error
             self.active = args[-1]
@@ -2422,7 +2427,7 @@ class Fleet:
     def tick(self, minutes=0):
         self.now += minutes * 60
         self.events.clear()
-        seat = lambda cfg, *route, now=None: (
+        seat = lambda cfg, *route, **options: (
             (next(({"id": s, "label": s} for s in self.seats if s in [r["id"] for r in cfg["account"]]), None), ["full"]))
         cfg = self.cfg or {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
@@ -2430,10 +2435,10 @@ class Fleet:
         with patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", self.orca), \
                 patch.object(tick, "command", self.git), \
                 patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
-                patch.object(pick, "main", return_value=0) as self.pick_main, patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
-                patch.object(pick, "coordinator", return_value=self.fresh and {"id": self.fresh}), \
                 patch.object(tick.time, "time", return_value=self.now), redirect_stdout(out):
             try:
                 tick.watch_tick(SimpleNamespace(holds=self.holds), self.db)
@@ -2468,7 +2473,7 @@ with TemporaryDirectory() as tmp:
     f.ticket.update(stage="Merging", route=route)
     calls = f.tick()
     assert calls.index(("orchestration", "worker-stop")) < calls.index(("orchestration", "worker-start"))
-    assert ("account", "select", "--agent", "codex", "--account", "x2") in f.events
+    assert (*ACCOUNT_SELECT, "--agent", "codex", "--account", "x2") in f.events
     holds = json.loads(f.holds.read_text())
     assert "pane-merger" not in holds and holds["term_restart"]["account"] == "x2"
     review = tick.review_state(f.db, "run", 553)
@@ -2495,7 +2500,7 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") in calls and ("orchestration", "worker-stop") not in calls
     assert f.usage_handoff.call_args.args[1:4] == ("local", "jzaw", f.now)
     assert len(f.notes) == 1 and "/wt/.handoff-553.md" in f.notes[0] and "Stopping at the usage limit." in f.notes[0]
-    selects = [e[-1] for e in f.events if e[:2] == ("account", "select")]
+    selects = [e[-1] for e in f.events if e[:2] == ACCOUNT_SELECT]
     assert selects == ["x2", "coord"] and f.active == "coord"  # the coordinator gets its account back
     assert f.cards[-1] == ("Coding", "coder gpt-6.2-astra medium @x2")
     holds = json.loads(f.holds.read_text())
@@ -2521,7 +2526,7 @@ for role, stage in (("coder", "Fixing"), ("reviewer", "Reviewing")):
         assert start[start.index("--agent") + 1:start.index("--full")] == (
             "codex", "--model", "gpt-6.2-astra", "--effort", "medium")
         assert "/wt/.handoff-553.md" in f.notes[0] and f.cards[-1][0] == stage
-        assert ("account", "select", "--agent", "codex", "--account", "jzaw") in f.events
+        assert (*ACCOUNT_SELECT, "--agent", "codex", "--account", "jzaw") in f.events
         f.usage_handoff.assert_not_called()
         assert ("orchestration", "worker-start") not in f.tick(1) and len(f.notes) == 1, f.lines
 
@@ -2659,7 +2664,7 @@ with TemporaryDirectory() as tmp:
     f.failure = json.dumps({"provenance": "worker_report", "outcome": "failed", "subject": "Usage limit",
                             "reportPath": "/wt/.handoff-553.md"})
     assert ("orchestration", "worker-start") in f.tick()
-    assert ("account", "select", "--agent", "codex", "--account", "x2") in f.events
+    assert (*ACCOUNT_SELECT, "--agent", "codex", "--account", "x2") in f.events
     assert f.usage_handoff.call_args.args[1:4] == ("local", "jzaw", f.now)
 
 # At the limit or on a model-switch menu: stop it, then retry on another account.
@@ -2669,7 +2674,7 @@ for agent, model, screen in (("codex", "gpt-6.2-astra", CODEX_AT_LIMIT),
         f = Fleet(tmp, agent, model, screen)
         calls = f.tick()
         assert calls.index(("orchestration", "worker-stop")) < calls.index(("orchestration", "worker-start")), calls
-        assert ("account", "select", "--agent", agent, "--account", "x2") in f.events
+        assert (*ACCOUNT_SELECT, "--agent", agent, "--account", "x2") in f.events
         assert [c[0] for c in f.cards] == ["Handed off", "Coding"]
         assert not any(e[:2] == ("terminal", "send") for e in f.events)  # never types into the pane
 
@@ -2710,7 +2715,7 @@ with TemporaryDirectory() as tmp:
     f.add_replacement()
     f.seats = ["jzaw"]
     calls = f.tick(5)
-    assert ("orchestration", "worker-start") not in calls and ("account", "select") not in calls, f.lines
+    assert ("orchestration", "worker-start") not in calls and ACCOUNT_SELECT not in calls, f.lines
     f.replacement = None
     assert ("orchestration", "worker-start") not in f.tick(5), f.lines
 
@@ -2827,7 +2832,7 @@ with TemporaryDirectory() as tmp:
     f.screen = CODEX_AT_LIMIT  # the follow-up hits its own limit
     f.tick(1)
     start = next(e for e in f.events if e[:2] == ("orchestration", "worker-start"))
-    assert start[start.index("--task") + 1] == "task_follow" and ("account", "select", "--agent", "codex", "--account", "jzaw") in f.events
+    assert start[start.index("--task") + 1] == "task_follow" and (*ACCOUNT_SELECT, "--agent", "codex", "--account", "jzaw") in f.events
     assert not [s for s in f.sent() if "limit account unknown" in s[1]] and f.cards[-1][0] != "Needs you", (f.sent(), f.cards)
     assert json.loads(f.holds.read_text())["term_follow2"]["account"] == "jzaw"
 
@@ -3013,14 +3018,14 @@ with patch.object(tick, "green_report", return_value=None) as verify, patch.obje
     assert card.call_args.args[1] == "Fixing" and [call.args[1] for call in cli.call_args_list] == ["send", "worker-show"]
 
 
-# A failed coordinator restore after a restart is retried from the watch row; the resume note does not wait for it.
+# A failed account restore after a restart is retried from the host lock; the resume note does not wait for it.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.select_error = tick.OrcaError("account switch refused")
     with check.assertRaises(tick.OrcaError):
         f.tick()
     assert f.active == "x2" and len(f.notes) == 1 and f.cards[-1][0] == "Coding"
-    assert json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_restart"])["coordinator"] == "coord"
+    assert json.loads((f.tmp / "seat-local.lock").read_text()) == ["codex", "coord"]
     f.status, f.state, f.liveness = "completed", "succeeded", "exited"  # the replacement settles first
     with check.assertRaises(tick.OrcaError):
         f.tick(1)
@@ -3041,21 +3046,22 @@ for restore_fails in (False, True):
             f.tick()
         row = json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_coder"])
         assert not row["pending"].get("starting") and f.notes == []
-        assert (f.active, row.get("coordinator")) == (("x2", "coord") if restore_fails else ("coord", None))
+        assert f.active == ("x2" if restore_fails else "coord") and "coordinator" not in row
+        assert bool((f.tmp / "seat-local.lock").read_text()) == restore_fails
         f.start_error = f.select_error = None
         calls = f.tick(1)
         assert ("orchestration", "worker-start") in calls and f.active == "coord" and len(f.notes) == 1
 
-# The worker-stop reply is lost after the worker seat is selected: the next tick restores the coordinator first.
+# A lost worker-stop reply restores the previous account and leaves the next tick to inspect the stopped worker.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.stop_lost = True
     with check.assertRaises(tick.OrcaError):
         f.tick()
-    assert f.active == "x2" and json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_coder"])["coordinator"] == "coord"
+    assert f.active == "coord" and not (f.tmp / "seat-local.lock").read_text()
     calls = f.tick(1)
-    selects = [e[-1] for e in f.events if e[:2] == ("account", "select")]
-    assert selects == ["coord", "x2", "coord"] and f.active == "coord", selects
+    selects = [e[-1] for e in f.events if e[:2] == ACCOUNT_SELECT]
+    assert selects == ["x2", "coord"] and f.active == "coord", selects
     assert ("orchestration", "worker-start") in calls and len(f.notes) == 1
 
 # A fill start still owes the coordinator's account: the restart waits on its seat instead of recording that seat.
@@ -3063,13 +3069,13 @@ with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     tick.reserve(f.db, 70, {"not_applied": True, "coordinator": "coord"})
     calls = f.tick()
-    assert ("account", "select") not in calls and ("orchestration", "worker-start") not in calls
+    assert ACCOUNT_SELECT not in calls and ("orchestration", "worker-start") not in calls
     assert "waiting for coordinator restore" in f.lines[0] and "starts:70" in f.lines[0]
     f.db.execute("DELETE FROM starts")
     calls = f.tick(1)
     assert ("orchestration", "worker-start") in calls and f.active == "coord"
 
-# A replacement crashes before its resume note and account restore land: its successor inherits both.
+# A crash waits for the pending account restore and then carries the undelivered note to the next worker.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.note_error = tick.OrcaError("mailbox busy")
@@ -3081,9 +3087,18 @@ with TemporaryDirectory() as tmp:
     with check.assertRaises(tick.OrcaError):
         f.tick(1)
     row = json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_restart"])
-    assert row["relaunched"] and row["coordinator"] == "coord" and row["card"]["stage"] == "Coding"
+    assert not row["relaunched"] and row["card"]["stage"] == "Coding"
+    assert json.loads((f.tmp / "seat-local.lock").read_text()) == ["codex", "coord"]
+    assert ("orchestration", "worker-start") not in [e[:2] for e in f.events]
+    assert "Its own resume note, never delivered" not in row["note"]["body"]
+    f.select_error = None
+    with check.assertRaises(tick.OrcaError):
+        f.tick(1)
+    row = json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_restart"])
+    assert row["relaunched"] and row["card"]["stage"] == "Coding"
+    assert not (f.tmp / "seat-local.lock").read_text()
     assert "Its own resume note, never delivered" in row["note"]["body"]
-    f.note_error = f.select_error = None
+    f.note_error = None
     f.tick(1)
     assert f.active == "coord" and len(f.notes) == 1 and "never delivered" in f.notes[0]
     assert f.cards[-1][0] == "Coding"
@@ -3138,19 +3153,6 @@ with TemporaryDirectory() as tmp:
     assert f.cards[-1][0] == "Needs you"
     f.tick(1)
     assert f.sent() == []
-
-# #588 item A: no coordinator rotation while a restore is owed; the active Codex account is a worker's seat.
-with TemporaryDirectory() as tmp:
-    f = Fleet(tmp, screen=CLAUDE_WORKING)
-    tick.reserve(f.db, 60, {"task": "t60", "run": "run", "coordinator": "coord"})
-    f.active = "x2"
-    f.tick()
-    f.pick_main.assert_not_called()
-    assert "rotation deferred" in f.lines[0]
-    with f.db:
-        f.db.execute("UPDATE starts SET receipt=? WHERE issue=60", (json.dumps({"task": "t60", "run": "run"}),))
-    f.tick(1)
-    f.pick_main.assert_called_once_with(["coordinator"])
 
 # Bug 5: the retry shares its pane with a newer follow-up; the Task's earlier, failed attempts stay history.
 with TemporaryDirectory() as tmp:
@@ -3624,7 +3626,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                               (tick, "runtime", orca), (tick, "fleet_workers", Mock(return_value=[])),
                               (tick, "supervisor", Mock(return_value=(["--from", options.anchor], options.run))),
                               (tick.github_poller, "read", consume), (tick.subprocess, "run", run),
-                              (pick, "HOLDS", root / "holds.json"), (pick, "main", Mock()),
+                              (pick, "HOLDS", root / "holds.json"),
                               (pick, "due", Mock(return_value=[])), (pick, "pick", Mock(return_value=(account, []))),
                               (pick.account_usage, "load_config", Mock(return_value={}))):
         stack.enter_context(patch.object(target, name, value))
@@ -3750,7 +3752,9 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
     stack.enter_context(patch.object(pick.account_usage, "remote_output", side_effect=remote_command))
     stack.enter_context(patch.object(pick.account_usage, "host_orca", side_effect=remote_rpc))
     select = stack.enter_context(patch.object(pick.account_usage, "remote_account",
-                                             side_effect=[{}, {"codex": {"activeAccountId": "seat"}}]))
+                                             side_effect=[{"codex": {"activeAccountId": "before"}}, {},
+                                                          {"codex": {"activeAccountId": "seat"}}, {},
+                                                          {"codex": {"activeAccountId": "before"}}]))
     stack.enter_context(patch.object(tick, "remote_tree_settings"))
 
     def count_workers(path, tickets, name, emit, target, counts):
@@ -3767,9 +3771,9 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
         "remote": f"git@github.com:julianthant/{repo}.git", "for-each-ref": "",
         "ls-remote": "abc refs/heads/main"}.get(argv[3], "") if argv[0] == "git" else ""))
     args = SimpleNamespace(repo_path=root, issue=99, dry_run=False, holds=root / "holds.json")
+    picker = stack.enter_context(patch.object(pick, "pick", return_value=(dict(account, host=host), [])))
     if dot:
         stack.enter_context(patch.object(tick, "tickets", return_value=[work]))
-        picker = stack.enter_context(patch.object(pick, "pick", return_value=(dict(account, host=host), [])))
         tick.fill_tick(args, db, issues=[work])
         registered.assert_called_once_with(host, repo)
         assert all(call.args[4] == host for call in picker.call_args_list)
@@ -3786,7 +3790,9 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
         tick.fill_tick(args, db, issues=[])
     assert "pending" not in output.getvalue(), output.getvalue()
     assert len(starts) == 1
-    assert select.call_args_list[0].args == (host, "select", "--agent", "codex", "--account", "seat")
+    assert [call.args for call in select.call_args_list if call.args[1] == "select"] == [
+        (host, "select", "--agent", "codex", "--account", "seat"),
+        (host, "select", "--agent", "codex", "--account", "before")]
     assert json.loads(args.holds.read_text())["wsl-term"]["host"] == host
     assert db.execute("SELECT receipt FROM starts WHERE issue=99").fetchone() == ("done",)
     state = tick.review_state(db, "run", 99)
@@ -3878,7 +3884,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
         "worktree": {"id": "wsl-tree", "path": state["path"]}}))
     stack.enter_context(patch.object(pick.account_usage, "remote_output", side_effect=reviewer_execution))
     select = stack.enter_context(patch.object(pick.account_usage, "remote_account",
-                                             side_effect=[{}, {"claude": {"activeAccountId": "seat"}}]))
+                                             side_effect=[{"claude": {"activeAccountId": "before"}}, {},
+                                                          {"claude": {"activeAccountId": "seat"}}, {},
+                                                          {"claude": {"activeAccountId": "before"}}]))
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
     seat = stack.enter_context(patch.object(pick, "pick", return_value=(dict(account, host=host), [])))
     holds = Path(tmp) / "holds.json"
@@ -3891,7 +3899,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     tree.assert_called_once_with(host, "worktree", "show", "--worktree", "path:/remote/worktree")
     assert seat.call_args.args[4] == host
     assert settings.call_args.args[0] == host and settings.call_args.args[2]["path"] == state["path"]
-    assert select.call_args_list[0].args == (host, "select", "--agent", "claude", "--account", "seat")
+    assert [call.args for call in select.call_args_list if call.args[1] == "select"] == [
+        (host, "select", "--agent", "claude", "--account", "seat"),
+        (host, "select", "--agent", "claude", "--account", "before")]
     assert json.loads(holds.read_text())["wsl-reader"]["host"] == host
     assert tick.review_state(db, "run", 41)["host"] == host
     messages = [recorded, dict(report("wsl-review", "REVIEW VERDICT: PUSH " + sha, msg_id="verdict"), sequence=2)]

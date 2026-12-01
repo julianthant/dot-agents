@@ -1,55 +1,39 @@
 # Tick and picker reference
 
-How `pick.py` and the launchd `tick.py` behave. The orchestrator workflow is in `../SKILL.md`.
+How `seat.py` and the launchd `tick.py` behave. The orchestrator workflow is in `../SKILL.md`.
 
 ## Account picker
 
-Run these commands from this skill's directory. The picker reads accounts in
-`accounts.toml` order (override the path with `DEV_AUTO_ACCOUNTS`) and applies
-`limits.toml` to the newest usage reading from Orca or the account's CLI files.
-Codex homes share one sessions folder that names no account, so a Codex
-account reads only Orca's per-account reading, never its CLI files.
-Pass the same `--host` to all three commands for a remote environment. The
-default host is `local` and the default effort is `medium`.
+Use `seat.py start` for hand starts. It launches as the caller, so a worker
+starting a reviewer helper runs it from its live Dispatch with the Orca
+environment intact. Fill, review and watch use the same start function.
 
-Grok and Cursor (research only; routes live in `~/.claude/CLAUDE.md`) use
-their signed-in CLI accounts on the local Mac. Set `slots` on each account
-row. Their picker receipts have an empty `select` command because Orca does
-not switch those sign-ins. Grok needs an Orca weekly usage reading below 85%,
-and its live holds become due at 85%.
+```sh
+python3 scripts/seat.py start --role coder --issue 123 --host local \
+  --route codex/gpt-6.2-sol/medium --worktree path:/path/to/worktree --spec-file brief.md
+python3 scripts/seat.py due --host local
+```
 
-1. **Pick an account** before starting a worker. The JSON output includes the
-   account ID, label, plan, and selection command for the caller to run. When no
-   account qualifies, the picker exits 1 and writes skip reasons to stderr.
-   It skips an account with under 10% of its 5-hour window or 5% of its week
-   left. Watch records usage handoffs in `usage-handoffs.json` beside the holds,
-   so the picker skips the account through that window's reset even when its
-   usage reading lags. If the reset time is unavailable, watch uses the affected
-   window's duration from the handoff. Each
-   window comes from the newest reading that has it. A Codex account never reads
-   the shared sessions file. A plan's
-   `prefer_models` in `limits.toml` put those models on its accounts first and
-   every other model on them last. Pro Lite (myatminkhinkhin09112006) runs
-   only gpt-6.2-astra reviewers, one at a time, and refuses Sol coders.
+Each start locks `~/.local/state/dev-auto/seat-<host>.lock` on the Mac, even
+for a paired host. It prunes dead holds on the target host, reads usage, applies
+the plan limits and usage handoffs, selects the account, starts the worker,
+records its hold, and restores the previously active account before unlocking.
+After a failed restore the next start for that host retries it before selecting
+another seat. Account selection for WSL runs on WSL through a remote terminal.
 
-   ```sh
-   python3 scripts/pick.py pick --agent codex --model gpt-6.2-sol
-   ```
+Use the same `DEV_AUTO_ACCOUNTS` file across callers. The shared `holds.json`
+and `usage-handoffs.json` files live beside it. The picker reads accounts in
+configuration order, with each plan's `prefer_models` first, and applies
+`limits.toml` to the newest reading for each window. For Codex it uses Orca's
+per-account reading. A recorded usage handoff blocks starts through the
+affected window's reset even when the reading lags. Grok and Cursor keep their
+signed-in accounts and use the configured local Mac slots. Grok also needs a
+weekly usage reading below 85%.
 
-2. **Record the hold** after the worker starts. Supply the terminal handle,
-   the selected account ID or label, and the worker's model and effort.
-
-   ```sh
-   python3 scripts/pick.py hold --terminal "$terminal" --account "$account" --agent codex --model gpt-6.2-sol
-   ```
-
-3. **Check for handoffs**. This prints the account, terminal and usage for each
-   live worker at its plan's handoff threshold. It exits 0 when any are due and
-   1 when none are due.
-
-   ```sh
-   python3 scripts/pick.py due
-   ```
+The start receipt contains the account label, route, dispatch and terminal.
+With no eligible seat the command exits 1 and prints the reasons to stderr.
+`due` lists live workers at their plan's handoff threshold and exits 0 when
+any are due.
 
 ## Fill and startup recovery
 
@@ -59,11 +43,7 @@ card is ready. Fill posts one comment on a newly started ticket if its owned
 paths overlap live work. The comment names the live tickets and their
 overlapping paths. The PR that merges second resolves any conflict.
 A real tick fetches the selected issue's base and verifies the new checkout's
-commit. Use the same accounts file for every picker and fill process. Their
-shared ledger is `holds.json` beside that file. Deploy the updated picker to
-every writer before enabling fill. The ledger lock coordinates writes and
-pruning. The separate pick, account-select, start and hold commands still
-require the fleet coordinator to serialize launches on the same host.
+commit.
 
 A ticket with `Branch: none` and
 `Reviewer: none` starts once from a detached local checkout pinned to
@@ -83,10 +63,7 @@ would be safe, run `scripts/tick.py fill --release <issue>` to clear just its
 pending reservation. Release exits without launching anything. Preparation errors and an explicit no-effects refusal leave no issue reservation. A
 preparation error after the Task exists cancels that Task, and the error names
 the worktree (and the Task, if the cancel failed). Inspect any prepared
-worktree before reusing or removing it. After a confirmed Codex start, fill
-selects the coordinator bot's prior Codex account again, or the account
-`pick.coordinator` prefers once that one is past its handoff point; the
-reviewer start and the watch restart do the same.
+worktree before reusing or removing it.
 
 For Codex workers, fill sets `notice.hide_rate_limit_model_nudge = true` in
 the new worktree's project config and adds `.codex/` once to the clone's shared
@@ -142,16 +119,15 @@ a failed Project edit drops the cache.
 ## Watch
 
 Run `scripts/tick.py watch` from the coordinating Run (or pass its launchd
-`--anchor` and `--run`). Each tick runs `pick.py coordinator` (deferred while a
-coordinator restore is still owed), then checks
-the current attempt of every live worker in the Run and logs one `watch` line:
+`--anchor` and `--run`). Watch checks each live worker's current attempt and
+logs one `watch` line:
 
 - A limit screen or the Codex model-switch menu (a Codex status line naming another model is not a limit):
-  once `pick.py` gives a different account, `worker-stop`, then the same Task
+  once the seat picker gives a different account, `worker-stop`, then the same Task
   restarts with `worker-start --task <task> --retry-of <dispatch>` (without
   `--retry-of` when an Orca restart left the Task ready). The
   replacement then gets mail with the predecessor's `reportPath` and report.
-- A near-limit screen or an account `pick.py due` lists: one handoff request
+- A near-limit screen or an account `seat.py due` lists: one handoff request
   to the Dispatch. Its failed `worker_done` starts the replacement.
 - A failed `worker_done` with a handoff path starts a fresh session on the same
   agent, model and effort. For a context handoff the original account remains

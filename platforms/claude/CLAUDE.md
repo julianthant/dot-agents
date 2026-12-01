@@ -9,7 +9,7 @@
   - planner and orchestrator: use `scout` for every repo fact and keep only its `file:line` answer; write no code, so use neither `mechanic` nor `builder`.
 - Never fork a session into a subagent. A subagent's report is a claim: read the diff or re-run the command before relying on it.
 - Worker roles; the coordinator starts each with `orca orchestration worker-start --agent <a>
-  --model <m> --effort <e>` in the issue's worktree, on the account `pick.py pick` chooses:
+  --model <m> --effort <e>` in the issue's worktree, on the account `seat.py start` chooses:
   - coordinator = the Subaru bot (Codex) in Orca: starts issues from the GitHub Project, pairs
     coder and reviewer, handles failures, handoffs and operator questions; writes no code;
   - planner = `claude / claude-fable-5-2 / medium`; it works with the operator, runs `/expose`,
@@ -41,7 +41,7 @@
 - Every issue except simple UI has a coder and a reviewer on the same machine and worktree; the
   reviewer starts when the coder reports a pushed SHA with green task CI.
 - Accounts: `~/.agents/skills/dev-auto/limits.toml` holds the operator's per-plan limits and
-  `pick.py` applies them; accounts change only through `/handoff` and a fresh session. Message a
+  `seat.py` applies them; accounts change only through `/handoff` and a fresh session. Message a
   worker only when it must act; broadcast nothing.
 - Context: at 300k a hook tells a Claude worker to hand off: finish the step, run `/handoff`,
   report its path and stop. Codex, Cursor and Grok workers compact themselves and are never

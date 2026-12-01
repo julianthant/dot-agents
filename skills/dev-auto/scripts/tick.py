@@ -2026,6 +2026,7 @@ def reviewer_spec(ticket, sha, same_model):
 
 REVIEW_REQUEST = re.compile(r"Review request: ([0-9a-f]{40})")
 REVIEW_VERDICT = re.compile(r"REVIEW VERDICT: (PUSH|FIX) ([0-9a-f]{40})")
+WORKER_DRIVE = re.compile(r"^(?:- )?Drive:[ \t]*worker[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
 
 
 def pilot_reviewer_spec(repo, ticket, sha, coder):
@@ -2577,7 +2578,7 @@ def review_tick(args, db):
         raise OrcaError("incomplete Run mailbox")
     selected = [t for t in tickets() if (not args.issue or args.issue == t["number"])
                 and not t.get("research") and not research_brief(t.get("body", ""))]
-    pilot = {t["number"] for t in selected if section(t.get("body", ""), "Drive").lower() == "worker"}
+    pilot = {t["number"] for t in selected if WORKER_DRIVE.search(t.get("body", ""))}
     tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]), *(("--full",) if pilot else ()))["tasks"]
     mailbox = None
     failures = []

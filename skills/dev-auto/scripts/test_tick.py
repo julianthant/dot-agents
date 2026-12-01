@@ -1515,7 +1515,7 @@ with patch.object(tick, "green_report", return_value=None), patch.object(tick, "
 # Load the coordinator's handled mail through the review command, using fill's task title.
 args = SimpleNamespace(issue=41, coder=None, run=None, anchor=None)
 ticket, state = review_fixture()
-ticket.update(agent=state["agent"], stage="Coding")
+ticket.update(agent=state["agent"], stage="Coding", body=ticket["body"] + "\n\n## Drive\nworker")
 with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \
         patch.object(tick, "command", return_value="https://github.com/julianthant/hr-relay.git\n"), \
         patch.object(tick, "review_step") as step, patch.object(tick, "runtime") as cli:

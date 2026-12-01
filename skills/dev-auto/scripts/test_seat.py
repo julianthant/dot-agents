@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import seat as pick
 
@@ -513,5 +513,17 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
         assert json.loads(holds.read_text())["new"]["model"] == expected[1]
         if live:
             assert "3 of 3 sessions" in receipt["fallback"], receipt
+
+# A configured wait stops at that point even if a later entry would have capacity.
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    worker = Mock()
+    with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value=set()),
+          patch.dict(pick.LIM["chains"], reviewer=["wait", "codex/gpt-6.2-sol/xhigh"]),
+          patch.object(pick, "pick", return_value=(None, ["quota exhausted"])) as picker):
+        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-neon-xhigh/-: quota exhausted"):
+            pick.start({}, "reviewer", 57, "local", GEMINI, runtime=worker, worker_args=(), holds_path=root / "holds.json")
+        picker.assert_called_once()
+        worker.assert_not_called()
 
 print("seat: all checks pass")

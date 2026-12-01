@@ -2188,6 +2188,7 @@ assert tick.screen_limit(CODEX_NEAR_LIMIT, {"agent": "codex", "model": "gpt-6.2-
 assert tick.screen_limit(CLAUDE_AT_LIMIT, {"agent": "claude", "model": "claude-opus-5-5"}).startswith("Usage limit reached")
 assert tick.screen_limit(CLAUDE_AT_LIMIT[:2], {"agent": "claude", "model": "claude-opus-5-5"}).startswith("⎿  You've hit")
 assert tick.screen_limit(CLAUDE_WORKING, {"agent": "claude", "model": "claude-opus-5-5"}) is None
+assert tick.screen_limit(["Error: Quota exhausted"], {"agent": "antigravity"}) == "Error: Quota exhausted"
 assert [l for l in CODEX_NEAR_LIMIT if tick.NEAR_LIMIT.match(l)] == CODEX_NEAR_LIMIT[1:2] + CODEX_NEAR_LIMIT[-1:]
 assert not tick.NEAR_LIMIT.match("⚠ Heads up, you have less than 25% of your 5h limit left. Run /status for a breakdown.")
 assert not tick.NEAR_LIMIT.match("  ⚠ 5h limit: only 24% left · resets at 5:57 PM")
@@ -3746,6 +3747,45 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         tick.fill_tick(args, None)
     starts = [line for line in result.getvalue().splitlines() if "would start" in line]
     assert len(starts) == 2 and '"host": "local"' in starts[0] and '"host": "Juzzark-WSL"' in starts[1]
+
+# The named seat can disappear after planning. The locked start picks the next seat and publishes the route it ran.
+with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
+    root = Path(tmp)
+    planned = dict(base, number=57, base="origin/main", sha="sha", body="Tier: backend",
+                   route=("codex", "gpt-6.2-sol", "high", None))
+    settings, edits = [], []
+    def rpc(*args):
+        if args[:2] == ("orchestration", "worker-start"):
+            assert args[args.index("--agent") + 1:args.index("--full")] == (
+                "claude", "--model", "claude-opus-5-5", "--effort", "medium")
+            assert settings == [("claude", "claude-opus-5-5", "medium", None)]
+            return full_start("start", "term")
+        return {
+            ("worktree", "create"): {"worktree": {"id": "wt", "path": str(root), "branch": planned["branch"]}},
+            ("orchestration", "task-create"): {"task": {"id": "task"}},
+            ("account", "list"): {"claude": {"activeAccountId": "seat"}},
+            ("orchestration", "dispatch-show"): {"dispatch": {"id": "start"}},
+            ("orchestration", "worker-show"): {
+                "dispatch": {"id": "start", "taskId": "task", "runId": "run", "assigneeHandle": "term"},
+                "worker": {"state": "ready", "worktreeId": "wt"}},
+        }[args[:2]]
+    def cmd(*args):
+        if args[0] == "gh":
+            edits.append(args)
+            return ""
+        if "--show-current" in args:
+            return planned["branch"]
+        return "sha" if "rev-parse" in args else ""
+    slots = Mock(side_effect=[(None, ["capacity full"]), (account, [])])
+    with (patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", rpc),
+          patch.object(tick, "command", cmd), patch.object(tick, "worker_settings", side_effect=lambda _, r: settings.append(r)),
+          patch.object(tick, "project_fields", return_value=("p", [("agent", None)], ("s", "waiting"))),
+          patch.object(pick, "pick", slots), patch.object(pick, "STATE", root),
+          patch.object(pick, "live_handles", return_value=set()), patch.object(pick.account_usage, "load_config", return_value={})):
+        tick.launch(db, root, planned, account, SimpleNamespace(), root / "holds.json")
+    assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
+    assert edits[-1][-1].splitlines()[0] == (
+        "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")
 
 # Fill recovers a remote worker before its Dispatch is visible to dispatch-show.
 def remote_start(root, stack, db, has_receipt, repo="hr-relay"):

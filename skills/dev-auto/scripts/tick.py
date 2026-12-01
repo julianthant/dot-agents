@@ -724,7 +724,7 @@ def fill_plan(tickets, seat, issue=None, owed=lambda: ()):
             yield dict(t, seat_reasons=reasons), None, "no seat"
             continue
         if route != t["route"]:
-            t = dict(t, route=route, fallback=fleet_seat.fallback_note(t["route"], route, reasons[0].partition(": ")[2]))
+            t = dict(t, route=route, named_route=t["route"])
         held.append(dict(host=account.get("host", "local"), account=account["id"], agent=route[0], model=route[1], effort=route[2]))
         branches.add(branch)
         yield t, account, None
@@ -1243,6 +1243,8 @@ def launch(db, repo_path, t, acct, args, holds_path):
     project, fields, waiting_field = project_fields()
     number, route = t["number"], t["route"]
     research = t.get("research", False)
+    role = "research" if research else "coder"
+    named = t.get("named_route", route)
     if research:
         spec = (f"Research julianthant/hr-relay#{number} ({t['title']}). Read its current issue and follow its research brief. "
                 "Work read-only from this detached origin/development checkout. Change no repository files, create no branch, "
@@ -1316,21 +1318,15 @@ def launch(db, repo_path, t, acct, args, holds_path):
             raise OrcaError("created worktree does not match the requested branch state")
         if git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
             raise OrcaError("created worktree has a different base commit")
-        if remote:
-            settings_change = remote_tree_settings(host, repo_path, wt, route)
-        else:
-            if not research:
-                settings_change = worker_settings(path, route)
         reserve(db, number, {"not_applied": True})
         reserved = True
-        role = "research" if research else "coder"
         task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} {role}",
                        "--spec", spec, "--full")["task"]["id"]
         rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path),
                    route=route, project=project, item=t["item"], fields=fields, time=int(time.time()),
                    holds=str(holds_path), waiting_field=waiting_field, research=research)
         if t.get("repo"):
-            rec.update(repo=f"{OWNER}/{t['repo']}", fallback=t.get("fallback"))
+            rec["repo"] = f"{OWNER}/{t['repo']}"
         if t.get("overlap_note"):
             rec["overlap_note"] = t["overlap_note"]
     except Exception as e:
@@ -1338,9 +1334,14 @@ def launch(db, repo_path, t, acct, args, holds_path):
 
     attempting = False
 
-    def prepare(row, selected, _reason):
-        nonlocal attempting
-        rec.update(account=row["id"], label=row["label"], route=selected)
+    def prepare(row, selected, reason):
+        nonlocal attempting, settings_change
+        if remote:
+            settings_change = remote_tree_settings(host, repo_path, wt, selected)
+        elif not research:
+            settings_change = worker_settings(path, selected)
+        rec.update(account=row["id"], label=row["label"], route=selected,
+                   fallback=fleet_seat.fallback_note(named, selected, reason))
         with db:
             db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
         attempting = True
@@ -1355,14 +1356,17 @@ def launch(db, repo_path, t, acct, args, holds_path):
         if isinstance(other, dict) and other.get("host", "local") == host and other.get("account") and other.get("route"):
             outstanding.append(other)
     try:
-        started = fleet_seat.start(account_usage.load_config(), role, number, host, route, runtime=runtime, holds_path=holds_path,
-                               reserved=outstanding, before_start=prepare, candidates=(route,), worker_args=(
+        candidates = fleet_seat.routes_for(role, named, section(t.get("body", ""), "Tier"))
+        if owed_restores(db):
+            candidates = [r for r in candidates if r[0] != "codex"]
+        started = fleet_seat.start(account_usage.load_config(), role, number, host, named, runtime=runtime, holds_path=holds_path,
+                               reserved=outstanding, before_start=prepare, candidates=candidates, worker_args=(
                                    *actor, "--task", task, "--worktree", "path:" + str(path),
                                    *(("--keep-open",) if not research else ())))
         rec.update(dispatch=started["dispatch"], terminal=started["terminal"])
         if error := started.get("restore_error"):
             log("seat restore pending", {"issue": number, "host": host, "reason": error})
-        if route[0] == "grok" and started["turn_observed"]:
+        if started["route"][0] == "grok" and started["turn_observed"]:
             rec["turn_observed"] = True
         with db:
             db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
@@ -1851,7 +1855,8 @@ class ReviewMailbox:
 
 
 CHECKPOINT_HANDOFF = "handed off with a checkpoint"
-USAGE_REPORT = re.compile(r"\b(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+limit\b", re.IGNORECASE)
+USAGE_REPORT = re.compile(r"\b(?:(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+limit|quota (?:exhausted|exceeded))\b",
+                          re.IGNORECASE)
 
 
 def failed_reviews(db, run, state, mailbox):
@@ -2808,6 +2813,9 @@ def screen_limit(tail, launch):
     hit = limited(tail)
     if hit:
         return hit
+    if launch.get("agent") == "antigravity":
+        return next((line.strip() for line in reversed(tail)
+                     if re.fullmatch(r"\s*(?:Error:\s*)?(?:model )?quota (?:exhausted|exceeded)\.?\s*", line, re.I)), None)
     menu = codex_prompt(tail)
     if menu and not menu.lower().lstrip().startswith("hooks need review"):
         lines = menu.splitlines()

@@ -235,6 +235,19 @@ the Run's owner and the live terminal inventory, then opens a replacement in the
 first configured checkout and binds it to the same Run. If another live terminal
 owns the Run, the tick reports that and stops before any fleet action.
 
+The full-run step adds the run id `gh workflow run` prints to the stamp's
+`pending` list. A `signal` step before it reads attempt 1 of each pending run
+straight from GitHub (`gh api repos/<repo>/actions/runs/<id>/attempts/1`), so a
+manual rerun under the same id changes nothing. Once that attempt has concluded
+`failure`, the tick starts one research worker on the `loop_worker` chain in the
+first configured checkout, with the `signal` skill, the run id and the attempt,
+and drops the run from the list; a green or cancelled attempt is dropped with no
+worker. Each pending run is handled on its own: a lookup or start error is logged, the
+run stays pending and later runs still proceed. Before starting, the tick saves
+the run as `starting` and names the Task `signal <run> attempt 1`. A start with no
+clean receipt is never repeated blindly: the next sweep looks that title up in
+`task-list` and treats a match as started.
+
 Disable automatic starts with one command. This persists across logins and
 unloads the running job.
 

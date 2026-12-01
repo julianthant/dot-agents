@@ -3874,10 +3874,7 @@ FULL_RUN_STAMP = SNAPSHOT.with_name("full-run.json")
 def full_run_tick(now=None):
     """Dispatch the development full run at most every 20 minutes; the workflow decides whether it is needed."""
     now = time.time() if now is None else now
-    try:
-        last = json.loads(FULL_RUN_STAMP.read_text()).get("at", 0)
-    except (OSError, ValueError, AttributeError):
-        last = 0
+    last = read_stamp().get("at", 0)
     if now - last < FULL_RUN_SECONDS:
         log("full-run", "skipped: dispatched within 20 minutes")
         return
@@ -3885,10 +3882,86 @@ def full_run_tick(now=None):
     if any(r.get("status") in ("queued", "in_progress", "waiting", "requested", "pending") for r in runs):
         log("full-run", "skipped: a full run is already queued or running")
         return
-    command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH)
+    out = command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH) or ""
+    # gh prints the created run's URL when GitHub returns it; signal_tick watches only runs it recorded.
+    # Runs still waiting for a signal survive the next dispatch.
+    stamp = {"at": now, "pending": read_stamp().get("pending", [])}
+    if m := re.search(r"/actions/runs/(\d+)", out):
+        stamp["pending"].append({"run": int(m[1])})
+    write_stamp(stamp)
+    log("full-run", f"dispatched {FULL_RUN_WORKFLOW} on {FULL_RUN_BRANCH}" + (f" as run {m[1]}" if m else ""))
+
+
+def read_stamp():
+    try:
+        stamp = json.loads(FULL_RUN_STAMP.read_text())
+    except (OSError, ValueError):
+        return {}
+    return stamp if isinstance(stamp, dict) else {}
+
+
+def write_stamp(stamp):
     FULL_RUN_STAMP.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    FULL_RUN_STAMP.write_text(json.dumps({"at": now}))
-    log("full-run", f"dispatched {FULL_RUN_WORKFLOW} on {FULL_RUN_BRANCH}")
+    tmp = FULL_RUN_STAMP.with_suffix(".tmp")
+    tmp.write_text(json.dumps(stamp))
+    tmp.replace(FULL_RUN_STAMP)
+
+
+def signal_tick(opts, checkout):
+    """Start one signal worker per dispatched full run whose own attempt concluded failure."""
+    stamp = read_stamp()
+    failures = []
+    for entry in list(stamp.get("pending", [])):
+        run_id = entry["run"]
+        try:
+            if signal_run(opts, checkout, stamp, entry):
+                stamp["pending"].remove(entry)
+                write_stamp(stamp)
+        except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError, fleet_seat.NoSeat) as e:
+            # One run's lookup or start failure stays pending without holding back the runs after it.
+            log("signal", {"run": run_id, "reason": str(e)})
+            failures.append(run_id)
+    if failures:
+        raise OrcaError(f"signal pending for runs {failures}")
+
+
+def signal_run(opts, checkout, stamp, entry):
+    """True when the run needs nothing more: green, or its signal worker started."""
+    run_id = entry["run"]
+    title = f"signal {run_id} attempt 1"
+    if entry.get("starting"):
+        actor, run = supervisor(opts)
+        # An earlier start had no clean receipt; its Task title says whether it took effect.
+        tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]
+        if any(t.get("task_title") == title for t in tasks):
+            log("signal", {"run": run_id, "adopted": title})
+            return True
+    # The dispatch is attempt 1; a manual rerun adds attempts under the same id. Read GitHub directly:
+    # the roadmap drops an on-demand lookup unread for longer than the sweep interval.
+    attempt = json.loads(command("gh", "api", f"repos/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"))
+    if attempt.get("status") != "completed":
+        return False
+    if attempt.get("conclusion") != "failure":
+        return True
+    route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    url = f"https://github.com/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"
+    spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause. "
+            f"Load the signal skill and follow it for run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
+            "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
+    actor, _ = supervisor(opts)
+    entry["starting"] = True
+    write_stamp(stamp)
+    try:
+        receipt = fleet_seat.start(
+            fleet_seat.account_usage.load_config(), "research", None, "local", route, runtime=runtime,
+            candidates=fleet_seat.routes_for("loop_worker", route),
+            worker_args=[*actor, "--task-title", title, "--spec", spec, "--worktree", "path:" + str(checkout)])
+    except (StartNotApplied, fleet_seat.NoSeat):
+        entry.pop("starting")  # nothing started: the next sweep may start afresh
+        write_stamp(stamp)
+        raise
+    log("signal", {"run": run_id, "dispatch": receipt["dispatch"], "route": receipt["route"]})
+    return True
 
 
 def scheduled_supervisor(opts, path, checkout):
@@ -3986,6 +4059,7 @@ def scheduled_tick(args):
                             opts.repo_path = repo
                             step(phase, action, opts, db)
             step("state", advance)
+            step("signal", signal_tick, opts, args.repo_paths[0])
             step("full-run", full_run_tick)
 
         path = state / "tick.json"

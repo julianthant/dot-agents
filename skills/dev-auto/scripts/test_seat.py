@@ -472,4 +472,42 @@ for status in ("failed", "dispatched"):
         else:
             assert code == 1 and requests == ["worker-abandon", "worker-show"]
 
+# The named Gemini seat uses agy's login and embeds effort in the model ID. A full seat falls
+# through to Sol, or Opus when Sol coded the change.
+GEMINI = ("antigravity", "gemini-4-neon-xhigh", "-")
+REVIEW_SOL = ("codex", "gpt-6.2-sol", "xhigh")
+REVIEW_OPUS = ("claude", "claude-opus-5-5", "medium")
+for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
+                              (3, "gpt-6.2-sol", REVIEW_OPUS)):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        accounts = {"account": [
+            dict(agent=agent, id=agent, label=agent, host="local", enabled=True, plan=plan)
+            for agent, plan in (("codex", "plus"), ("claude", "pro"))
+        ]}
+        handles = {f"agy-{i}" for i in range(live)}
+        holds = root / "holds.json"
+        holds.write_text(json.dumps({h: dict(account="antigravity", agent="antigravity", host="local")
+                                     for h in handles}))
+        launches = []
+
+        def start_gemini(*args):
+            if args[:2] == ("account", "list"):
+                return {agent: {"activeAccountId": agent} for agent in ("codex", "claude")}
+            launches.append(args)
+            return {"dispatchId": "review", "effects": [{"kind": "terminal", "role": "agent", "id": "new"}]}
+
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", holds),
+              patch.object(pick, "live_handles", return_value=handles),
+              patch.object(pick.account_usage, "antigravity_available", return_value=True, create=True),
+              patch.object(pick, "windows", return_value=(0, 0))):
+            receipt = pick.start(accounts, "reviewer", 57, "local", GEMINI, runtime=start_gemini,
+                                 worker_args=("--task", "review"), coder_model=coder)
+        assert receipt["route"][:3] == expected, receipt
+        assert len(launches) == 1 and launches[0][launches[0].index("--model") + 1] == expected[1], launches
+        assert ("--effort" in launches[0]) == (expected[0] != "antigravity"), launches
+        assert json.loads(holds.read_text())["new"]["model"] == expected[1]
+        if live:
+            assert "3 of 3 sessions" in receipt["fallback"], receipt
+
 print("seat: all checks pass")

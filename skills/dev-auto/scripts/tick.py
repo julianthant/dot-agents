@@ -445,8 +445,10 @@ def command(*args):
                 recovery = data.get("recovery") or {}
                 if data.get("effectsApplied") is False or recovery.get("disposition") == "not_sent":
                     raise StartNotApplied(str(error.get("message")))
-                if recovery.get("orchestrationRequestId"):
-                    raise OrcaError(f"inspect Orca request {recovery['orchestrationRequestId']}")
+                if request_id := recovery.get("orchestrationRequestId"):
+                    failure = OrcaError(f"inspect Orca request {request_id}")
+                    failure.request_id = request_id
+                    raise failure
         raise OrcaError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result.stdout
 

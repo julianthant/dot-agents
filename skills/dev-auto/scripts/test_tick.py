@@ -3075,7 +3075,7 @@ with TemporaryDirectory() as tmp:
     calls = f.tick(1)
     assert ("orchestration", "worker-start") in calls and f.active == "coord"
 
-# A replacement crashes before its resume note and account restore land: its successor inherits both.
+# A crash waits for the pending account restore and then carries the undelivered note to the next worker.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.note_error = tick.OrcaError("mailbox busy")
@@ -3087,10 +3087,18 @@ with TemporaryDirectory() as tmp:
     with check.assertRaises(tick.OrcaError):
         f.tick(1)
     row = json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_restart"])
-    assert row["relaunched"] and row["card"]["stage"] == "Coding"
+    assert not row["relaunched"] and row["card"]["stage"] == "Coding"
     assert json.loads((f.tmp / "seat-local.lock").read_text()) == ["codex", "coord"]
+    assert ("orchestration", "worker-start") not in [e[:2] for e in f.events]
+    assert "Its own resume note, never delivered" not in row["note"]["body"]
+    f.select_error = None
+    with check.assertRaises(tick.OrcaError):
+        f.tick(1)
+    row = json.loads(dict(f.db.execute("SELECT terminal,state FROM watch"))["term_restart"])
+    assert row["relaunched"] and row["card"]["stage"] == "Coding"
+    assert not (f.tmp / "seat-local.lock").read_text()
     assert "Its own resume note, never delivered" in row["note"]["body"]
-    f.note_error = f.select_error = None
+    f.note_error = None
     f.tick(1)
     assert f.active == "coord" and len(f.notes) == 1 and "never delivered" in f.notes[0]
     assert f.cards[-1][0] == "Coding"

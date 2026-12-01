@@ -387,4 +387,39 @@ with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp))
     handles.assert_called_once_with(host)
     assert set(json.loads(fleet_seat.HOLDS.read_text())) == {"term-remote", "local"}
 
+# An Orca request replay preserves the original seat even when there are no eligible seats now.
+with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp)), \
+        patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(fleet_seat, "windows", return_value=(0, 0)), \
+        patch.object(fleet_seat, "live_handles", return_value=set()):
+    route = ("codex", "gpt-6.2-astra", "medium")
+    selected = "previous"
+    calls = []
+    lost = tick.OrcaError("start receipt lost")
+    lost.request_id = "request"
+
+    def replay_runtime(*args):
+        global selected
+        calls.append(args[:2])
+        if args[:2] == ("account", "list"):
+            return {"codex": {"activeAccountId": selected}}
+        if args[0] == "account":
+            selected = args[-1]
+            return {}
+        if args[-2:] != ("--retry-request", "request"):
+            assert selected == "first"
+            raise lost
+        assert selected == "previous"
+        return {"dispatchId": "ctx", "effects": [{"kind": "terminal", "role": "agent", "id": "term"}]}
+
+    worker_args = ("--task", "retry-task")
+    with TestCase().assertRaisesRegex(tick.OrcaError, "start receipt lost"):
+        fleet_seat.start({"account": [dict(cfg["account"][0], host="local")]}, "reviewer", 3, "local", route,
+                         runtime=replay_runtime, worker_args=worker_args)
+    calls.clear()
+    receipt = fleet_seat.start({"account": []}, "reviewer", 3, "local", route, runtime=replay_runtime,
+                               worker_args=worker_args, retry_request="request")
+    assert calls == [("orchestration", "worker-start")]
+    assert receipt["label"] == "first" and json.loads(fleet_seat.HOLDS.read_text())["term"]["account"] == "first"
+
 print("seat: all checks pass")

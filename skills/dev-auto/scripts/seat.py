@@ -394,15 +394,33 @@ def record_hold(rec):
                                 model=model, effort=effort, host=rec.get("host", "local"), at=rec["time"]))
 
 
-def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(), before_start=None):
+def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
+          before_start=None, retry_request=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts."""
     if role not in ROLES or (issue is not None and issue < 1):
         raise ValueError("start needs a worker role and positive issue number")
     agent, model, effort = route[:3]
     path = holds_path or HOLDS
+    requests_path = path.with_name("seat-requests.json")
     account = runtime if host == "local" else lambda _, *args: account_usage.remote_account(host, *args)
+    launch = ("orchestration", "worker-start", *(("--on", host) if host != "local" else ()),
+              *worker_args, "--agent", agent, "--model", model, "--effort", effort, "--full")
     with host_lock(host) as lock:
         restore_selection(lock, account)
+        if retry_request:
+            # Orca replays the earlier receipt. Its worker used the earlier account.
+            result = runtime(*launch, "--retry-request", retry_request)
+            dispatch, terminal = start_identity(result)
+            with edit_holds(requests_path) as requests:
+                held = (account_usage.load_json(path) or {}).get(terminal)
+                if not held and (pending := requests.get(retry_request)):
+                    if pending["host"] == host and tuple(pending["route"][:3]) == route[:3]:
+                        held = record_hold(dict(pending, terminal=terminal, holds=path))
+                if not held or held["host"] != host or (held["agent"], held["model"], held["effort"]) != route[:3]:
+                    raise ValueError(f"Orca replayed {dispatch}, but its account for this host and route is unknown")
+                requests.pop(retry_request, None)
+            return dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
+                        terminal=terminal, turn_observed=result.get("turnStart") == "observed")
         held = live_holds(host, path, reserved)
         row, reasons = pick(cfg, agent, model, effort, host, time.time(), holds=held)
         if row is None:
@@ -421,11 +439,16 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 select_account(account, agent, row["id"])
             if before_start:
                 before_start(row)
-            result = runtime("orchestration", "worker-start", *(("--on", host) if host != "local" else ()),
-                             *worker_args, "--agent", agent, "--model", model, "--effort", effort, "--full")
+            hold = dict(account=row["id"], label=row["label"], route=route, host=host, time=int(time.time()))
+            try:
+                result = runtime(*launch)
+            except RuntimeError as exc:
+                if request_id := getattr(exc, "request_id", None):
+                    with edit_holds(requests_path) as requests:
+                        requests[request_id] = hold
+                raise
             dispatch, terminal = start_identity(result)
-            recorded = record_hold(dict(terminal=terminal, account=row["id"], label=row["label"], route=route,
-                                        host=host, time=int(time.time()), holds=path))
+            recorded = record_hold(dict(hold, terminal=terminal, holds=path))
             receipt = dict(account=recorded["account"], label=recorded["label"], route=route,
                            dispatch=dispatch, terminal=terminal, turn_observed=result.get("turnStart") == "observed")
         finally:
@@ -483,7 +506,7 @@ def main(argv=None):
     if args.abandon_previous and (not args.retry_of or args.retry_request):
         launch.error("--abandon-previous needs --retry-of for a new attempt")
     worker_args = []
-    for flag in ("task", "spec-file", "worktree", "retry-request", "retry-of", "from", "run"):
+    for flag in ("task", "spec-file", "worktree", "retry-of", "from", "run"):
         if value := getattr(args, flag.replace("-", "_")):
             worker_args.extend(("--" + flag, value))
     if not args.task:
@@ -499,7 +522,7 @@ def main(argv=None):
 
     try:
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=runtime, worker_args=worker_args,
-                        before_start=abandon if args.abandon_previous else None)
+                        before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         for reason in getattr(exc, "reasons", [str(exc), *getattr(exc, "__notes__", ())]):
             print(reason, file=sys.stderr)

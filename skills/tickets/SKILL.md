@@ -121,8 +121,14 @@ Skills: a, b, c
 Coder: <approved route>
 Reviewer: <approved route, or none>
 Tier: <tier>
+Gate: none | copy proof | live dry run | operator preview
+Drive: worker
 
 </issue-body-template>
+
+`Gate:` names what must happen before auto-merge; a gated worker asks the orchestrator first. Add
+`Drive: worker` only to pilot tickets that the `worker` skill drives to auto-merge; leave the line
+out otherwise.
 
 A feature's last ticket, or a separate ticket, covers opening the feature's pull request only when the plan needs a worker for it.
 

@@ -1257,7 +1257,7 @@ for free, coder, expected in (("antigravity", "other", GEMINI), ("codex", "other
             f"Route: {actual} (fallback from antigravity/gemini-4-neon-xhigh/-: 3 of 3 sessions)")
 
 assert tick.review_route("Reviewer: cursor / claude-sonnet-5-5 / medium") == (
-    "cursor", "claude-sonnet-5-5", "medium", None)
+    "cursor", "claude-sonnet-5-5-medium", "medium", None)
 
 # A Codex reviewer start gives the coordinator bot its Codex account back once the start is confirmed.
 ticket, state = review_fixture()

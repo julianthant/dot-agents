@@ -1734,6 +1734,8 @@ def review_route(body):
     if explicit := re.fullmatch(r"(antigravity|cursor)\s*/\s*([a-z0-9.-]+)\s*/\s*(-|low|medium|high|xhigh|max)",
                                 value.lower()):
         agent, model, effort = explicit.groups()
+        if agent == "cursor" and model == "claude-sonnet-5-5":
+            model += "-" + effort
         route = agent, model, "-" if agent == "antigravity" else effort, None
     if coder and coder[0] in ("grok", "cursor") and not research_brief(body):
         if not route or route[0] != "claude" or not route[1].startswith("claude-sonnet-"):
@@ -2983,6 +2985,7 @@ def watch_pass(args, db, actions, errors, reads):
     def followup_route(show, ticket, title):
         """A follow-up Dispatch records no model: its original's route, or the Coder line once that proves a coder."""
         coder = ticket and ticket.get("route") and tuple(ticket["route"][:3])
+        card = ((ticket or {}).get("agent") or "").split(" · ")[0]
         d = show["dispatch"]
         for _ in range(10):
             if not d.get("followUpOf"):
@@ -2991,6 +2994,8 @@ def watch_pass(args, db, actions, errors, reads):
             effective = (((prev.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
             route = fleet_seat.effective_route(effective)
             if None not in route:
+                if coder and role_of(prev["dispatch"]) == "coder" and not card.startswith("coder " + fleet_seat.route_text(route) + " "):
+                    return coder
                 return route
             d = prev["dispatch"]
         if "review" not in title and coder:
@@ -3367,6 +3372,8 @@ def watch_pass(args, db, actions, errors, reads):
             return None
         _, at, label = parts[1 if reviewer else 0].rpartition("@")
         rows = [r for r in cfg["account"] if at and r.get("host", "local") == "local" and r.get("label") == label.strip()]
+        if at and label.strip() == fleet_seat.ANTIGRAVITY["label"]:
+            rows.append(fleet_seat.ANTIGRAVITY)
         if not rows:
             return None
         launch = show["worker"]["startOptions"]["launch"]["effective"]

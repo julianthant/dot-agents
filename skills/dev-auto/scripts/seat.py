@@ -361,6 +361,10 @@ def effective_route(launch):
     return agent, launch.get("model"), "-" if agent == "antigravity" else launch.get("effort")
 
 
+def model_name(model):
+    return re.sub(r"-(?:low|medium|high|xhigh|max|ultra)$", "", model or "")
+
+
 def routes_for(role, named, tier="", coder_model=None):
     ui, hard = (re.search(rf"\b{word}\b", tier, re.I) for word in ("ui", "hard"))
     chain = {"coder": "ui_coder" if ui else "backend_coder",
@@ -374,7 +378,7 @@ def routes_for(role, named, tier="", coder_model=None):
             route += (None,)
         if all(previous[:3] != route[:3] for previous in routes):
             routes.append(route)
-    return [route for route in routes if route[1] != coder_model]
+    return [route for route in routes if model_name(route[1]) != model_name(coder_model)]
 
 
 def choose(cfg, routes, host, now, *, holds=None, prefer=None):
@@ -539,7 +543,8 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
         if route != named:
             first = route_text(named) + ": "
             fallback = next((reason.removeprefix(first) for reason in reasons if reason.startswith(first)),
-                            "reviewer model already used by the coder" if named[1] == coder_model else "named route unavailable")
+                            "reviewer model already used by the coder"
+                            if model_name(named[1]) == model_name(coder_model) else "named route unavailable")
         managed = agent not in (*SLOT_AGENTS, "antigravity")
         if managed:
             prior = account("account", "list")[agent]["activeAccountId"]

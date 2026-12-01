@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -232,7 +233,8 @@ def antigravity_available(host, model, now):
     if key not in AGY_MODELS:
         if len(AGY_MODELS) >= 32:
             AGY_MODELS.clear()
-        argv = ("agy", "models")
+        executable = "agy" if host != "local" else shutil.which("agy") or str(Path.home() / ".local/bin/agy")
+        argv = executable, "models"
         try:
             out = (subprocess.check_output(argv, text=True, stderr=subprocess.DEVNULL, timeout=15)
                    if host == "local" else remote_output(host, host_checkout(host, "hr-relay"), argv))

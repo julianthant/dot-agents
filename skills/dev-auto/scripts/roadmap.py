@@ -415,6 +415,37 @@ def poll_issues(poller):
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
 
 
+def executed_full_run(poller):
+    """The newest development full run whose `full` job ran, with that job's conclusion.
+
+    A run whose `decide` job skipped (CI busy, or a full run within 6 hours) succeeds without testing anything.
+    """
+    root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+    pending = 0
+    try:
+        listing = poller.demand_sample(f"{root}/workflows/{tick.FULL_RUN_WORKFLOW}/runs?"
+                                       f"branch={tick.FULL_RUN_BRANCH}&per_page=100").data
+        for run in sorted(github_poller.runs(listing) if listing else (), key=github_poller.run_order, reverse=True):
+            if run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed":
+                continue
+            key = run["id"], run["run_attempt"]
+            if key not in poller.full_jobs:
+                if pending >= 10:  # a few lookups at a time leave the demand queue room for others
+                    continue
+                # A completed attempt's jobs never change, so each is read once and remembered.
+                jobs = poller.demand_sample(f"{root}/runs/{key[0]}/attempts/{key[1]}/jobs?per_page=100").data
+                if jobs is None:
+                    pending += 1
+                    continue
+                poller.full_jobs[key] = next((j["conclusion"] for j in jobs["jobs"] if j["name"] == "full"), None)
+            if poller.full_jobs[key] in ("success", "failure"):
+                return dict(status=run["status"], conclusion=poller.full_jobs[key], createdAt=run["created_at"],
+                            headSha=run["head_sha"], url=run["html_url"])
+    except github_poller.Unavailable:
+        return None
+    return None
+
+
 def publish_board(poller, directory):
     snap = read_json(tick.SNAPSHOT, {"open": [], "closed": []})
     samples = poller.samples.copy()
@@ -430,17 +461,13 @@ def publish_board(poller, directory):
         for run in page.data or ():
             if run["event"] == event and github_poller.workflow_matches(run, workflow):
                 latest[repo].setdefault(run["head_branch"], run)
-    full_run = next((r for r in (pages["hr-relay"].data or ()) if r["head_branch"] == tick.FULL_RUN_BRANCH
-                     and r["event"] in ("schedule", "workflow_dispatch")
-                     and github_poller.workflow_matches(r, tick.FULL_RUN_WORKFLOW)), None)
+    full_run = executed_full_run(poller)
     fields = samples["pipeline"].data or {}
     meta = samples["project"].data
     data = {**fields, "heads": heads, "areas": area_names(meta) if meta is not None else None, "task_runs": latest,
             "pipeline": {**fields.get("pipeline", {}), **(samples["prs"].data or {}),
                          "cuts": sorted((name for name in heads.get("hr-relay", {}) if name.startswith("cut/")), reverse=True),
-                         "fullRun": dict(status=full_run["status"], conclusion=full_run["conclusion"],
-                                         createdAt=full_run["created_at"], headSha=full_run["head_sha"],
-                                         url=full_run["html_url"]) if full_run else None},
+                         "fullRun": full_run},
             "githubFetchedAt": (datetime.datetime.fromtimestamp(oldest, datetime.timezone.utc).isoformat()
                                 if oldest else None)}
     if oldest and now - oldest <= github_poller.STALE_SECONDS:

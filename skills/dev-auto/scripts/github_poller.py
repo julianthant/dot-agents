@@ -181,6 +181,7 @@ class Poller:
         self.history = {repo: () for repo in REPOS}
         self.cache = {}
         self.demand = {}
+        self.full_jobs = {}  # (run id, attempt) -> the `full` job's conclusion, for roadmap fullRun
         self.lock = Lock()
         self.agents_wait_at = self.agents_attempt_at = float("-inf")
 

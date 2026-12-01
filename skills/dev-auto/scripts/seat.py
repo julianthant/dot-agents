@@ -1,21 +1,19 @@
-"""Account picker for Orca workers: applies limits.toml to every account in accounts.toml.
+"""Select and start Orca workers under a lock for the target host.
 
-  pick.py pick --agent claude --model claude-sonnet-5-5 [--effort medium] [--host local]
-  pick.py hold --terminal <handle> --account <label> --agent A --model M [--effort E] [--host H]
-  pick.py due [--host H]
+  seat.py start --role coder --issue N --host local --route codex/gpt-6.2-sol/high --spec-file PATH
+  seat.py due [--host H]
 
 `due` lists live workers on accounts past their handoff point and exits 0 only when there is one,
 so an Orca automation can use it as its --precheck and wake the coordinator only then.
 
-`pick` prints the first account, in accounts.toml order, that may take the session, or exits 1
-with each account's reason. Right after `worker-start`, `hold` records which account and model
-the worker's terminal uses; Orca's terminal list decides which holds are still live.
+`start` applies limits.toml and reports the chosen account and worker identity as JSON.
 """
 
 from contextlib import contextmanager
 import argparse
 import fcntl
 import os
+import re
 import tempfile
 import json
 import subprocess
@@ -29,7 +27,9 @@ import account_usage
 HERE = Path(__file__).resolve().parent
 LIMITS = HERE.parent / "limits.toml"
 HOLDS = account_usage.ACCOUNTS.with_name("holds.json")
+STATE = Path.home() / ".local/state/dev-auto"
 SLOT_AGENTS = ("grok", "cursor")
+ROLES = ("coder", "reviewer", "research")
 
 
 def mac_host(host):
@@ -37,15 +37,13 @@ def mac_host(host):
 
 
 def live_handles(host):
-    args = ["orca", "terminal", "list", "--limit", "10000", "--json"]
-    if host != "local":
-        args += ["--environment", host]
+    args = [account_usage.ORCA, "terminal", "list", "--limit", "10000", "--json", "--environment", host]
     out = subprocess.run(args, check=False, capture_output=True, text=True, timeout=30)
     if out.returncode != 0:
-        raise SystemExit(f"orca terminal list failed on {host}: {out.stderr.strip()}")
+        raise OSError(f"orca terminal list failed on {host}: {out.stderr.strip()}")
     result = json.loads(out.stdout)["result"]
     if result.get("truncated"):
-        raise SystemExit(f"incomplete Orca terminal list on {host}")
+        raise OSError(f"incomplete Orca terminal list on {host}")
     return {t["handle"] for t in result["terminals"]}
 
 
@@ -64,13 +62,15 @@ def edit_holds(path):
             os.replace(f.name, path)
 
 
-def live_holds(host):
-    with edit_holds(HOLDS) as holds:
+def live_holds(host, path=None, reserved=()):
+    with edit_holds(path or HOLDS) as holds:
         alive = live_handles(host)
         for handle in list(holds):
             if holds[handle]["host"] == host and handle not in alive:
                 del holds[handle]
-        return [r for r in holds.values() if r["host"] == host]
+        return [r for r in holds.values() if r["host"] == host] + [
+            dict(account=r["account"], model=r["route"][1], effort=r["route"][2])
+            for r in reserved if r.get("terminal") not in holds]
 
 
 def windows(cfg, row, now):
@@ -295,17 +295,6 @@ def past_handoff(row, five, week):
     return None
 
 
-def coordinator(cfg, host, now, active):
-    """The selected Codex account also runs the coordinator bot; past its handoff point, choose another."""
-    row = next((r for r in cfg["account"] if r.get("host", "local") == host and r["id"] == active), None)
-    if row is not None and not usage_handoff(row, host, now):
-        five, week = windows(cfg, row, now)
-        if five is not None and past_handoff(row, five, week) is None:
-            return None
-    new, _ = pick(cfg, "codex", "gpt-6.2-sol", "medium", host, now)
-    return new if new is not None and new["id"] != active else None
-
-
 ROADMAP = Path.home() / ".orca/bots/subaru-2/roadmap/data.json"
 
 
@@ -343,16 +332,115 @@ def due(cfg, host, now):
     return found
 
 
-def hold(cfg, args):
-    row = next((r for r in cfg["account"] if r.get("host", "local") == args.host and args.account in (r["id"], r["label"])), None)
-    if row is None:
-        raise SystemExit(f"no account {args.account} in accounts.toml")
-    if args.agent in SLOT_AGENTS and (row["agent"] != args.agent or not mac_host(args.host)):
-        raise SystemExit(f"{args.agent} needs a matching account on the local Mac")
-    with edit_holds(HOLDS) as holds:
-        holds[args.terminal] = {"account": row["id"], "label": row["label"], "agent": args.agent,
-                                "model": args.model, "effort": args.effort, "host": args.host,
-                                "at": int(time.time())}
+class NoSeat(RuntimeError):
+    def __init__(self, reasons):
+        self.reasons = reasons or ["no configured seat for this route and host"]
+        super().__init__(", ".join(self.reasons))
+
+
+@contextmanager
+def host_lock(host, *, blocking=True):
+    if not re.fullmatch(r"[\w.-]+", host):
+        raise ValueError("use the configured host name for --host")
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE / f"seat-{host}.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield lock
+
+
+def select_account(account_command, agent, target):
+    account_command("account", "select", "--agent", agent, "--account", target)
+    if account_command("account", "list")[agent]["activeAccountId"] != target:
+        raise ValueError(f"{agent} account selection changed")
+
+
+def restore_selection(lock, account_command):
+    # The lock file keeps the previous selection across a process exit or failed restore.
+    lock.seek(0)
+    if saved := lock.read():
+        select_account(account_command, *json.loads(saved))
+        lock.truncate(0)
+        lock.flush()
+        os.fsync(lock.fileno())
+
+
+def restore(host, agent, prior, runtime):
+    """Settle account restores persisted in tick state before seat.py owned the selection."""
+    with host_lock(host) as lock:
+        restore_selection(lock, runtime)
+        select_account(runtime, agent, prior)
+
+
+def recover_local_selection(runtime):
+    try:
+        with host_lock("local", blocking=False) as lock:
+            restore_selection(lock, runtime)
+    except BlockingIOError:
+        pass
+
+
+def start_identity(receipt):
+    terminals = [effect["id"] for effect in receipt.get("effects", [])
+                 if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
+    if not receipt.get("dispatchId") or len(terminals) != 1:
+        raise ValueError("incomplete worker start receipt")
+    return receipt["dispatchId"], terminals[0]
+
+
+def record_hold(rec):
+    agent, model, effort = rec["route"][:3]
+    with edit_holds(Path(rec["holds"])) as holds:
+        return holds.setdefault(rec["terminal"], dict(account=rec["account"], label=rec["label"], agent=agent,
+                                model=model, effort=effort, host=rec.get("host", "local"), at=rec["time"]))
+
+
+def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(), before_start=None):
+    """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts."""
+    if role not in ROLES or (issue is not None and issue < 1):
+        raise ValueError("start needs a worker role and positive issue number")
+    agent, model, effort = route[:3]
+    path = holds_path or HOLDS
+    account = runtime if host == "local" else lambda _, *args: account_usage.remote_account(host, *args)
+    with host_lock(host) as lock:
+        restore_selection(lock, account)
+        held = live_holds(host, path, reserved)
+        row, reasons = pick(cfg, agent, model, effort, host, time.time(), holds=held)
+        if row is None:
+            raise NoSeat(reasons)
+        if agent not in SLOT_AGENTS:
+            prior = account("account", "list")[agent]["activeAccountId"]
+            if not prior:
+                raise ValueError(f"could not read the active {agent} account on {host}")
+            if prior != row["id"]:
+                lock.write(json.dumps([agent, prior]))
+                lock.flush()
+                os.fsync(lock.fileno())
+        receipt = None
+        try:
+            if agent not in SLOT_AGENTS and prior != row["id"]:
+                select_account(account, agent, row["id"])
+            if before_start:
+                before_start(row)
+            result = runtime("orchestration", "worker-start", *(("--on", host) if host != "local" else ()),
+                             *worker_args, "--agent", agent, "--model", model, "--effort", effort, "--full")
+            dispatch, terminal = start_identity(result)
+            recorded = record_hold(dict(terminal=terminal, account=row["id"], label=row["label"], route=route,
+                                        host=host, time=int(time.time()), holds=path))
+            receipt = dict(account=recorded["account"], label=recorded["label"], route=route,
+                           dispatch=dispatch, terminal=terminal, turn_observed=result.get("turnStart") == "observed")
+        finally:
+            failure = sys.exc_info()[1]
+            try:
+                restore_selection(lock, account)
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+                details = f"account restore pending on {host}: {exc}"
+                if failure is not None:
+                    failure.add_note(details)
+                elif receipt is not None:
+                    receipt["restore_error"] = details
+                else:
+                    raise
+        return receipt
 
 
 LIM = tomllib.loads(LIMITS.read_text())
@@ -360,13 +448,21 @@ LIM = tomllib.loads(LIMITS.read_text())
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["pick", "select", "hold", "due", "coordinator", "fill"])
-    p.add_argument("--agent", choices=("claude", "codex", *SLOT_AGENTS))
-    p.add_argument("--model")
-    p.add_argument("--effort", default="medium")
-    p.add_argument("--host", default="local")
-    p.add_argument("--terminal")
-    p.add_argument("--account")
+    cmds = p.add_subparsers(dest="command", required=True)
+    for name in ("due", "fill"):
+        cmds.add_parser(name).add_argument("--host", default="local")
+    launch = cmds.add_parser("start")
+    launch.add_argument("--role", required=True, choices=ROLES)
+    launch.add_argument("--issue", required=True, type=int)
+    launch.add_argument("--host", required=True)
+    launch.add_argument("--route", required=True)
+    brief = launch.add_mutually_exclusive_group()
+    brief.add_argument("--task")
+    brief.add_argument("--spec-file")
+    for flag in ("worktree", "retry-request", "retry-of", "from", "run"):
+        launch.add_argument("--" + flag)
+    launch.add_argument("--keep-open", action="store_true")
+    launch.add_argument("--abandon-previous", action="store_true")
     args = p.parse_args(argv)
     cfg = account_usage.load_config()
     if args.command == "due":
@@ -379,48 +475,38 @@ def main(argv=None):
         if ready and seat:
             print(f"{len(ready)} ready tickets and a free seat: " + ", ".join(f"#{i['n']}" for i in ready[:10]))
         return 0 if ready and seat else 1
-    def account_command(*args_):
-        if args.host != "local":
-            return account_usage.remote_account(args.host, *args_)
-        out = subprocess.run(["orca", "account", *args_, "--json"], capture_output=True, text=True, check=True)
-        return json.loads(out.stdout)["result"]
+    route = tuple(args.route.split("/"))
+    if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", *SLOT_AGENTS):
+        launch.error("--route needs agent/model/effort")
+    if args.issue < 1:
+        launch.error("--issue needs a positive issue number")
+    if args.abandon_previous and (not args.retry_of or args.retry_request):
+        launch.error("--abandon-previous needs --retry-of for a new attempt")
+    worker_args = []
+    for flag in ("task", "spec-file", "worktree", "retry-request", "retry-of", "from", "run"):
+        if value := getattr(args, flag.replace("-", "_")):
+            worker_args.extend(("--" + flag, value))
+    if not args.task:
+        worker_args.extend(("--task-title", f"#{args.issue} {args.role}"))
+        if not args.spec_file:
+            worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
+    if args.keep_open:
+        worker_args.append("--keep-open")
+    from tick import runtime
 
-    if args.command == "select":
-        if not (args.agent and args.account):
-            raise SystemExit("select needs --agent and --account")
-        if args.agent in SLOT_AGENTS:
-            if not mac_host(args.host) or not any(row["agent"] == args.agent and row["host"] == args.host
-                and row["enabled"] and args.account in (row["id"], row["label"]) for row in cfg["account"]):
-                raise SystemExit(f"{args.agent} needs a matching enabled account on the local Mac")
-            return 0  # Both CLIs use their own signed-in account.
-        account_command("select", "--agent", args.agent, "--account", args.account)
-        return 0
-    if args.command == "coordinator":
-        active = account_command("list")["codex"]["activeAccountId"]
-        new = coordinator(cfg, args.host, time.time(), active)
-        if new is not None:
-            account_command("select", "--agent", "codex", "--account", new["id"])
-            print(f"coordinator account switched to {new['label']}")
-        return 0
-    if not (args.agent and args.model):
-        raise SystemExit(f"{args.command} needs --agent and --model")
-    if args.command == "hold":
-        if not (args.terminal and args.account):
-            raise SystemExit("hold needs --terminal and --account")
-        hold(cfg, args)
-        return 0
-    row, why = pick(cfg, args.agent, args.model, args.effort, args.host, time.time())
-    for line in why:
-        print(line, file=sys.stderr)
-    if row is None:
+    def abandon(_):
+        runtime("orchestration", "worker-abandon", "--dispatch", args.retry_of)
+
+    try:
+        receipt = start(cfg, args.role, args.issue, args.host, route, runtime=runtime, worker_args=worker_args,
+                        before_start=abandon if args.abandon_previous else None)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        for reason in getattr(exc, "reasons", [str(exc), *getattr(exc, "__notes__", ())]):
+            print(reason, file=sys.stderr)
         return 1
-    select = []
-    if args.agent not in SLOT_AGENTS:
-        command = (["orca", "account", "select"] if args.host == "local" else
-                   [sys.executable, str(Path(__file__).resolve()), "select", "--host", args.host])
-        select = [*command, "--agent", args.agent, "--account", row["id"]]
-    print(json.dumps({"id": row["id"], "label": row["label"], "plan": row.get("plan", ""), "host": args.host,
-                      "select": select}))
+    if error := receipt.get("restore_error"):
+        print(error, file=sys.stderr)
+    print(json.dumps({k: receipt[k] for k in ("label", "route", "dispatch", "terminal")}))
     return 0
 
 

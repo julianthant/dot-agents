@@ -98,17 +98,17 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 
 ## Accounts
 
-Usage lives in Orca's panels (`orca account list`); check them before saying seats are out.
-Run these from this skill's directory:
+Use `seat.py start` from the coordinating Run for every hand start.
 
 ```sh
-python3 scripts/pick.py pick --agent codex --model gpt-6.2-sol   # account JSON, or exit 1 with reasons
-python3 scripts/pick.py hold --terminal "$t" --account "$id" --agent codex --model gpt-6.2-sol
-python3 scripts/pick.py due                                      # live workers past their handoff point
+python3 scripts/seat.py start --role coder --issue "$issue" --host local \
+  --route codex/gpt-6.2-sol/medium --worktree "$worktree" --spec-file "$brief"
+python3 scripts/seat.py due
 ```
 
-Run the `select` command that `pick` prints before a hand start, and record the hold after it.
-The tick does both for its own starts.
+The command selects a seat, starts the worker, records its hold and restores the previous
+account under the same host lock as the tick. Read the JSON receipt for the dispatch and
+terminal. Run `orca account list` to inspect usage. Leave account selection to `seat.py`.
 
 ## Handoff
 

@@ -435,4 +435,41 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
     assert calls == [("orchestration", "worker-start")]
     assert receipt["label"] == "first" and json.loads(pick.HOLDS.read_text())["term"]["account"] == "first"
 
+# A manual restart can retry a settled Dispatch after Orca refuses to abandon it again.
+for status in ("failed", "dispatched"):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        cfg = {"account": [dict(agent="codex", id="fixture", label="Fixture", host="local", enabled=True, plan="plus")]}
+        requests = []
+
+        def restart_orca(args, **kwargs):
+            request = args[1:3]
+            if request == ("account", "list"):
+                result = {"codex": {"activeAccountId": "fixture"}}
+            else:
+                requests.append(request[1])
+                if request == ("orchestration", "worker-abandon"):
+                    assert args[3:5] == ("--dispatch", "old")
+                    return subprocess.CompletedProcess(args, 1, '{"ok":false,"error":"abandon refused"}')
+                if request == ("orchestration", "worker-show"):
+                    assert args[3:5] == ("--dispatch", "old")
+                    result = {"dispatch": {"id": "old", "status": status}}
+                else:
+                    assert request == ("orchestration", "worker-start") and args[3:7] == ("--task", "task", "--retry-of", "old")
+                    result = {"dispatchId": "new", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]}
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
+
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+              patch.object(pick, "live_handles", return_value=set()), patch.object(pick, "windows", return_value=(0, 0)),
+              patch.object(pick.account_usage, "load_config", return_value=cfg),
+              patch.object(pick.subprocess, "run", side_effect=restart_orca), redirect_stdout(io.StringIO()) as output):
+            code = pick.main(["start", "--role", "coder", "--issue", "56", "--host", "local",
+                              "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
+        if status == "failed":
+            assert code == 0, "a settled Dispatch must allow its replacement to start"
+            assert json.loads(output.getvalue())["dispatch"] == "new"
+            assert requests == ["worker-abandon", "worker-show", "worker-start"]
+        else:
+            assert code == 1 and requests == ["worker-abandon", "worker-show"]
+
 print("seat: all checks pass")

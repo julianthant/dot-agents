@@ -219,6 +219,14 @@ the Run's owner and the live terminal inventory, then opens a replacement in the
 first configured checkout and binds it to the same Run. If another live terminal
 owns the Run, the tick reports that and stops before any fleet action.
 
+The full-run step records the run id `gh workflow run` prints in the same stamp.
+A `signal` step before it reads that run; once it has concluded `failure`, the
+tick starts one research worker on the `loop_worker` chain in the first
+configured checkout, with the `signal` skill and the run id, and marks the stamp
+settled so no later tick starts another. A green or cancelled run, or a dispatch
+whose output named no run, starts none. A failed start is retried on the next
+tick, until the next dispatch replaces the stamp.
+
 Disable automatic starts with one command. This persists across logins and
 unloads the running job.
 

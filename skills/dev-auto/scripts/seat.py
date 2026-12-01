@@ -366,6 +366,10 @@ def model_name(model):
     return re.sub(r"-(?:low|medium|high|xhigh|max|ultra)$", "", model or "")
 
 
+def sonnet_only(models):
+    return bool(models) and all(model_name(model).startswith("claude-sonnet-") for model in models)
+
+
 def routes_for(role, named, tier=""):
     ui, hard = (re.search(rf"\b{word}\b", tier, re.I) for word in ("ui", "hard"))
     chain = {"coder": "ui_coder" if ui else "backend_coder",
@@ -537,7 +541,7 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
         if candidates is None:
             candidates = routes_for(role, named, tier)
         used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
-        pairing = allow_named and used == {named[1]} == {"claude-sonnet-5-5"}
+        pairing = allow_named and named[1] == "claude-sonnet-5-5" and sonnet_only(used)
         candidates = [candidate for candidate in candidates
                       if model_name(candidate[1]) not in used or (pairing and candidate == named)]
         row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)

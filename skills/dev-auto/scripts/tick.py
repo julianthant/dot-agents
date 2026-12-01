@@ -1936,7 +1936,7 @@ SONNET_ADVISOR = ("claude", "claude-sonnet-5-5", "medium", "opus")
 def ui_advisor_route(body, coder, reviewer, models):
     return (coder == reviewer == SONNET_ADVISOR
             and re.search(r"(?i)\bTier:\s*UI,?\s+multi-step\b", body)
-            and {fleet_seat.model_name(model) for model in models} == {SONNET_ADVISOR[1]})
+            and fleet_seat.sonnet_only(models))
 
 
 def review_seat(ticket, route, coder_models, codex_owed):
@@ -1996,8 +1996,8 @@ def remember_coder_models(db, repo, issue, state, *observed):
     if repo and models:
         db.execute("CREATE TABLE IF NOT EXISTS review_coder_models (repo TEXT, issue INTEGER, model TEXT,"
                    " PRIMARY KEY(repo,issue,model))")
-        db.executemany("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)",
-                       [(repo, issue, model) for model in models])
+        for model in models:
+            db.execute("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)", (repo, issue, model))
     if state is not None:
         state["coder_models"] = models
         if repo:

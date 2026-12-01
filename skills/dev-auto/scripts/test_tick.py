@@ -3237,11 +3237,13 @@ with TemporaryDirectory() as tmp:
     rows = dict(real.execute("SELECT terminal,state FROM watch"))
     assert list(rows) == ["term_coder"] and json.loads(rows["term_coder"])["pending"]["starting"]
     assert tick.review_state(real, "run", 553)["coder"] == "ctx_coder"
+    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == []
     f.db = real
     calls = f.tick(1)
     assert ("orchestration", "worker-start") not in calls and len(f.notes) == 1
     assert list(dict(real.execute("SELECT terminal,state FROM watch"))) == ["term_restart"]
     assert tick.review_state(real, "run", 553)["coder"] == "ctx_restart"
+    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == ["gpt-6.2-astra"]
     assert f.cards[-1] == ("Coding", "coder gpt-6.2-astra medium @x2")
 
 # A crash relaunches once, on any seat, in the worker's own phase; a second crash goes to the Run as Needs you.

@@ -1528,7 +1528,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
     assert cli.call_args_list[0].args == ("orchestration", "inbox", "--terminal", "run:run", "--limit", "10000", "--full")
 
 
-def check_worker_review_request(conclusion, *, verdict=False, lost=False):
+def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False):
     ticket, state = review_fixture()
     ticket.update(body="Drive: worker\nCoder: codex / gpt-6.2-sol / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
@@ -1541,13 +1541,15 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False):
     tasks = [{"id": "task", "title": "#41 coder", "task_title": "#41 coder"}]
     workers = [{"dispatchId": "coder", "taskId": "task", "runId": "run", "dispatchStatus": "dispatched",
                 "agentTerminalHandle": "coder-pane", "projection": {"liveness": {"verdict": "live"}}}]
-    starts, notices, mailbox_reads = [], [], []
+    starts, notices, relays = [], [], []
+    messages = [recorded, dict(report("unrelated", f"REVIEW VERDICT: PUSH {sha}", msg_id="unrelated"),
+                               payload={"taskId": "unrelated", "outcome": "succeeded"})]
+    verdict_body = f"REVIEW VERDICT: PUSH {sha}\nNo blocking findings."
 
     def orca(*argv):
         match argv[:2]:
             case "orchestration", "inbox":
-                mailbox_reads.append(argv)
-                return {"messages": [recorded]}
+                return {"messages": messages}
             case "orchestration", "task-list":
                 return {"tasks": tasks}
             case "orchestration", "worker-list":
@@ -1567,7 +1569,7 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False):
                 return {"claude": {"activeAccountId": "seat"}, "codex": {"activeAccountId": "seat"}}
             case "orchestration", "worker-start":
                 starts.append(argv)
-                assert argv[argv.index("--from") + 1] == "coder-pane"
+                assert argv[argv.index("--from") + 1] == "supervisor"
                 assert argv[argv.index("--model") + 1] != "gpt-6.2-sol"
                 spec = argv[argv.index("--spec") + 1]
                 assert all(value in spec for value in ("reviewer skill", "julianthant/hr-relay#41", sha,
@@ -1577,6 +1579,11 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False):
                 tasks.append({"id": "review-task", "task_title": argv[argv.index("--task-title") + 1], "spec": spec})
                 workers.append(dict(workers[0], dispatchId="reviewer", taskId="review-task"))
                 return full_start("reviewer", "reviewer-pane")
+            case "orchestration", "send":
+                assert argv[2:6] == ("--from", "supervisor", "--to", "dispatch:coder")
+                assert argv[argv.index("--body") + 1] == verdict_body
+                relays.append(argv)
+                return {"delivery": "mailbox"}
         raise AssertionError(argv)
 
     def github(*argv):
@@ -1612,16 +1619,25 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False):
         stack.enter_context(patch.object(pick, "STATE", tick.Path(tmp)))
         stack.enter_context(patch.object(pick, "HOLDS", tick.Path(tmp) / "holds.json"))
         stack.enter_context(patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])))
-        for _ in range(2):
-            if lost:
-                with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt|unconfirmed"):
-                    tick.review_tick(args, db)
-            else:
+        if lost:
+            with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
                 tick.review_tick(args, db)
+        else:
+            tick.review_tick(args, db)
+        if relay:
+            comments.append(dict(comments[0], id=124, body=verdict_body))
+            messages.extend([
+                dict(report("reviewer", "REVIEW VERDICT: FIX " + "b" * 40, msg_id="stale"),
+                     payload={"taskId": "review-task", "outcome": "succeeded"}),
+                dict(report("reviewer", verdict_body, msg_id="verdict"),
+                     payload={"taskId": "review-task", "outcome": "succeeded"}),
+            ])
+        tick.review_tick(args, db)
+        tick.review_tick(args, db)
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
         assert "reviews" not in tables and "review_mail" not in tables
     assert len(starts) == (1 if conclusion == "success" and not verdict else 0)
-    assert not mailbox_reads
+    assert len(relays) == int(relay)
     assert len(notices) == (1 if conclusion == "failure" else 0)
     if notices:
         assert sha in notices[0] and "not green" in notices[0]
@@ -1631,6 +1647,7 @@ check_worker_review_request("success")
 check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)
 check_worker_review_request("success", lost=True)
+check_worker_review_request("success", relay=True)
 
 # Bug 3 (#488, #517): restarts left two "#41 coder" Tasks; the one whose attempt reported is reviewed.
 with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \

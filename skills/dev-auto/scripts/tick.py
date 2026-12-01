@@ -2024,6 +2024,155 @@ def reviewer_spec(ticket, sha, same_model):
                if same_model else ""))
 
 
+REVIEW_REQUEST = re.compile(r"Review request: ([0-9a-f]{40})")
+REVIEW_VERDICT = re.compile(r"REVIEW VERDICT: (PUSH|FIX) ([0-9a-f]{40})")
+
+
+def pilot_reviewer_spec(repo, ticket, sha, coder):
+    return (f"/goal Review {sha} and return its verdict.\n"
+            f"Load the reviewer skill. Review {repo}#{ticket['number']} at SHA {sha} against base {ticket['base']}.\n"
+            f"The requesting coder Dispatch is {coder}. Report your verdict to the Run as worker_done.")
+
+
+def relay_review_request(db, actor, rows, tasks, messages, title, sha):
+    for request, coder, delivered in rows:
+        task_ids = tasks.get(title + str(request), ())
+        if delivered or not task_ids:
+            continue
+        for message in messages:
+            if message["type"] != "worker_done":
+                continue
+            payload = mail_payload(message)
+            if payload.get("taskId") not in task_ids or payload.get("outcome") != "succeeded":
+                continue
+            body = message["body"]
+            verdict = REVIEW_VERDICT.fullmatch(body.partition("\n")[0])
+            if not verdict or verdict[2] != sha:
+                continue
+            receipt = str(uuid.uuid5(uuid.NAMESPACE_URL, "dev-auto review verdict " + message["id"]))
+            runtime("orchestration", "send", *actor, "--to", "dispatch:" + coder, "--subject", verdict[0],
+                    "--body", body, "--retry-request", receipt)
+            with db:
+                db.execute("UPDATE review_requests SET delivered=1 WHERE request=?", (request,))
+            break
+
+
+def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, coder_override):
+    number = ticket["number"]
+    # The Project snapshot supplies HR Relay issues even when the checkout is dot-agents.
+    repo = f"{OWNER}/hr-relay"
+    pages = json.loads(command("gh", "api", "--paginate", "--slurp",
+                               f"repos/{repo}/issues/{number}/comments?per_page=100"))
+    request, latest_verdict = None, 0
+    for comment in (entry for page in pages for entry in page):
+        if comment["author_association"] not in ("OWNER", "MEMBER", "COLLABORATOR"):
+            continue
+        header = comment["body"].partition("\n")[0].rstrip("\r")
+        if match := REVIEW_REQUEST.fullmatch(comment["body"].strip()):
+            if request is None or comment["id"] > request[0]:
+                request = comment["id"], match[1]
+        elif REVIEW_VERDICT.fullmatch(header):
+            latest_verdict = max(latest_verdict, comment["id"])
+    if not request:
+        return
+
+    request_id, sha = request
+    title = f"#{number} reviewer {sha} "
+    task_ids = {}
+    for task in tasks:
+        name = task.get("task_title") or task.get("title") or ""
+        task_ids.setdefault(name, set()).add(task["id"])
+    db.execute("CREATE TABLE IF NOT EXISTS review_requests (run TEXT, issue INTEGER, sha TEXT, "
+               "request INTEGER PRIMARY KEY, coder TEXT, delivered INTEGER DEFAULT 0)")
+    rows = db.execute("SELECT request,coder,delivered FROM review_requests WHERE run=? AND issue=? AND sha=?",
+                      (run, number, sha)).fetchall()
+    relay_review_request(db, actor, rows, task_ids, messages, title, sha)
+    if request_id <= latest_verdict:
+        return
+    if any(title + str(saved) not in task_ids for saved, _, _ in rows):
+        raise UncertainReview(f"#{number}: reviewer start unconfirmed for {sha}")
+    if any(saved == request_id for saved, _, _ in rows):
+        return
+
+    reviewer_tasks = {task_id for name, ids in task_ids.items() if name.startswith(title) for task_id in ids}
+    # Also recognize the helper title from the previous worker skill during cutover.
+    for task in tasks:
+        if ((task.get("task_title") or "").startswith(f"review {repo}#{number} ")
+                and sha in (task.get("spec") or "")):
+            reviewer_tasks.add(task["id"])
+    if reviewer_tasks and any(w["taskId"] in reviewer_tasks and w["dispatchStatus"] == "dispatched"
+                              for w in pass_workers(run, inventory)):
+        return
+    if not green_report(ticket, sha):
+        fleet_seat.comment_once(command, repo, number, f"Task CI is not green for {sha}.",
+                                f"review-request-{request_id}")
+        return
+
+    route = review_route(ticket["body"])
+    if not route:
+        return
+    coders = task_ids.get(f"#{number} coder", ())
+    worker = next((w for w in pass_workers(run, inventory)
+                   if w.get("runId") == run and w["dispatchStatus"] == "dispatched"
+                   and ((w.get("projection") or {}).get("liveness") or {}).get("verdict") != "exited"
+                   and (w["dispatchId"] == coder_override if coder_override else w["taskId"] in coders)), None)
+    if not worker:
+        return
+    coder, host = worker["dispatchId"], worker_host(worker)
+    show = inspect_worker(coder)
+    if (show["dispatch"]["id"], show["dispatch"]["runId"], show["dispatch"]["taskId"]) != (
+            coder, run, worker["taskId"]):
+        raise OrcaError("coder Dispatch identity changed")
+    worker_receipt = show["worker"]
+    tree_id = worker_receipt["worktreeId"]
+    tree_args = ("worktree", "show", "--worktree", "id:" + tree_id)
+    if host == "local":
+        tree = runtime(*tree_args)["worktree"]
+        remote = command("git", "-C", tree["path"], "remote", "get-url", "origin").strip()
+    else:
+        tree = fleet_seat.account_usage.host_orca(host, *tree_args)["worktree"]
+        remote = fleet_seat.account_usage.remote_output(
+            host, Path(tree["path"]), ("git", "remote", "get-url", "origin")).strip()
+    checkout = f"{OWNER}/{ticket['repo']}"
+    if (tree["id"] != tree_id or tree["branch"].removeprefix("refs/heads/") != ticket["branch"]
+            or not re.fullmatch(r"(?:https://github\.com/|git@github\.com:)" + re.escape(checkout) + r"(?:\.git)?", remote)):
+        raise OrcaError("coder worktree does not match the issue repository and branch")
+    model = worker_receipt["startOptions"]["launch"]["effective"]["model"]
+    if not model:
+        raise OrcaError("coder model is unavailable")
+    models = [model, *coder_models_for_review(db, ticket, None)]
+
+    def reserve_request(row, selected, reason):
+        path = Path(tree["path"])
+        if host == "local":
+            worker_settings(path, selected)
+        elif selected[0] == "codex" or selected[3]:
+            remote_tree_settings(host, path, tree, selected)
+        # A missing response can still leave a reviewer Task in the Run.
+        with db:
+            db.execute("INSERT INTO review_requests (run,issue,sha,request,coder) VALUES (?,?,?,?,?)",
+                       (run, number, sha, request_id, coder))
+        inventory.invalidate()
+
+    try:
+        receipt = fleet_seat.start(fleet_seat.account_usage.load_config(), "reviewer", number, host, route,
+                                   runtime=runtime, before_start=reserve_request, coder_models=models,
+                                   tier=section(ticket["body"], "Tier"),
+                                   worker_args=(*actor, "--worktree", "id:" + tree_id,
+                                                "--task-title", title + str(request_id),
+                                                "--spec", pilot_reviewer_spec(repo, ticket, sha, coder)))
+    except StartNotApplied:
+        with db:
+            db.execute("DELETE FROM review_requests WHERE request=?", (request_id,))
+        raise
+    except fleet_seat.NoSeat as e:
+        seat_wait(ticket, "reviewer", e.reasons, lambda: (actor, run), time.time())
+        return
+    if error := receipt.get("restore_error"):
+        log("seat restore pending", {"issue": number, "host": host, "reason": error})
+    fleet_seat.clear_wait(checkout, number, "reviewer")
+
+
 def assign_coder(state, dispatch, terminal):
     state.update(coder=dispatch, expected=dispatch, coder_terminal=terminal)
 
@@ -2427,23 +2576,27 @@ def review_tick(args, db):
     messages = inbox["messages"]
     if len(messages) >= 10000 or inbox.get("truncated"):
         raise OrcaError("incomplete Run mailbox")
-    tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]))["tasks"]
-    mailbox = ReviewMailbox(db, run, messages, tasks, inventory)
+    selected = [t for t in tickets() if (not args.issue or args.issue == t["number"])
+                and not t.get("research") and not research_brief(t.get("body", ""))]
+    pilot = {t["number"] for t in selected if section(t.get("body", ""), "Drive").lower() == "worker"}
+    tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]), *(("--full",) if pilot else ()))["tasks"]
+    mailbox = None
     failures = []
-    for ticket in tickets():
+    for ticket in selected:
         number = ticket["number"]
-        if args.issue and args.issue != number:
-            continue
-        if ticket.get("research") or research_brief(ticket.get("body", "")):
-            continue
         try:
+            if number in pilot:
+                worker_review_request(db, run, actor, ticket, tasks, messages, inventory, args.coder)
+                continue
+            if mailbox is None:
+                mailbox = ReviewMailbox(db, run, messages, tasks, inventory)
             if args.coder:
                 owner = runtime("orchestration", "worker-show", "--dispatch", args.coder, "--full")["dispatch"]["runId"]
                 if owner != run:
                     raise OrcaError(f"coder Dispatch {args.coder} belongs to Run {owner}, not the bound Run {run}")
             state = review_state(db, run, number)
             if not state:
-                ids = [t["id"] for t in tasks if t["title"] == f"#{number} coder"]
+                ids = [t["id"] for t in tasks if (t.get("task_title") or t.get("title")) == f"#{number} coder"]
                 if not ids and not args.coder:
                     if args.issue:
                         raise OrcaError("supply --coder with the initial coder Dispatch")

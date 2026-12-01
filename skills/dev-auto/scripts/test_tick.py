@@ -1528,7 +1528,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
     assert cli.call_args_list[0].args == ("orchestration", "inbox", "--terminal", "run:run", "--limit", "10000", "--full")
 
 
-def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False):
+def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False, lost_relay=False):
     ticket, state = review_fixture()
     ticket.update(body="Drive: worker\nCoder: codex / gpt-6.2-sol / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
@@ -1582,7 +1582,10 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
             case "orchestration", "send":
                 assert argv[2:6] == ("--from", "supervisor", "--to", "dispatch:coder")
                 assert argv[argv.index("--body") + 1] == verdict_body
+                assert "--retry-request" not in argv
                 relays.append(argv)
+                if lost_relay:
+                    raise tick.OrcaError("lost verdict receipt")
                 return {"delivery": "mailbox"}
         raise AssertionError(argv)
 
@@ -1632,7 +1635,11 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
                 dict(report("reviewer", verdict_body, msg_id="verdict"),
                      payload={"taskId": "review-task", "outcome": "succeeded"}),
             ])
-        tick.review_tick(args, db)
+        if lost_relay:
+            with check.assertRaisesRegex(tick.OrcaError, "lost verdict receipt"):
+                tick.review_tick(args, db)
+        else:
+            tick.review_tick(args, db)
         tick.review_tick(args, db)
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
         assert "reviews" not in tables and "review_mail" not in tables
@@ -1648,6 +1655,7 @@ check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)
 check_worker_review_request("success", lost=True)
 check_worker_review_request("success", relay=True)
+check_worker_review_request("success", relay=True, lost_relay=True)
 
 # Bug 3 (#488, #517): restarts left two "#41 coder" Tasks; the one whose attempt reported is reviewed.
 with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \

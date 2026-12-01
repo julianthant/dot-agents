@@ -2035,9 +2035,9 @@ def pilot_reviewer_spec(repo, ticket, sha, coder):
 
 
 def relay_review_request(db, actor, rows, tasks, messages, title, sha):
-    for request, coder, delivered in rows:
+    for request, coder, relay_attempted in rows:
         task_ids = tasks.get(title + str(request), ())
-        if delivered or not task_ids:
+        if relay_attempted or not task_ids:
             continue
         for message in messages:
             if message["type"] != "worker_done":
@@ -2049,11 +2049,10 @@ def relay_review_request(db, actor, rows, tasks, messages, title, sha):
             verdict = REVIEW_VERDICT.fullmatch(body.partition("\n")[0])
             if not verdict or verdict[2] != sha:
                 continue
-            receipt = str(uuid.uuid5(uuid.NAMESPACE_URL, "dev-auto review verdict " + message["id"]))
-            runtime("orchestration", "send", *actor, "--to", "dispatch:" + coder, "--subject", verdict[0],
-                    "--body", body, "--retry-request", receipt)
+            # A lost send receipt may already have woken the coder or opened a follow-up.
             with db:
-                db.execute("UPDATE review_requests SET delivered=1 WHERE request=?", (request,))
+                db.execute("UPDATE review_requests SET relay_attempted=1 WHERE request=?", (request,))
+            runtime("orchestration", "send", *actor, "--to", "dispatch:" + coder, "--subject", verdict[0], "--body", body)
             break
 
 
@@ -2083,8 +2082,8 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
         name = task.get("task_title") or task.get("title") or ""
         task_ids.setdefault(name, set()).add(task["id"])
     db.execute("CREATE TABLE IF NOT EXISTS review_requests (run TEXT, issue INTEGER, sha TEXT, "
-               "request INTEGER PRIMARY KEY, coder TEXT, delivered INTEGER DEFAULT 0)")
-    rows = db.execute("SELECT request,coder,delivered FROM review_requests WHERE run=? AND issue=? AND sha=?",
+               "request INTEGER PRIMARY KEY, coder TEXT, relay_attempted INTEGER DEFAULT 0)")
+    rows = db.execute("SELECT request,coder,relay_attempted FROM review_requests WHERE run=? AND issue=? AND sha=?",
                       (run, number, sha)).fetchall()
     relay_review_request(db, actor, rows, task_ids, messages, title, sha)
     if request_id <= latest_verdict:

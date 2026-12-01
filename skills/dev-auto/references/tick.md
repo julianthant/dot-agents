@@ -179,8 +179,9 @@ the request before launch so an uncertain receipt cannot start a second reviewer
 
 The reviewer posts its verdict on the issue and reports it to the Run as `worker_done`.
 The sweep reads the Run inbox without marking mail read and relays only the matching
-reviewer's verdict and SHA to the requesting Dispatch. The worker owns FIX rounds and
-landing. The sweep uses no legacy review row for this path.
+reviewer's verdict and SHA to the requesting Dispatch. If the relay receipt is lost, the
+worker can recover the verdict from the issue comment. The worker owns FIX rounds and landing.
+The sweep uses no legacy review row for this path.
 
 ### Legacy review
 

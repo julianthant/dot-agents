@@ -498,7 +498,7 @@ class Roadmap(unittest.TestCase):
         self.prepare()
         self.poller.poll_runs()
         self.poller.set("pipeline", roadmap.pipeline(self.poller))
-        first = roadmap.publish_board(self.poller, None)
+        roadmap.publish_board(self.poller, None)
         self.sent.clear()
         self.replies.clear()
         self.now += 30
@@ -508,12 +508,45 @@ class Roadmap(unittest.TestCase):
         second = roadmap.publish_board(self.poller, None)
         self.assertEqual(len(self.sent), 7)
         self.assertTrue(all("-H" in argv for argv in self.sent))
-        self.assertEqual(first["pipeline"]["fullRun"]["headSha"], "abc")
         self.assertEqual(second["pipeline"]["release"], {"tagName": "v1", "publishedAt": SINCE})
         self.assertEqual(second["pipeline"]["mergedSinceRelease"], 7)
         self.assertEqual(second["pipeline"]["devPrs"][0]["checks"], "failing")
         self.assertEqual(second["milestones"], ["Staging cut"])
         self.assertEqual(roadmap.render()["githubFetchedAt"], second["githubFetchedAt"])
+
+    def test_full_run_is_the_newest_run_whose_full_job_ran(self):
+        # Operator 2026-11-30: a run whose `decide` job skipped tested nothing, so it never replaces the last result.
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        history = []
+
+        def run(i, sha, full):
+            history.insert(0, {"id": i, "run_attempt": 1, "head_branch": "development", "event": "workflow_dispatch",
+                               "status": "completed", "conclusion": "success", "created_at": f"2026-11-30T1{i}:00:00Z",
+                               "head_sha": sha, "html_url": f"https://example.com/{i}", "path": ".github/workflows/full.yml"})
+            self.replies[f"{root}/workflows/full.yml/runs?branch=development&per_page=100"] = R200.format(
+                tag=f"full{i}", body=json.dumps({"workflow_runs": history}))
+            jobs = [{"name": "decide", "conclusion": "success"}, {"name": "full", "conclusion": full}]
+            self.replies[f"{root}/runs/{i}/attempts/1/jobs?per_page=100"] = R200.format(
+                tag=f"jobs{i}", body=json.dumps({"jobs": jobs}))
+
+        def full_run():
+            for _ in range(3):
+                roadmap.publish_board(self.poller, None)
+                self.now += 15
+                self.poller.poll_details()
+            found = roadmap.publish_board(self.poller, None)["pipeline"]["fullRun"]
+            return found and (found["headSha"], found["conclusion"])
+
+        self.prepare()
+        run(1, "green", "success")
+        run(2, "later", "skipped")
+        self.assertEqual(full_run(), ("green", "success"))  # skipped after green
+        run(3, "red", "failure")  # the workflow reports success; the full job failed
+        run(4, "later", "skipped")
+        run(5, "later", "skipped")
+        self.assertEqual(full_run(), ("red", "failure"))  # skipped after red
+        run(6, "fixed", "success")
+        self.assertEqual(full_run(), ("fixed", "success"))
 
     def test_ten_readers_share_one_request_and_the_server_refuses_writes(self):
         sha = "a" * 40

@@ -946,8 +946,7 @@ ROADMAP_BEFORE = json.loads(
     "00:00Z\"},{\"n\":22,\"t\":\"pr 22\",\"head\":\"task/a/22\",\"auto\":true,\"draft\":false,\"checks\":\"failing\",\"issues\":[11],\"up"
     "dated\":\"2026-11-23T09:00:00Z\"}],\"mergedSinceRelease\":7,\"devAheadOfStaging\":4,\"devAheadOfMain\":9,\"stagingPr\":[{"
     "\"n\":30,\"head\":\"task/a/30\",\"checks\":\"green\"}],\"release\":{\"tagName\":\"v1.2.0\",\"publishedAt\":\"2026-11-20T12:00:00Z"
-    "\"},\"cuts\":[\"cut/2026-11-21\"],\"fullRun\":{\"conclusion\":\"success\",\"status\":\"completed\",\"createdAt\":\"2026-11-23T06"
-    ":00:00Z\",\"headSha\":\"abc\",\"url\":\"u\"}}}")
+    "\"},\"cuts\":[\"cut/2026-11-21\"],\"fullRun\":null}}")  # fullRun waits for its `full` job read (test_roadmap)
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)

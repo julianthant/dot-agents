@@ -10,29 +10,39 @@ description: >-
 
 # signal
 
-Input: a run id and its repository, such as `46625022677` in `julianthant/hr-relay`. You change
-no repository files and make no branches, commits or PRs; you only read logs and write issues.
+Input: a run id, its attempt and its repository, such as run `46625022677` attempt `1` in
+`julianthant/hr-relay`. GitHub keeps the run id across reruns, so read only that attempt: a
+manual rerun's logs are not the run the tick dispatched. You change no repository files and make
+no branches, commits or PRs; you only read logs and write issues.
 
 ## 1. Read the failures
 
 ```sh
-gh run view <run> -R <repo> --json conclusion,headSha,createdAt,url,jobs
-gh run view <run> -R <repo> --log-failed
+gh run view <run> --attempt 1 -R <repo> --json attempt,conclusion,headSha,createdAt,url,jobs
+gh run view <run> --attempt 1 -R <repo> --log-failed
 ```
 
-For a large log, read one failed job at a time with `--log-failed --job <id>`, taking the ids
-of the failed jobs from `.jobs[] | select(.conclusion == "failure") | .databaseId` in the JSON above. For each failing
-test record: the job (platform), the test file and name, the first error line, and the source
-file and line that error points at (the top stack frame inside the repository, not in
-`node_modules` or the test runner).
+Check that the JSON's `attempt` is the one you were given. For a large log, read one failed job at
+a time with `gh run view --job <id> -R <repo> --log-failed`, taking the ids of the failed jobs from
+`.jobs[] | select(.conclusion == "failure") | .databaseId` in that attempt's JSON (job ids belong to
+one attempt). For each failing test record: the job (platform), the test file and name, and the
+first error line.
 
 ## 2. Group by root cause
 
-The grouping key is **the first error line plus the source file it points at**, not the test name.
+The grouping key is **the first error line plus the shared source it traces to**, not the test name
+and not the test file. The top repository frame is often a test file: an assertion, a fixture
+or a test helper. Do not stop there; trace it to the shared cause: the source module under test,
+or the shared fixture or helper (under `tests/support/` or similar) whose behaviour every failing
+test inherits, and the recent change to it. Read the code at that frame to find it.
+
 Normalise the error line before comparing: drop ids, timestamps, temp paths, durations and
-counts. Tests that fail with the same normalised error in the same source file are one group,
-however many test files and platforms they span. An error with no source frame (a timeout, a
-missing module) is keyed by its normalised text and the test file that raised it.
+counts. Failures that trace to the same normalised error and the same shared source are one group,
+however many test files and platforms they span. For example, in run 46696852350 two different
+test files failed with `'unavailable-workflow'` where `'person-lookup'` was expected; both trace
+to fixtures that resolve no workflow descriptor, so they are one group, not two. Only an error you
+cannot trace past the test that raised it (a timeout inside the test itself) is keyed by its
+normalised text and that test file.
 
 ## 3. Match each group or file it
 
@@ -42,8 +52,12 @@ List the open Bugs once:
 gh issue list -R <repo> --search "type:Bug" --state open --limit 200 --json number,title,body
 ```
 
-A group **matches** an open Bug when that Bug's title or body names the group's source file
-(or, for a keyless group, its test file) and describes the same error. Then:
+A group **matches** an open Bug when the Bug's stated coverage includes the group's cause: its
+Outcome, Now and Work name the same shared source, fixture class or error, including coverage
+stated as a class ("other fixtures with the same failure", "fix them in the same pass"). A Bug
+need not list the new test file to cover it. HR Relay #1350 covers every fixture that resolves no
+workflow descriptor, so a new test file failing that way is a comment on #1350, not a new Bug.
+Then:
 
 - **Match**: comment on that Bug with the run link, the head SHA, the failing tests and their
   jobs: `gh issue comment <n> -R <repo> --body-file <file>`. File nothing new.
@@ -55,15 +69,15 @@ A new Bug follows the ticket format of the `tickets` skill:
 ```
 Outcome: the development full run is green on <tests>.
 
-Now (full run <run> at <short sha>, <date>):
-- <source file>:<line>: `<first error line>` in <test files> (<jobs>).
-Job logs: `gh run view <run> -R <repo> --log-failed --job <id>`.
+Now (full run <run> attempt <attempt> at <short sha>, <date>):
+- <shared source>:<line>: `<first error line>` in <test files> (<jobs>); the class it covers.
+Job logs: `gh run view --job <id> -R <repo> --log-failed`.
 
 Acceptance:
 - [ ] <tests> pass in the development full run.
 
 Stop when: the PR is merged.
-Owned paths: <the source file and the failing test files>
+Owned paths: <the shared source and the failing test files>
 Checks: <the commands that run those tests>
 Coder: <route>
 Reviewer: <route>
@@ -80,7 +94,7 @@ gh api -X PATCH repos/<repo>/issues/<n> -f type=Bug
 
 Add it to the Project as the `tickets` skill publishes a ticket. When the ticket whose change
 caused the group is known (its PR landed between the last green full run and this run and touched
-the source file), add the edge with the `tickets` skill's `dependencies/blocked_by` call and name
+the shared source), add the edge with the `tickets` skill's `dependencies/blocked_by` call and name
 that ticket under `Now`. Leave the edge out when the cause is a guess.
 
 ## 4. Finish

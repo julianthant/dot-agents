@@ -219,13 +219,17 @@ the Run's owner and the live terminal inventory, then opens a replacement in the
 first configured checkout and binds it to the same Run. If another live terminal
 owns the Run, the tick reports that and stops before any fleet action.
 
-The full-run step records the run id `gh workflow run` prints in the same stamp.
-A `signal` step before it reads that run; once it has concluded `failure`, the
-tick starts one research worker on the `loop_worker` chain in the first
-configured checkout, with the `signal` skill and the run id, and marks the stamp
-settled so no later tick starts another. A green or cancelled run, or a dispatch
-whose output named no run, starts none. A failed start is retried on the next
-tick, until the next dispatch replaces the stamp.
+The full-run step adds the run id `gh workflow run` prints to the stamp's
+`pending` list. A `signal` step before it reads attempt 1 of each pending run
+straight from GitHub (`gh api repos/<repo>/actions/runs/<id>/attempts/1`), so a
+manual rerun under the same id changes nothing. Once that attempt has concluded
+`failure`, the tick starts one research worker on the `loop_worker` chain in the
+first configured checkout, with the `signal` skill, the run id and the attempt,
+and drops the run from the list; a green or cancelled attempt is dropped with no
+worker. A run whose start fails stays pending across later dispatches and is
+retried each tick. When Orca loses a start's receipt, the stamp keeps the request
+id and the chosen route, and the next tick replays that request instead of
+starting a second worker.
 
 Disable automatic starts with one command. This persists across logins and
 unloads the running job.

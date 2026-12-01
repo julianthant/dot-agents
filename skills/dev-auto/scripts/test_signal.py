@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+import re
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,74 +10,153 @@ from unittest.mock import patch
 import tick
 
 URL = "https://github.com/julianthant/hr-relay/actions/runs/{}"
+SWEEP = 180  # launchd StartInterval
 
-with TemporaryDirectory() as tmp:
-    stamp = Path(tmp) / "full-run.json"
-    opts = argparse.Namespace(anchor="term_anchor", run="run_fleet")
-    runs, starts = {}, []
+
+def harness(tmp):
+    """Drive signal_tick and full_run_tick the way the sweep does, against fake GitHub and seat."""
+    root = Path(tmp)
+    state = argparse.Namespace(attempts={}, starts=[], detail_reads=[], fail=None, dispatched="",
+                               opts=argparse.Namespace(anchor="term_anchor", run="run_fleet"))
 
     def read(source, **query):
-        if "id" in query:
-            return runs[query["id"]]
+        assert "id" not in query, "run detail must not come from the roadmap's on-demand cache"
         return []
 
+    def command(*args):
+        if args[:3] == ("gh", "workflow", "run"):
+            return state.dispatched
+        assert args[:2] == ("gh", "api"), args
+        run, attempt = re.fullmatch(r"repos/julianthant/hr-relay/actions/runs/(\d+)/attempts/(\d+)", args[2]).groups()
+        state.detail_reads.append((int(run), int(attempt)))
+        return json.dumps(state.attempts[int(run)][int(attempt)])
+
     def start(cfg, role, issue, host, route, **kw):
-        starts.append(dict(role=role, issue=issue, host=host, route=route, **kw))
+        state.starts.append(dict(role=role, issue=issue, host=host, route=route, **kw))
+        if state.fail:
+            error, state.fail = state.fail, None
+            raise error
         return dict(label="Seat", route=route, dispatch="ctx_signal", terminal="term_signal")
 
-    def tick_once(now, dispatched=None):
-        with (patch.object(tick, "FULL_RUN_STAMP", stamp), patch.object(tick.github_poller, "read", side_effect=read),
-              patch.object(tick, "command", return_value=dispatched or ""),
-              patch.object(tick, "supervisor", return_value=(["--from", opts.anchor, "--run", opts.run], opts.run)),
+    def tick_once(now, dispatched=""):
+        state.dispatched = dispatched
+        with (patch.object(tick, "FULL_RUN_STAMP", root / "full-run.json"),
+              patch.object(tick.fleet_seat, "HOLDS", root / "holds.json"),
+              patch.object(tick.github_poller, "read", side_effect=read), patch.object(tick, "command", command),
+              patch.object(tick, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
               patch.object(tick.fleet_seat, "start", side_effect=start),
               patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
               redirect_stdout(io.StringIO())):
-            tick.signal_tick(opts, Path(tmp) / "hr-relay")
-            tick.full_run_tick(now)
+            try:
+                tick.signal_tick(state.opts, root / "hr-relay")
+            except (tick.OrcaError, tick.fleet_seat.NoSeat):
+                pass  # scheduled_tick logs a failed step and runs the next one
+            tick.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
 
-    # The dispatch records its run id; a red run starts exactly one signal worker.
-    tick_once(10_000, dispatched=URL.format(111) + "\n")
-    assert json.loads(stamp.read_text())["run"] == 111
-    runs["111"] = {"id": 111, "status": "in_progress", "conclusion": None, "html_url": URL.format(111)}
-    tick_once(10_100)
-    assert starts == []
-    runs["111"] = dict(runs["111"], status="completed", conclusion="failure")
-    tick_once(10_200)
-    assert len(starts) == 1, starts
-    started = starts[0]
-    assert started["role"] == "research" and started["issue"] is None and started["host"] == "local"
-    assert started["candidates"] == tick.fleet_seat.routes_for("loop_worker", started["route"])
-    assert started["route"] == tuple(tick.fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    state.tick, state.root = tick_once, root
+    state.pending = lambda: json.loads((root / "full-run.json").read_text()).get("pending", [])
+    return state
+
+
+def attempt(status, conclusion=None):
+    return {"status": status, "conclusion": conclusion}
+
+
+def spec_of(started):
     args = started["worker_args"]
-    spec = args[args.index("--spec") + 1]
-    assert "signal" in spec and "111" in spec and "julianthant/hr-relay" in spec
-    assert args[:4] == ["--from", "term_anchor", "--run", "run_fleet"]
-    assert args[-2:] == ["--worktree", "path:" + str(Path(tmp) / "hr-relay")]
-    tick_once(10_300)
-    assert len(starts) == 1, "a second tick must not start another signal worker"
+    return args[args.index("--spec") + 1]
 
-    # A green run starts none, and a run without a recorded id starts none.
-    tick_once(20_000, dispatched=URL.format(222))
-    runs["222"] = {"id": 222, "status": "completed", "conclusion": "success", "html_url": URL.format(222)}
-    tick_once(20_100)
-    tick_once(20_200)
-    assert len(starts) == 1, starts
-    tick_once(30_000, dispatched="")
-    tick_once(30_100)
-    assert len(starts) == 1 and "run" not in json.loads(stamp.read_text())
 
-    # A failed start is retried on the next tick rather than forgotten.
-    tick_once(40_000, dispatched=URL.format(333))
-    runs["333"] = {"id": 333, "status": "completed", "conclusion": "failure", "html_url": URL.format(333)}
-    real = start
-    start = lambda *a, **kw: (_ for _ in ()).throw(tick.fleet_seat.NoSeat(["busy"]))
-    try:
-        tick_once(40_100)
-    except tick.fleet_seat.NoSeat:
-        pass
-    start = real
-    assert len(starts) == 1
-    tick_once(40_200)
-    assert len(starts) == 2 and "333" in starts[1]["worker_args"][starts[1]["worker_args"].index("--spec") + 1]
+# A red dispatched run starts one signal worker; a second tick starts none; a green run starts none.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    h.tick(10_000, dispatched=URL.format(111) + "\n")
+    assert h.pending() == [{"run": 111}]
+    h.attempts[111] = {1: attempt("in_progress")}
+    h.tick(10_000 + SWEEP)
+    assert h.starts == []
+    h.attempts[111] = {1: attempt("completed", "failure")}
+    h.tick(10_000 + 2 * SWEEP)
+    assert len(h.starts) == 1, h.starts
+    started = h.starts[0]
+    assert started["role"] == "research" and started["issue"] is None and started["host"] == "local"
+    assert started["route"] == tuple(tick.fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    assert started["candidates"] == tick.fleet_seat.routes_for("loop_worker", started["route"])
+    assert started["worker_args"][:4] == ["--from", "term_anchor", "--run", "run_fleet"]
+    assert started["worker_args"][-2:] == ["--worktree", "path:" + str(h.root / "hr-relay")]
+    assert "signal" in spec_of(started) and "111 attempt 1" in spec_of(started) and "julianthant/hr-relay" in spec_of(started)
+    h.tick(10_000 + 3 * SWEEP)
+    assert len(h.starts) == 1, "a second tick must not start another signal worker"
+    h.tick(20_000, dispatched=URL.format(222))
+    h.attempts[222] = {1: attempt("completed", "success")}
+    h.tick(20_000 + SWEEP)
+    h.tick(30_000, dispatched="")
+    h.tick(30_000 + SWEEP)
+    assert len(h.starts) == 1 and h.pending() == []
+
+# Finding 1: at the sweep's 180 s cadence every tick reads the exact run straight from GitHub, so the
+# roadmap's 60 s on-demand eviction cannot keep it pending; completion is seen on the very next sweep.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    h.tick(0, dispatched=URL.format(5))
+    h.attempts[5] = {1: attempt("queued")}
+    for n in range(1, 4):
+        h.tick(n * SWEEP)
+    h.attempts[5] = {1: attempt("completed", "failure")}
+    h.tick(4 * SWEEP)
+    assert h.detail_reads == [(5, 1)] * 4 and len(h.starts) == 1, (h.detail_reads, h.starts)
+
+# Finding 2a: a red run whose start fails stays pending across the next dispatch, beside the new run.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    h.tick(0, dispatched=URL.format(301))
+    h.attempts[301] = {1: attempt("completed", "failure")}
+    h.fail = tick.fleet_seat.NoSeat(["busy"])
+    h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(302))
+    assert [e["run"] for e in h.pending()] == [301, 302] and len(h.starts) == 1
+    h.attempts[302] = {1: attempt("in_progress")}
+    h.tick(tick.FULL_RUN_SECONDS + SWEEP)
+    assert len(h.starts) == 2 and "301 attempt 1" in spec_of(h.starts[1])
+    assert [e["run"] for e in h.pending()] == [302]
+
+# Finding 2b: a start Orca applied before its receipt was lost is replayed by request id, never started anew.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    chosen = ["antigravity", "gemini-4-neon-xhigh", "-"]
+    (h.root / "seat-requests.json").write_text(json.dumps({"req_1": {"route": chosen, "host": "local"}}))
+    h.tick(0, dispatched=URL.format(401))
+    h.attempts[401] = {1: attempt("completed", "failure")}
+    lost = tick.OrcaError("inspect Orca request req_1")
+    lost.request_id = "req_1"
+    h.fail = lost
+    h.tick(SWEEP)
+    assert h.pending() == [{"run": 401, "request": "req_1", "route": chosen}]
+    h.tick(2 * SWEEP)
+    assert len(h.starts) == 2 and h.starts[0].get("retry_request") is None
+    assert h.starts[1]["retry_request"] == "req_1" and h.starts[1]["route"] == tuple(chosen)
+    assert h.pending() == []
+    h.tick(3 * SWEEP)
+    assert len(h.starts) == 2
+
+# Finding 3: a manual rerun reuses the run id; the sweep judges and briefs only the attempt it dispatched.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    h.tick(0, dispatched=URL.format(501))
+    h.attempts[501] = {1: attempt("completed", "failure"), 2: attempt("completed", "success")}
+    h.tick(SWEEP)
+    assert h.detail_reads == [(501, 1)] and len(h.starts) == 1 and "/attempts/1" in spec_of(h.starts[0])
+    h2 = harness(tmp + "/green")
+    Path(tmp, "green").mkdir()
+    h2.tick(0, dispatched=URL.format(502))
+    h2.attempts[502] = {1: attempt("completed", "success"), 2: attempt("completed", "failure")}
+    h2.tick(SWEEP)
+    assert h2.starts == [] and h2.pending() == []
+
+# Finding 4: the skill keys a group by the shared source, traced past test frames, and matches a Bug by its
+# stated coverage, so one regression across two test files is one group and joins the Bug that covers it.
+skill = (Path(__file__).resolve().parents[2] / "signal/SKILL.md").read_text()
+assert "--attempt 1" in skill and "not the test name" in skill
+assert re.search(r"(?s)test file.{0,200}trace", skill), "the key must trace past a test-file frame"
+assert re.search(r"(?s)stated coverage", skill) and "#1350" in skill
 
 print("test_signal ok")

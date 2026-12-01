@@ -1706,6 +1706,21 @@ for tier, accepted in [("backend, hard", False), ("UI, multi-step", True)]:
             with check.assertRaisesRegex(tick.OrcaError, "different model"):
                 tick.review_step(db, "run", [], trial, state, [recorded])
 
+# A named UI advisor pairing cannot reuse any model after its coder fell back to Opus.
+ticket, state = review_fixture()
+ticket.update(route=advisor, body="Tier: UI, multi-step, hard\nReviewer: Claude Sonnet 5.5 medium with Opus advisor")
+state.update(model="claude-opus-5-5", coder_models=["claude-sonnet-5-5", "claude-opus-5-5"])
+def ui_review_seat(cfg, agent, model, effort, host, now, **kwargs):
+    assert model not in state["coder_models"], model
+    return ({"id": "seat", "label": "review"}, []) if agent == "antigravity" else (None, ["full"])
+
+with (sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", return_value=sha),
+      patch.object(pick, "pick", side_effect=ui_review_seat), patch.object(tick, "worker_settings"),
+      patch.object(tick, "command", return_value=""), patch.object(tick, "record_hold"),
+      patch.object(tick, "review_card"), patch.object(tick, "runtime", return_value=full_start("reader", "pane"))):
+    tick.review_step(db, "run", [], ticket, state, [recorded])
+    assert tick.review_state(db, "run", 41)["reviewer"]["route"][1] == "gemini-4-neon-xhigh"
+
 # Close and fill must see a worker started after watch loaded the Run's inventory.
 ticket, state = review_fixture()
 workers = tick.WorkerInventory("run")
@@ -2533,6 +2548,9 @@ with TemporaryDirectory() as tmp:
     f.ticket.update(route=("codex", "gpt-6.2-sol", "high", None), body="Tier: backend")
     f.seat_routes = {("codex", "gpt-6.2-sol", "high"): ["jzaw"],
                      ("claude", "claude-opus-5-5", "medium"): ["x2"]}
+    tick.review_state(f.db, "run", 553)
+    tick.save_review(f.db, "run", 553, {"coder": "ctx_coder", "expected": "ctx_coder", "model": "gpt-6.2-sol",
+                                        "agent": f.ticket["agent"]})
     f.tick()
     f.checkpoint_failure()
     assert ("orchestration", "worker-start") in f.tick()
@@ -2543,6 +2561,7 @@ with TemporaryDirectory() as tmp:
     assert f.comments[0].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: full)")
     assert json.loads(f.holds.read_text())["term_restart"]["agent"] == "claude"
+    assert tick.review_state(f.db, "run", 553)["coder_models"] == ["gpt-6.2-sol", "claude-opus-5-5"]
 
 # A chain that remains full gets one comment and one Run mail at the 60-minute boundary.
 with TemporaryDirectory() as tmp:
@@ -3747,6 +3766,18 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         tick.fill_tick(args, None)
     starts = [line for line in result.getvalue().splitlines() if "would start" in line]
     assert len(starts) == 2 and '"host": "local"' in starts[0] and '"host": "Juzzark-WSL"' in starts[1]
+
+# Host ticket targets alone never enter the timed seat-wait queue.
+with TemporaryDirectory() as tmp:
+    args = SimpleNamespace(repo_path=Path(tmp), dry_run=False, issue=None, holds=Path(tmp) / "holds.json")
+    pending = dict(base, number=57, base="origin/main", body="Tier: backend", stage="Queued")
+    with (patch.object(tick, "command", side_effect=["git@github.com:julianthant/hr-relay.git", ""]),
+          patch.object(pick.account_usage, "load_config", return_value={"local_target_tickets": 0}),
+          patch.object(tick, "inventory", return_value=set()), patch.object(tick, "seat_wait") as wait,
+          patch.object(pick, "pick", side_effect=AssertionError("no host has capacity"))):
+        decision = tick.fill_tick(args, None, issues=[pending], heads={"hr-relay": {"main": "sha"}}, emit=Mock())
+    assert decision == {57: "ticket target reached"}
+    wait.assert_not_called()
 
 # The named seat can disappear after planning. The locked start picks the next seat and publishes the route it ran.
 with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:

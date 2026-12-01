@@ -24,7 +24,7 @@ your `worker_done` goes to it and wakes it.
 
 ## Read
 
-Only two inputs: the issue with its comments (`gh issue view <n> --repo <owner/repo> --comments`,
+Only two inputs: the issue with its comments (`gh issue view <n> --repo <owner/repo> --json body,comments`,
 where the `Review request: <sha>` comment and earlier verdicts are) and
 `git diff origin/<base>...<sha>`. Open a file at `<sha>` only to check a line the diff touches.
 
@@ -45,8 +45,9 @@ caught them.
 
 ## Verdict
 
-Write the verdict once. Its first line is exactly `REVIEW VERDICT: PUSH <full sha>` or
-`REVIEW VERDICT: FIX <full sha>`. Then numbered findings, blocking first, each with `file:line`
+Write the verdict once. It holds only the fixed marker line and numbered findings: no Orca error
+text, terminal handles, request ids or local paths. Its first line is exactly
+`REVIEW VERDICT: PUSH <full sha>` or `REVIEW VERDICT: FIX <full sha>`. Then numbered findings, blocking first, each with `file:line`
 and what would fix it; mark non-blocking ones as such.
 
 - Give PUSH only when no blocking finding remains.
@@ -66,8 +67,9 @@ Then, in this order:
    ```
 
    Send it once. If it fails, follow the recovery the error prints (for a timeout, resend with
-   `--retry-request <id>` from the error). If it still fails, comment
-   `Verdict delivery failed: <error>` on the issue, which a resumed coder reads, and stop. Never
-   address the coder's terminal or dispatch directly.
+   `--retry-request <id>` from the error). If it still fails, stop: the step 1 comment is the
+   persisted verdict the coder reads after its wait. Post nothing else on the issue, never the
+   error text, terminal handles, request ids or paths, and never address the coder's terminal or
+   dispatch directly.
 
 Keep the verdict file in your scratch directory, never in the worktree.

@@ -93,8 +93,8 @@ issue. The comment carries only that line: never post a terminal handle or other
 the issue.
 
 Then start the reviewer as your own helper, from your terminal and your live Dispatch, on the
-issue's `Reviewer:` route (`<agent> / <model> / <effort>`). Once `seat.py` exists, start it through
-`seat.py start --role reviewer`, which keeps your `ORCA_*` identity; until then:
+issue's `Reviewer:` route (`<agent> / <model> / <effort>`), on whatever account the orchestrator
+selected for you. `seat.py start` replaces this in #59.
 
 ```sh
 orca orchestration worker-start --from <your --from handle> --worktree current \
@@ -102,12 +102,20 @@ orca orchestration worker-start --from <your --from handle> --worktree current \
   --spec "Load the reviewer skill. Review <owner/repo>#<n> at SHA <full sha> against base <base>."
 ```
 
-You are now the reviewer's coordinator. End your turn and wait; don't send `worker_done`, which
-would close the Dispatch the reviewer reports to. The reviewer posts its verdict as an issue
-comment and then sends it to you as its `worker_done`, which wakes you; read it with
-`orca orchestration check`. If the start fails or the reviewer finishes `failed` or without a
-verdict, start it once more, then ask the orchestrator. That mail lives only while your terminal
-does, so a resumed session reads the verdict from the issue comments instead.
+If the receipt is ambiguous (a timeout, or no dispatch id), run the recovery command it prints or
+resend the same command with `--retry-request <id>` from it before any second start.
+
+You are now the reviewer's coordinator; don't send `worker_done`, which would close the Dispatch
+the reviewer reports to. The reviewer posts its verdict as an issue comment, then sends it to you
+as its `worker_done`. Wait for that mail for up to 30 minutes, in three bounded waits:
+
+```sh
+orca orchestration check --terminal <your handle> --types worker_done --wait --timeout-ms 600000
+```
+
+If no verdict mail arrives, read the verdict from the issue comments instead (FIX rounds). If the
+start fails or the reviewer finishes `failed` with no verdict on the issue, start it once more,
+then ask the orchestrator. A resumed session also reads the verdict from the issue comments.
 
 ## FIX rounds
 
@@ -115,7 +123,7 @@ The verdict's first line is `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX
 
 Act only on a verdict whose SHA is your current head; ignore one for an older SHA. Before acting,
 find the issue comment with that same first line. If it isn't there yet, re-read the comments
-(`gh issue view <n> --repo <owner/repo> --comments`) once a minute for up to five minutes; if it
+(`gh issue view <n> --repo <owner/repo> --json body,comments`) once a minute for up to five minutes; if it
 still isn't there, ask the orchestrator rather than count without it.
 
 On FIX:
@@ -141,14 +149,16 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
    Mark it ready with `gh pr ready <pr>` and turn on auto-merge pinned to that SHA:
    `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
    method). Never merge by hand.
-4. Wait for the merge: `gh pr checks <pr> --watch --required`, then
-   `gh pr view <pr> --json state,headRefOid,mergeStateStatus,autoMergeRequest` until `state` is
-   `MERGED`.
+4. Wait for the merge. CI at the reviewed SHA is already green from `ci-wait`; poll the PR state
+   separately, once a minute,
+   `gh pr view <pr> --json state,headRefOid,mergeStateStatus,autoMergeRequest,mergeCommit`, until
+   `state` is `MERGED`. Then confirm `headRefOid` equals the reviewed SHA and record
+   `mergeCommit.oid` in the progress file; if the head differs, ask the orchestrator.
    - On a conflict (`mergeStateStatus` `DIRTY`), first turn auto-merge off with
      `gh pr merge <pr> --disable-auto`, then merge the base, push, wait for green and post a new
      `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
      for that new SHA, through this section again.
-   - On a red required check or anything else unexpected, ask the orchestrator.
+   - On anything else unexpected, ask the orchestrator.
 5. Comment the cost and a retro on the issue, once:
 
    ```

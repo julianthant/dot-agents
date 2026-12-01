@@ -1,7 +1,11 @@
 """Select and start Orca workers under a lock for the target host.
 
-  seat.py start --role coder --issue N --host local --route codex/gpt-6.2-sol/high --spec-file PATH
+  seat.py claim --issue N [--repo dot-agents] [--checkout PATH]
+  seat.py start --role coder --issue N --claim SHA --host local --route codex/gpt-6.2-sol/high --spec-file PATH
   seat.py due [--host H]
+
+`claim` pushes the ticket's claim ref and prints it; exit 1 means another starter holds the ticket.
+`start --role coder` starts only on a claim it owns, named by --claim, read from --checkout's origin.
 
 `due` lists live workers on accounts past their handoff point and exits 0 only when there is one,
 so an Orca automation can use it as its --precheck and wake the coordinator only then.
@@ -497,6 +501,79 @@ def start_identity(receipt):
     return receipt["dispatchId"], terminals[0]
 
 
+class ClaimTaken(RuntimeError):
+    pass
+
+
+def claim_ref(issue):
+    return f"refs/claims/{issue}"
+
+
+def repo_git(path):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, text=True,
+                              timeout=90).stdout
+    return git
+
+
+def checkout_git(checkout, repo):
+    git = repo_git(checkout)
+    if not re.search(rf"[:/]julianthant/{repo}(\.git)?$", git("remote", "get-url", "origin").strip()):
+        raise ValueError(f"{checkout} is not a checkout of julianthant/{repo}")
+    return git
+
+
+def read_claims(git):
+    """Every claim on origin as {issue: sha}."""
+    return {int(ref.rpartition("/")[2]): sha for sha, ref in
+            (line.split() for line in git("ls-remote", "origin", "refs/claims/*").splitlines())
+            if ref.rpartition("/")[2].isdigit()}
+
+
+def read_claim(git, issue):
+    """The claim on origin as its message fields plus `sha`, or None when the ticket is unclaimed."""
+    listed = git("ls-remote", "origin", claim_ref(issue)).split()
+    if not listed:
+        return None
+    git("fetch", "--no-tags", "origin", claim_ref(issue))
+    message = git("cat-file", "commit", listed[0]).partition("\n\n")[2]
+    try:
+        fields = json.loads(message.partition("\n\n")[2])
+    except ValueError:
+        fields = None
+    return dict(fields if isinstance(fields, dict) else {}, sha=listed[0])
+
+
+def claim(git, issue, **fields):
+    """Push a new parentless commit to the ticket's claim ref without force; return the claim only if it is ours.
+    The message's request id is the worker-start --retry-request, so a lost start replays instead of repeating."""
+    body = dict(fields, issue=issue, time=int(time.time()), nonce=uuid.uuid4().hex, request=str(uuid.uuid4()))
+    tree = git("hash-object", "-t", "tree", "-w", "/dev/null").strip()
+    sha = git("-c", "user.name=dev-auto", "-c", "user.email=dev-auto@localhost", "commit-tree", tree,
+              "-m", f"claim #{issue}", "-m", json.dumps(body, sort_keys=True)).strip()
+    try:
+        git("push", "--quiet", "origin", f"{sha}:{claim_ref(issue)}")
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass  # rejected, or accepted with its reply lost: the read-back decides
+    held = read_claim(git, issue)
+    if held is None:
+        raise RuntimeError(f"#{issue}: claim push failed")
+    if held["sha"] != sha:
+        raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
+    return held
+
+
+def owned_claim(git, issue, sha):
+    held = read_claim(git, issue)
+    if not sha or not held or held["sha"] != sha or held.get("issue") != issue or not held.get("request"):
+        raise ClaimTaken(f"#{issue}: {claim_ref(issue)} is not the claim {sha or '(none)'}")
+    return held
+
+
+def release_claim(git, issue, sha):
+    git("push", "--quiet", f"--force-with-lease={claim_ref(issue)}:{sha}", "origin", ":" + claim_ref(issue))
+
+
 def record_hold(rec):
     agent, model, effort = rec["route"][:3]
     with edit_holds(Path(rec["holds"])) as holds:
@@ -505,8 +582,11 @@ def record_hold(rec):
 
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
-          before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None):
-    """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts."""
+          before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None,
+          request=None):
+    """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts.
+    A claim's `request` goes to Orca as --retry-request; a repeat call starts on the account and route its first
+    attempt recorded, so Orca replays that attempt instead of starting a second worker."""
     if role not in ROLES or (issue is not None and issue < 1):
         raise ValueError("start needs a worker role and positive issue number")
     path = holds_path or HOLDS
@@ -536,20 +616,29 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 requests.pop(retry_request, None)
             return dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
                         terminal=terminal, turn_observed=result.get("turnStart") == "observed")
-        held = live_holds(host, path, reserved)
+        earlier = (account_usage.load_json(requests_path) or {}).get(request) if request else None
+        if earlier and earlier.get("dispatch"):
+            return dict(earlier, route=tuple(earlier["route"]))
         named = route
-        if candidates is None:
-            candidates = routes_for(role, named, tier)
-        used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
-        pairing = allow_named and named[1] == "claude-sonnet-5-5" and sonnet_only(used)
-        candidates = [candidate for candidate in candidates
-                      if model_name(candidate[1]) not in used or (pairing and candidate == named)]
-        row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)
-        if row is None:
-            raise NoSeat(reasons)
+        if earlier:
+            if earlier["host"] != host:
+                raise ValueError(f"request {request} started on {earlier['host']}")
+            row, route, fallback = dict(id=earlier["account"], label=earlier["label"]), tuple(earlier["route"]), \
+                earlier["fallback"]
+        else:
+            held = live_holds(host, path, reserved)
+            if candidates is None:
+                candidates = routes_for(role, named, tier)
+            used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
+            pairing = allow_named and named[1] == "claude-sonnet-5-5" and sonnet_only(used)
+            candidates = [candidate for candidate in candidates
+                          if model_name(candidate[1]) not in used or (pairing and candidate == named)]
+            row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)
+            if row is None:
+                raise NoSeat(reasons)
+            fallback = None
         agent = route[0]
-        fallback = None
-        if route != named:
+        if route != named and not earlier:
             first = route_text(named) + ": "
             fallback = next((reason.removeprefix(first) for reason in reasons if reason.startswith(first)),
                             "reviewer model already used by the coder"
@@ -571,8 +660,11 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 before_start(row, route, fallback)
             hold = dict(account=row["id"], label=row["label"], route=route, host=host, time=int(time.time()),
                         fallback=fallback)
+            if request:
+                with edit_holds(requests_path) as requests:
+                    requests.setdefault(request, hold)
             try:
-                result = runtime(*launch(route))
+                result = runtime(*launch(route), *(("--retry-request", request) if request else ()))
             except RuntimeError as exc:
                 if request_id := getattr(exc, "request_id", None):
                     with edit_holds(requests_path) as requests:
@@ -583,6 +675,9 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             receipt = dict(account=recorded["account"], label=recorded["label"], route=route,
                            dispatch=dispatch, terminal=terminal, fallback=fallback,
                            turn_observed=result.get("turnStart") == "observed")
+            if request:
+                with edit_holds(requests_path) as requests:
+                    requests[request] = dict(hold, **receipt)
         finally:
             failure = sys.exc_info()[1]
             try:
@@ -606,10 +701,14 @@ def main(argv=None):
     cmds = p.add_subparsers(dest="command", required=True)
     for name in ("due", "fill"):
         cmds.add_parser(name).add_argument("--host", default="local")
+    take = cmds.add_parser("claim")
     launch = cmds.add_parser("start")
     launch.add_argument("--role", required=True, choices=ROLES)
-    launch.add_argument("--issue", required=True, type=int)
-    launch.add_argument("--repo", choices=("hr-relay", "dot-agents"), default="hr-relay")
+    launch.add_argument("--claim", help="the claim commit this coder start owns")
+    for sub in (take, launch):
+        sub.add_argument("--issue", required=True, type=int)
+        sub.add_argument("--repo", choices=("hr-relay", "dot-agents"), default="hr-relay")
+        sub.add_argument("--checkout", type=Path, default=Path("."), help="a checkout of --repo whose origin holds claims")
     launch.add_argument("--host", required=True)
     launch.add_argument("--route", required=True)
     brief = launch.add_mutually_exclusive_group()
@@ -631,11 +730,22 @@ def main(argv=None):
         if ready and seat:
             print(f"{len(ready)} ready tickets and a free seat: " + ", ".join(f"#{i['n']}" for i in ready[:10]))
         return 0 if ready and seat else 1
+    if args.issue < 1:
+        p.error("--issue needs a positive issue number")
+    if args.command == "claim" or args.role == "coder":
+        try:
+            git = checkout_git(args.checkout, args.repo)
+            held = claim(git, args.issue, starter="hand") if args.command == "claim" else \
+                owned_claim(git, args.issue, args.claim)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        if args.command == "claim":
+            print(json.dumps({"ref": claim_ref(args.issue), "sha": held["sha"], "request": held["request"]}))
+            return 0
     route = tuple(args.route.split("/"))
     if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", "antigravity", *SLOT_AGENTS):
         launch.error("--route needs agent/model/effort")
-    if args.issue < 1:
-        launch.error("--issue needs a positive issue number")
     if args.abandon_previous and (not args.retry_of or args.retry_request):
         launch.error("--abandon-previous needs --retry-of for a new attempt")
     if route[0] == "antigravity":
@@ -646,8 +756,16 @@ def main(argv=None):
             worker_args.extend(("--" + flag, value))
     if not args.task:
         worker_args.extend(("--task-title", f"#{args.issue} {args.role}"))
-        if not args.spec_file:
-            worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
+        spec = f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."
+        if args.role == "coder":
+            # The worker checks the claim its brief names before it starts.
+            if args.spec_file:
+                at = worker_args.index("--spec-file")
+                del worker_args[at:at + 2]
+                spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
+            worker_args.extend(("--spec", spec.rstrip("\n") + f"\n\nClaim: {claim_ref(args.issue)} {held['sha']}\n"))
+        elif not args.spec_file:
+            worker_args.extend(("--spec", spec))
     if args.keep_open:
         worker_args.append("--keep-open")
     from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
@@ -725,6 +843,7 @@ def main(argv=None):
                 allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
+                        request=held["request"] if args.role == "coder" else None,
                         tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)
     except NoSeat as exc:
         if args.role != "research":

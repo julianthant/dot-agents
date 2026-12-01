@@ -1898,6 +1898,24 @@ def review_account(route, host):
     return account
 
 
+OPUS_REVIEW = ("claude", "claude-opus-5-5", "medium", None)
+
+
+def review_seat(route, host, coder_model):
+    try:
+        return review_account(route, host), route
+    except UncertainReview:
+        raise
+    except OrcaError as e:
+        # Operator 2026-12-01: an Astra review with no Astra seat runs as Opus instead of waiting.
+        if route[:2] != ("codex", "gpt-6.2-astra") or coder_model == OPUS_REVIEW[1]:
+            raise
+        try:
+            return review_account(OPUS_REVIEW, host), OPUS_REVIEW
+        except OrcaError as fallback:
+            raise OrcaError(f"{e}; Opus fallback: {str(fallback).removeprefix('no reviewer seat: ')}") from fallback
+
+
 def review_card(ticket, stage, agent):
     def ids(meta):
         fields = meta["fields"]
@@ -1937,8 +1955,8 @@ def assign_reviewer(state, dispatch, terminal, hold):
         record_hold(dict(hold, terminal=terminal))
     state.pop("hold", None)
     state["expected"] = dispatch
-    state["reviewer"] = {"dispatch": dispatch, "terminal": terminal, "holds": hold["holds"]}
     route = hold["route"]
+    state["reviewer"] = {"dispatch": dispatch, "terminal": terminal, "holds": hold["holds"], "route": route}
     advisor = "+advisor" if route[3] else ""
     state["card_agent"] = f"{state['agent']} · reviewer {route[1]} {route[2]}{advisor} @{hold['label']}"
 
@@ -1960,7 +1978,8 @@ def adopt_reviewer(db, run, ticket, state, mailbox, inventory=None):
     # Older reservations stored only the message ID. Match the original task spec and creation time.
     title = state.get("review_title", f"#{number} reviewer")
     tasks = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
-    route = review_route(ticket["body"])
+    # The reservation's hold names the route that was started, which may be the Opus fallback.
+    route = tuple(state["hold"]["route"]) if state.get("hold") else review_route(ticket["body"])
     if not route:
         raise error
     spec = reviewer_spec(ticket, state["sha"], route[1] == state["model"])
@@ -2229,7 +2248,7 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                 if owed:
                     log("review", {"issue": number, "waiting": f"coordinator restore still owed by {sorted(owed)}"})
                     return
-                account = review_account(route, host)
+                account, route = review_seat(route, host, state["model"])
                 path = Path(state["path"])
                 if host == "local":
                     worker_settings(path, route)

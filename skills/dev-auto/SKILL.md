@@ -21,7 +21,8 @@ duplicated or orphaned. Mechanics of the tick and picker: [references/tick.md](r
 - **watch**: restarts workers that hit a limit or hand off, relaunches a crash once, nudges a
   screen quiet for 20 minutes, and sends permission prompts to the Run as **Needs you**.
 - **review**: starts the reviewer on a coder's green SHA and sends FIX findings back to the
-  coder. On PUSH it tells the coder to land. On the third FIX it parks the ticket and mails the
+  coder. A `codex / gpt-6.2-astra` Reviewer line with no Astra seat starts
+  `claude / claude-opus-5-5 / medium` instead, and the card names the route that ran. On PUSH it tells the coder to land. On the third FIX it parks the ticket and mails the
   Run a `status`.
 - **close**: after a merge, releases the workers, removes the worktree and branch, and clears
   the card. A blocked close mails the Run once.

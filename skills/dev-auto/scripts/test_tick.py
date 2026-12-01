@@ -1213,6 +1213,37 @@ with patch.object(tick, "green_report", side_effect=[None, sha]), patch.object(t
     assert card.call_args.args[1:] == ("Merging", state["agent"])
     assert [call.args[1] for call in cli.call_args_list] == ["send", "worker-show"] * 2
 
+# Operator 2026-12-01: an Astra review with no Astra seat starts as Opus; a free Astra seat keeps Astra.
+ASTRA, OPUS = ("codex", "gpt-6.2-astra", "medium", None), ("claude", "claude-opus-5-5", "medium", None)
+def seats(free):
+    return lambda cfg, agent, model, effort, host, now: (({"id": model}, []) if model in free else (None, [f"{model}: busy"]))
+for free, chosen in ((["gpt-6.2-astra", "claude-opus-5-5"], ASTRA), (["claude-opus-5-5"], OPUS)):
+    with patch.object(pick, "pick", side_effect=seats(free)), patch.object(pick.account_usage, "load_config", return_value={}):
+        assert tick.review_seat(ASTRA, "local", "gpt-6.2-sol") == ({"id": chosen[1]}, chosen)
+with patch.object(pick, "pick", side_effect=seats(["claude-opus-5-5"])), \
+        patch.object(pick.account_usage, "load_config", return_value={}):
+    # An Opus coder never gets an Opus reviewer, and a non-Astra line never falls back.
+    for route, coder in ((ASTRA, "claude-opus-5-5"), (("codex", "gpt-6.2-sol", "high", None), "x")):
+        with check.assertRaisesRegex(tick.OrcaError, "no reviewer seat"):
+            tick.review_seat(route, "local", coder)
+with patch.object(pick, "pick", side_effect=seats([])), patch.object(pick.account_usage, "load_config", return_value={}), \
+        check.assertRaisesRegex(tick.OrcaError, "no reviewer seat: gpt-6.2-astra: busy; Opus fallback: claude-opus-5-5: busy"):
+    tick.review_seat(ASTRA, "local", "gpt-6.2-sol")
+
+# The fallback route is the one started, recorded in the review row and shown on the card.
+ticket, state = review_fixture()
+ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
+db = sqlite3.connect(":memory:")
+with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
+        patch.object(tick, "review_seat", return_value=({"id": "seat", "label": "jur"}, OPUS)), \
+        patch.object(tick, "record_hold"), patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
+    cli.side_effect = [{}, {"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
+    tick.review_step(db, "run", [], ticket, state, [recorded])
+    start = cli.call_args.args
+    assert start[start.index("--agent") + 1:start.index("--effort") + 2] == ("claude", "--model", "claude-opus-5-5", "--effort", "medium")
+    assert tick.review_state(db, "run", 41)["reviewer"]["route"] == list(OPUS)
+    assert "reviewer claude-opus-5-5 medium @jur" in card.call_args.args[2]
+
 # A Codex reviewer start gives the coordinator bot its Codex account back once the start is confirmed.
 ticket, state = review_fixture()
 ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"

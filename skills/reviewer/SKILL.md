@@ -3,7 +3,7 @@ name: reviewer
 description: >-
   Use this skill when you are the reviewer started on a ticket's `Review request: <sha>`: judge
   that exact SHA against the issue's spec, send `REVIEW VERDICT: PUSH|FIX <sha>` with findings
-  straight to the coder's dispatch, post the same text on the issue and report done. Read-only.
+  straight to the coder's terminal, post the same text on the issue and report done. Read-only.
   Not for driving a ticket (worker), a general diff review outside the fleet (review) or an
   adversarial multi-reviewer pass (interrogate).
 ---
@@ -11,7 +11,8 @@ description: >-
 # reviewer
 
 You judge one SHA against its issue and send the verdict to the coder yourself. Your spec names
-the issue, the base, the SHA and the coder's dispatch id.
+the issue, the base and the SHA; the coder's terminal handle is the `Coder:` line of the issue's
+`Review request: <sha>` comment.
 
 ## Rules
 
@@ -52,9 +53,13 @@ and what would fix it; mark non-blocking ones as such.
   give FIX for the ambiguity alone.
 
 Then, in this order:
-1. Send it to the coder:
-   `orca orchestration send --to dispatch:<coder dispatch id> --subject "REVIEW VERDICT: <PUSH|FIX> <sha>" --body-file <verdict file>`.
-2. Post the same text as an issue comment: `gh issue comment <n> --repo <owner/repo> --body-file <verdict file>`.
+1. Post it as an issue comment: `gh issue comment <n> --repo <owner/repo> --body-file <verdict file>`.
+   The coder counts FIX rounds from these comments, so the comment goes first.
+2. Mail the same text to the coder's terminal, which wakes it:
+   `orca orchestration send --to <coder term_ handle> --type status --subject "REVIEW VERDICT: <PUSH|FIX> <sha>" --body-file <verdict file>`.
+   Not `--to dispatch:<id>`: a worker may address only its own helpers' dispatches, so Orca
+   refuses a sibling coder's with `task_not_found`. If the send fails, say so in `worker_done`;
+   the comment still stands.
 3. Send `worker_done --outcome succeeded` whose body is the verdict's first line, and stop.
 
 Keep the verdict file in your scratch directory, never in the worktree.

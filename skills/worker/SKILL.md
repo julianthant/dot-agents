@@ -27,14 +27,17 @@ the Run: mail it with no `--to`, only for a question, a park or a stop. Nobody r
    `Owned paths`, `Branch`, `Checks`, `Gate`, `Skills` and `Reviewer` lines.
 2. Read the repository's AGENTS.md, the nearest module instructions and the skills the issue names.
 3. If `.work/progress-<n>.md` exists, a session before you stopped: continue from its next step,
-   SHA and FIX round instead of starting over. Read the newest handoff in `.work/` too.
-4. Set the card to **Coding** (see Card).
+   SHA, FIX round and phase instead of starting over, and read the handoff whose absolute path it
+   records. Read the card's `Agent state`; if it differs from the recorded phase, set it to that
+   phase.
+4. On a fresh start only (no progress file), set the card to **Coding** (see Card).
 
 ## Progress
 
 Rewrite `.work/progress-<n>.md` after every step, before the next one starts: what is done, what
-is next, the current SHA and the FIX round. Write it before your first edit, so a session that
-dies early still leaves a trail. `.work/` is scratch: never stage it.
+is next, the current SHA, the FIX round, the phase (the card's state) and the PR number. Write
+it before your first edit, so a session that dies early still leaves a trail. `.work/` is scratch
+that some repositories don't ignore: stage exact paths and never stage it.
 
 ## Card
 
@@ -54,8 +57,10 @@ Record the ids in the progress file once; don't look them up again.
 
 ## Code
 
-- Stay inside the issue's owned paths. When the change needs a file outside them, keep that change
-  minimal and comment on the issue saying which file and why.
+- Stay inside the issue's owned paths and never touch a path its `Do not touch` line names. When
+  the change needs a file outside the owned paths, edit nothing there yet: run
+  `orca orchestration ask` naming the file, why and your recommendation, and wait for the ruling.
+  With a yes, keep that change minimal and comment on the issue saying which file and why.
 - Write the failing test first for new behaviour, and a regression test for a bug. Keep existing
   assertions, coverage floors and timeouts.
 - Commit by logical step and stage exact paths.
@@ -66,7 +71,10 @@ Record the ids in the progress file once; don't look them up again.
 
 1. Merge `origin/<base>` (never rebase) once, right before the push you will report. Don't merge
    it again in a FIX round unless the PR shows a conflict: every merge commit needs a new review.
-2. Push the task branch.
+2. Push the task branch. Task CI runs on the pull request, so reuse the branch's open PR
+   (`gh pr list --head <branch> --state open`) or open a draft one:
+   `gh pr create --draft --base <base> --head <branch> --title "<issue title>" --body "Closes #<n>"`.
+   Record its number in the progress file. It stays a draft until Land.
 3. Wait for the exact head: `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)"`.
    On WSL set `ROADMAP_URL` to the Mac roadmap's tailnet URL.
 4. Fix failures you caused and repeat. When a failure is also red on the base branch, comment that
@@ -84,18 +92,27 @@ On a green SHA, set the card to **Reviewing** and comment on the issue:
 
 ```
 Review request: <full sha>
+Coder: <your terminal handle, the --from value in your preamble>
 ```
 
-Then end your turn and wait. The sweep starts a reviewer on a different model, and its verdict
-arrives as mail to you. Read it with `orca orchestration check` when Orca says you have messages.
+Then end your turn and wait. The sweep starts a reviewer on a different model. It posts the
+verdict as an issue comment, then mails it to your terminal handle, which wakes you. Read it with
+`orca orchestration check` when Orca says you have messages. That mail lives only while your
+terminal does, so a resumed session reads the verdict from the issue comments instead.
 
 ## FIX rounds
 
 The verdict's first line is `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
 
+Act only on a verdict whose SHA is your current head; ignore one for an older SHA. Before acting,
+find the issue comment with that same first line. If it isn't there yet, re-read the comments
+(`gh issue view <n> --repo <owner/repo> --comments`) once a minute for up to five minutes; if it
+still isn't there, ask the orchestrator rather than count without it.
+
 On FIX:
 1. Count the round: the number of issue comments starting `REVIEW VERDICT: FIX` since the last
-   comment starting `Ruling:` (all of them when there is no ruling). Write it to the progress file.
+   comment starting `Ruling:` (all of them when there is no ruling), including the one for your
+   head. Write it to the progress file.
 2. If this is the third FIX, set the card to **Needs you**, run `orca orchestration ask` with the
    three rounds' findings and your recommendation, and stop. The orchestrator answers with a
    `Ruling:` comment and mail.
@@ -109,31 +126,38 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
 1. If the issue's `Gate:` line is anything but `none`, run `orca orchestration ask` naming the gate
    (copy proof, live dry run or operator preview) and what you'd show for it, and wait for the
    reply. Do what it says before going on.
-2. Set the card to **Merging**. Open the PR with the `pr` skill: the issue's title, a body ending
-   `Closes #<n>`. Turn on auto-merge with `gh pr merge <pr> --auto --squash` (or the repository's
-   merge method). Never merge by hand.
-3. Comment the cost and a retro on the issue, once:
+2. Set the card to **Merging**. Write the draft PR's body with the `pr` skill: the issue's title,
+   a body ending `Closes #<n>`. Mark it ready with `gh pr ready <pr>` and turn on auto-merge with
+   `gh pr merge <pr> --auto --squash` (or the repository's merge method). Never merge by hand.
+3. Check the merge state: `gh pr view <pr> --json state,isDraft,headRefOid,mergeStateStatus,autoMergeRequest`.
+   The head must be the reviewed SHA, `isDraft` false, and either `state` is `MERGED` or
+   `autoMergeRequest` is set and `mergeStateStatus` is not `DIRTY`. On a conflict, merge the base,
+   push and ask for a new review; on anything else unexpected, ask the orchestrator.
+4. Comment the cost and a retro on the issue, once:
 
    ```
    Review cost: <reviewer agent / model / effort>, <FIX rounds> rounds
    Retro: <one line: what cost a round or would have been caught earlier>
    ```
-4. Send `worker_done --outcome succeeded` with the SHA, PR URL and green run URL, and stop.
+5. Send `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge state,
+   and stop.
 
 ## Limits
 
 At a usage or context limit, on the Fable usage-credits prompt, or on a "belongs to another
 account" prompt:
-1. Run `/handoff` into the worktree's `.work/`. When CI is red, first put the failing job, test
-   name and first error from `gh run view <id> --log-failed` in it.
-2. Set the card to **Handed off**.
-3. Send `worker_done --outcome failed` with the handoff path, and stop.
+1. Run `/handoff`. It writes to an ignored scratch area, or to the session scratchpad when the
+   worktree has none (`.work/` is not always ignored). When CI is red, first put the failing job,
+   test name and first error from `gh run view <id> --log-failed` in it.
+2. Write the handoff's absolute path into `.work/progress-<n>.md`, so the next session finds it.
+3. Set the card to **Handed off**.
+4. Send the single `worker_done --outcome failed --report-path <absolute handoff path>`, and stop.
 
 ## Mail
 
 `worker_done` is `orca orchestration send --type worker_done --subject <status> --body <text>
---task-id <id> --dispatch-id <id> --outcome <succeeded|failed>`, with the ids from your task
-preamble. Send it once.
+--task-id <id> --dispatch-id <id> --outcome <succeeded|failed> [--report-path <absolute path>]`,
+with the ids from your task preamble. Send it once.
 
 ## Questions
 

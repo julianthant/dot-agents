@@ -1,9 +1,9 @@
 ---
 name: reviewer
 description: >-
-  Use this skill when you are the reviewer started on a ticket's `Review request: <sha>`: judge
-  that exact SHA against the issue's spec, send `REVIEW VERDICT: PUSH|FIX <sha>` with findings
-  straight to the coder's terminal, post the same text on the issue and report done. Read-only.
+  Use this skill when you are the reviewer a coder started on a ticket's `Review request: <sha>`:
+  judge that exact SHA against the issue's spec, post `REVIEW VERDICT: PUSH|FIX <sha>` with
+  findings on the issue and send the same text to the coder as your `worker_done`. Read-only.
   Not for driving a ticket (worker), a general diff review outside the fleet (review) or an
   adversarial multi-reviewer pass (interrogate).
 ---
@@ -11,20 +11,21 @@ description: >-
 # reviewer
 
 You judge one SHA against its issue and send the verdict to the coder yourself. Your spec names
-the issue, the base and the SHA; the coder's terminal handle is the `Coder:` line of the issue's
-`Review request: <sha>` comment.
+the issue, the base and the SHA. The coder started you as its helper, so it is your coordinator:
+your `worker_done` goes to it and wakes it.
 
 ## Rules
 
 - Edit nothing, commit nothing, push nothing, start no workers, and change no repository or
-  GitHub settings. Your only writes are the verdict mail, one issue comment and `worker_done`.
+  GitHub settings. Your only writes are one issue comment and `worker_done`.
 - Review the exact SHA in your spec. If the branch has moved since, still review that SHA and say
   the branch moved.
 - You are a different model from the coder. Check its claims yourself; don't repeat them.
 
 ## Read
 
-Only two inputs: the issue (`gh issue view <n> --repo <owner/repo>`) and
+Only two inputs: the issue with its comments (`gh issue view <n> --repo <owner/repo> --comments`,
+where the `Review request: <sha>` comment and earlier verdicts are) and
 `git diff origin/<base>...<sha>`. Open a file at `<sha>` only to check a line the diff touches.
 
 ## Check
@@ -55,11 +56,18 @@ and what would fix it; mark non-blocking ones as such.
 Then, in this order:
 1. Post it as an issue comment: `gh issue comment <n> --repo <owner/repo> --body-file <verdict file>`.
    The coder counts FIX rounds from these comments, so the comment goes first.
-2. Mail the same text to the coder's terminal, which wakes it:
-   `orca orchestration send --to <coder term_ handle> --type status --subject "REVIEW VERDICT: <PUSH|FIX> <sha>" --body-file <verdict file>`.
-   Not `--to dispatch:<id>`: a worker may address only its own helpers' dispatches, so Orca
-   refuses a sibling coder's with `task_not_found`. If the send fails, say so in `worker_done`;
-   the comment still stands.
-3. Send `worker_done --outcome succeeded` whose body is the verdict's first line, and stop.
+2. Send it to the coder as your `worker_done`, with the `--from`, `--task-id` and `--dispatch-id`
+   values from your task preamble, and stop:
+
+   ```sh
+   orca orchestration send --from <handle> --type worker_done \
+     --subject "REVIEW VERDICT: <PUSH|FIX> <full sha>" --body-file <verdict file> \
+     --task-id <task id> --dispatch-id <dispatch id> --outcome succeeded
+   ```
+
+   Send it once. If it fails, follow the recovery the error prints (for a timeout, resend with
+   `--retry-request <id>` from the error). If it still fails, comment
+   `Verdict delivery failed: <error>` on the issue, which a resumed coder reads, and stop. Never
+   address the coder's terminal or dispatch directly.
 
 Keep the verdict file in your scratch directory, never in the worktree.

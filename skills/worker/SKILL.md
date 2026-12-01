@@ -15,8 +15,8 @@ the Run: mail it with no `--to`, only for a question, a park or a stop. Nobody r
 
 ## Never
 
-- Start a worker or a reviewer, switch the selected Orca account or bind yourself to a Run. Only
-  the sweep and the orchestrator do that.
+- Start any worker but your own reviewer (see Review request), switch the selected Orca account
+  or bind yourself to a Run.
 - Edit another worktree, the main checkout or the live `~/.agents` checkout.
 - Force-push, push `main`, `staging` or `development`, or merge a PR by hand.
 
@@ -88,17 +88,26 @@ inline. Fix what it finds, then push and wait for green again.
 
 ## Review request
 
-On a green SHA, set the card to **Reviewing** and comment on the issue:
+On a green SHA, set the card to **Reviewing** and comment `Review request: <full sha>` on the
+issue. The comment carries only that line: never post a terminal handle or other runtime id on
+the issue.
 
-```
-Review request: <full sha>
-Coder: <your terminal handle, the --from value in your preamble>
+Then start the reviewer as your own helper, from your terminal and your live Dispatch, on the
+issue's `Reviewer:` route (`<agent> / <model> / <effort>`). Once `seat.py` exists, start it through
+`seat.py start --role reviewer`, which keeps your `ORCA_*` identity; until then:
+
+```sh
+orca orchestration worker-start --from <your --from handle> --worktree current \
+  --agent <agent> --model <model> --effort <effort> --task-title "review <repo>#<n> <short sha>" \
+  --spec "Load the reviewer skill. Review <owner/repo>#<n> at SHA <full sha> against base <base>."
 ```
 
-Then end your turn and wait. The sweep starts a reviewer on a different model. It posts the
-verdict as an issue comment, then mails it to your terminal handle, which wakes you. Read it with
-`orca orchestration check` when Orca says you have messages. That mail lives only while your
-terminal does, so a resumed session reads the verdict from the issue comments instead.
+You are now the reviewer's coordinator. End your turn and wait; don't send `worker_done`, which
+would close the Dispatch the reviewer reports to. The reviewer posts its verdict as an issue
+comment and then sends it to you as its `worker_done`, which wakes you; read it with
+`orca orchestration check`. If the start fails or the reviewer finishes `failed` or without a
+verdict, start it once more, then ask the orchestrator. That mail lives only while your terminal
+does, so a resumed session reads the verdict from the issue comments instead.
 
 ## FIX rounds
 
@@ -126,21 +135,28 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
 1. If the issue's `Gate:` line is anything but `none`, run `orca orchestration ask` naming the gate
    (copy proof, live dry run or operator preview) and what you'd show for it, and wait for the
    reply. Do what it says before going on.
-2. Set the card to **Merging**. Write the draft PR's body with the `pr` skill: the issue's title,
-   a body ending `Closes #<n>`. Mark it ready with `gh pr ready <pr>` and turn on auto-merge with
-   `gh pr merge <pr> --auto --squash` (or the repository's merge method). Never merge by hand.
-3. Check the merge state: `gh pr view <pr> --json state,isDraft,headRefOid,mergeStateStatus,autoMergeRequest`.
-   The head must be the reviewed SHA, `isDraft` false, and either `state` is `MERGED` or
-   `autoMergeRequest` is set and `mergeStateStatus` is not `DIRTY`. On a conflict, merge the base,
-   push and ask for a new review; on anything else unexpected, ask the orchestrator.
-4. Comment the cost and a retro on the issue, once:
+2. Set the card to **Merging**. Check that the remote PR head is the reviewed SHA:
+   `gh pr view <pr> --json headRefOid --jq .headRefOid`. If it isn't, stop and ask the orchestrator.
+3. Write the draft PR's body with the `pr` skill: the issue's title, a body ending `Closes #<n>`.
+   Mark it ready with `gh pr ready <pr>` and turn on auto-merge pinned to that SHA:
+   `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
+   method). Never merge by hand.
+4. Wait for the merge: `gh pr checks <pr> --watch --required`, then
+   `gh pr view <pr> --json state,headRefOid,mergeStateStatus,autoMergeRequest` until `state` is
+   `MERGED`.
+   - On a conflict (`mergeStateStatus` `DIRTY`), first turn auto-merge off with
+     `gh pr merge <pr> --disable-auto`, then merge the base, push, wait for green and post a new
+     `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
+     for that new SHA, through this section again.
+   - On a red required check or anything else unexpected, ask the orchestrator.
+5. Comment the cost and a retro on the issue, once:
 
    ```
    Review cost: <reviewer agent / model / effort>, <FIX rounds> rounds
    Retro: <one line: what cost a round or would have been caught earlier>
    ```
-5. Send `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge state,
-   and stop.
+6. Only once `state` is `MERGED`, send `worker_done --outcome succeeded` with the SHA, PR URL,
+   green run URL and merge commit, and stop.
 
 ## Limits
 

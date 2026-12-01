@@ -23,7 +23,7 @@ gh run view <run> --attempt 1 -R <repo> --log-failed
 ```
 
 Check that the JSON's `attempt` is the one you were given. For a large log, read one failed job at
-a time with `gh run view --job <id> -R <repo> --log-failed`, taking the ids of the failed jobs from
+a time with `gh run view <run> --attempt 1 --job <id> -R <repo> --log-failed`, taking the ids of the failed jobs from
 `.jobs[] | select(.conclusion == "failure") | .databaseId` in that attempt's JSON (job ids belong to
 one attempt). For each failing test record: the job (platform), the test file and name, and the
 first error line.
@@ -71,7 +71,7 @@ Outcome: the development full run is green on <tests>.
 
 Now (full run <run> attempt <attempt> at <short sha>, <date>):
 - <shared source>:<line>: `<first error line>` in <test files> (<jobs>); the class it covers.
-Job logs: `gh run view --job <id> -R <repo> --log-failed`.
+Job logs: `gh run view <run> --attempt 1 --job <id> -R <repo> --log-failed`.
 
 Acceptance:
 - [ ] <tests> pass in the development full run.

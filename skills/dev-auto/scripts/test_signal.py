@@ -2,6 +2,7 @@ import argparse
 import io
 import json
 import re
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +17,7 @@ SWEEP = 180  # launchd StartInterval
 def harness(tmp):
     """Drive signal_tick and full_run_tick the way the sweep does, against fake GitHub and seat."""
     root = Path(tmp)
-    state = argparse.Namespace(attempts={}, starts=[], detail_reads=[], fail=None, dispatched="",
+    state = argparse.Namespace(attempts={}, starts=[], detail_reads=[], fail=None, dispatched="", tasks=[],
                                opts=argparse.Namespace(anchor="term_anchor", run="run_fleet"))
 
     def read(source, **query):
@@ -29,12 +30,23 @@ def harness(tmp):
         assert args[:2] == ("gh", "api"), args
         run, attempt = re.fullmatch(r"repos/julianthant/hr-relay/actions/runs/(\d+)/attempts/(\d+)", args[2]).groups()
         state.detail_reads.append((int(run), int(attempt)))
+        if int(run) not in state.attempts:
+            raise tick.OrcaError("gh api failed: HTTP 404")
         return json.dumps(state.attempts[int(run)][int(attempt)])
+
+    def runtime(*args):
+        assert args[:2] == ("orchestration", "task-list") and "--run" in args, args
+        return {"tasks": [{"task_title": title} for title in state.tasks]}
 
     def start(cfg, role, issue, host, route, **kw):
         state.starts.append(dict(role=role, issue=issue, host=host, route=route, **kw))
+        assert kw.get("retry_request") is None
         if state.fail:
             error, state.fail = state.fail, None
+            if error == "lost":  # Orca started the Task, then the receipt was lost
+                args = kw["worker_args"]
+                state.tasks.append(args[args.index("--task-title") + 1])
+                raise subprocess.TimeoutExpired("orca", 900)
             raise error
         return dict(label="Seat", route=route, dispatch="ctx_signal", terminal="term_signal")
 
@@ -43,13 +55,14 @@ def harness(tmp):
         with (patch.object(tick, "FULL_RUN_STAMP", root / "full-run.json"),
               patch.object(tick.fleet_seat, "HOLDS", root / "holds.json"),
               patch.object(tick.github_poller, "read", side_effect=read), patch.object(tick, "command", command),
+              patch.object(tick, "runtime", runtime),
               patch.object(tick, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
               patch.object(tick.fleet_seat, "start", side_effect=start),
               patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
               redirect_stdout(io.StringIO())):
             try:
                 tick.signal_tick(state.opts, root / "hr-relay")
-            except (tick.OrcaError, tick.fleet_seat.NoSeat):
+            except tick.OrcaError:
                 pass  # scheduled_tick logs a failed step and runs the next one
             tick.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
 
@@ -119,24 +132,30 @@ with TemporaryDirectory() as tmp:
     assert len(h.starts) == 2 and "301 attempt 1" in spec_of(h.starts[1])
     assert [e["run"] for e in h.pending()] == [302]
 
-# Finding 2b: a start Orca applied before its receipt was lost is replayed by request id, never started anew.
+# Finding 2b: a start that takes effect but returns no receipt is never started again: the next sweep finds
+# its deterministic Task title in task-list and settles the run.
 with TemporaryDirectory() as tmp:
     h = harness(tmp)
-    chosen = ["antigravity", "gemini-4-neon-xhigh", "-"]
-    (h.root / "seat-requests.json").write_text(json.dumps({"req_1": {"route": chosen, "host": "local"}}))
     h.tick(0, dispatched=URL.format(401))
     h.attempts[401] = {1: attempt("completed", "failure")}
-    lost = tick.OrcaError("inspect Orca request req_1")
-    lost.request_id = "req_1"
-    h.fail = lost
+    h.fail = "lost"
     h.tick(SWEEP)
-    assert h.pending() == [{"run": 401, "request": "req_1", "route": chosen}]
+    assert h.tasks == ["signal 401 attempt 1"] and h.pending() == [{"run": 401, "starting": True}]
     h.tick(2 * SWEEP)
-    assert len(h.starts) == 2 and h.starts[0].get("retry_request") is None
-    assert h.starts[1]["retry_request"] == "req_1" and h.starts[1]["route"] == tuple(chosen)
-    assert h.pending() == []
     h.tick(3 * SWEEP)
-    assert len(h.starts) == 2
+    assert len(h.starts) == 1 and h.pending() == []
+
+# Finding 2c: each pending run is isolated: a persistent 404 on the first entry stays pending and logged,
+# and a later red entry still signals.
+with TemporaryDirectory() as tmp:
+    h = harness(tmp)
+    h.tick(0, dispatched=URL.format(601))
+    h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(602))
+    h.attempts[602] = {1: attempt("completed", "failure")}
+    h.tick(tick.FULL_RUN_SECONDS + SWEEP)
+    h.tick(tick.FULL_RUN_SECONDS + 2 * SWEEP)
+    assert len(h.starts) == 1 and "602 attempt 1" in spec_of(h.starts[0])
+    assert [e["run"] for e in h.pending()] == [601]
 
 # Finding 3: a manual rerun reuses the run id; the sweep judges and briefs only the attempt it dispatched.
 with TemporaryDirectory() as tmp:
@@ -155,7 +174,9 @@ with TemporaryDirectory() as tmp:
 # Finding 4: the skill keys a group by the shared source, traced past test frames, and matches a Bug by its
 # stated coverage, so one regression across two test files is one group and joins the Bug that covers it.
 skill = (Path(__file__).resolve().parents[2] / "signal/SKILL.md").read_text()
-assert "--attempt 1" in skill and "not the test name" in skill
+assert "not the test name" in skill
+views = re.findall(r"gh run view[^`\n]*", skill)
+assert len(views) >= 4 and all("--attempt 1" in v for v in views), views
 assert re.search(r"(?s)test file.{0,200}trace", skill), "the key must trace past a test-file frame"
 assert re.search(r"(?s)stated coverage", skill) and "#1350" in skill
 

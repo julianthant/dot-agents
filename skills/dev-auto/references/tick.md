@@ -226,10 +226,11 @@ manual rerun under the same id changes nothing. Once that attempt has concluded
 `failure`, the tick starts one research worker on the `loop_worker` chain in the
 first configured checkout, with the `signal` skill, the run id and the attempt,
 and drops the run from the list; a green or cancelled attempt is dropped with no
-worker. A run whose start fails stays pending across later dispatches and is
-retried each tick. When Orca loses a start's receipt, the stamp keeps the request
-id and the chosen route, and the next tick replays that request instead of
-starting a second worker.
+worker. Each pending run is handled on its own: a lookup or start error is logged, the
+run stays pending and later runs still proceed. Before starting, the tick saves
+the run as `starting` and names the Task `signal <run> attempt 1`. A start with no
+clean receipt is never repeated blindly: the next sweep looks that title up in
+`task-list` and treats a match as started.
 
 Disable automatic starts with one command. This persists across logins and
 unloads the running job.

@@ -3757,42 +3757,58 @@ def write_stamp(stamp):
 def signal_tick(opts, checkout):
     """Start one signal worker per dispatched full run whose own attempt concluded failure."""
     stamp = read_stamp()
+    failures = []
     for entry in list(stamp.get("pending", [])):
         run_id = entry["run"]
-        # The dispatch is attempt 1; a manual rerun adds attempts under the same id. Read GitHub directly:
-        # the roadmap drops an on-demand lookup unread for longer than the sweep interval.
-        attempt = json.loads(command("gh", "api", f"repos/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"))
-        if attempt.get("status") != "completed":
-            continue
-        if attempt.get("conclusion") == "failure":
-            actor, _ = supervisor(opts)
-            route = tuple(entry.get("route") or fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
-            url = f"https://github.com/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"
-            spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause. "
-                    f"Load the signal skill and follow it for run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
-                    "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
-            try:
-                receipt = fleet_seat.start(
-                    fleet_seat.account_usage.load_config(), "research", None, "local", route, runtime=runtime,
-                    candidates=fleet_seat.routes_for("loop_worker", route), retry_request=entry.get("request"),
-                    worker_args=[*actor, "--task-title", f"signal run {run_id}", "--spec", spec,
-                                 "--worktree", "path:" + str(checkout)])
-            except StartNotApplied:
-                entry.pop("request", None)
-                entry.pop("route", None)
+        try:
+            if signal_run(opts, checkout, stamp, entry):
+                stamp["pending"].remove(entry)
                 write_stamp(stamp)
-                raise
-            except OrcaError as e:
-                # Orca may have started the worker before its receipt was lost: replay that request, never a new start.
-                if request := getattr(e, "request_id", None):
-                    # seat.start recorded the route it chose under this request; a replay must name the same one.
-                    held = (fleet_seat.account_usage.load_json(fleet_seat.HOLDS.with_name("seat-requests.json")) or {}).get(request)
-                    entry.update(request=request, route=list((held or {}).get("route") or route))
-                    write_stamp(stamp)
-                raise
-            log("signal", {"run": run_id, "dispatch": receipt["dispatch"], "route": receipt["route"]})
-        stamp["pending"].remove(entry)
+        except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError, fleet_seat.NoSeat) as e:
+            # One run's lookup or start failure stays pending without holding back the runs after it.
+            log("signal", {"run": run_id, "reason": str(e)})
+            failures.append(run_id)
+    if failures:
+        raise OrcaError(f"signal pending for runs {failures}")
+
+
+def signal_run(opts, checkout, stamp, entry):
+    """True when the run needs nothing more: green, or its signal worker started."""
+    run_id = entry["run"]
+    title = f"signal {run_id} attempt 1"
+    if entry.get("starting"):
+        actor, run = supervisor(opts)
+        # An earlier start had no clean receipt; its Task title says whether it took effect.
+        tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]
+        if any(t.get("task_title") == title for t in tasks):
+            log("signal", {"run": run_id, "adopted": title})
+            return True
+    # The dispatch is attempt 1; a manual rerun adds attempts under the same id. Read GitHub directly:
+    # the roadmap drops an on-demand lookup unread for longer than the sweep interval.
+    attempt = json.loads(command("gh", "api", f"repos/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"))
+    if attempt.get("status") != "completed":
+        return False
+    if attempt.get("conclusion") != "failure":
+        return True
+    route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    url = f"https://github.com/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"
+    spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause. "
+            f"Load the signal skill and follow it for run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
+            "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
+    actor, _ = supervisor(opts)
+    entry["starting"] = True
+    write_stamp(stamp)
+    try:
+        receipt = fleet_seat.start(
+            fleet_seat.account_usage.load_config(), "research", None, "local", route, runtime=runtime,
+            candidates=fleet_seat.routes_for("loop_worker", route),
+            worker_args=[*actor, "--task-title", title, "--spec", spec, "--worktree", "path:" + str(checkout)])
+    except (StartNotApplied, fleet_seat.NoSeat):
+        entry.pop("starting")  # nothing started: the next sweep may start afresh
         write_stamp(stamp)
+        raise
+    log("signal", {"run": run_id, "dispatch": receipt["dispatch"], "route": receipt["route"]})
+    return True
 
 
 def scheduled_supervisor(opts, path, checkout):

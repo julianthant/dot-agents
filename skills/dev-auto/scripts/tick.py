@@ -757,10 +757,9 @@ def post_overlap_note(db, number, rec):
         db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
 
 
-def runtime(*args):
-    # Production calls inherit the caller's Orca identity, including its worker restrictions.
-    # Orca account commands always operate on this host.
-    target = () if args[0] == "account" else ("--environment", "local")
+def runtime(*args, pin_local=True):
+    # Account commands operate locally. The seat CLI keeps the invoking Dispatch's Run home.
+    target = ("--environment", "local") if pin_local and args[0] != "account" else ()
     response = json.loads(command(ORCA, *args, *target, "--json"))
     if response.get("ok") is not True:
         raise OrcaError(str(response.get("error")))

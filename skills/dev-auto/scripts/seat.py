@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from functools import partial
 from pathlib import Path
 
 import account_usage
@@ -192,7 +193,7 @@ def codex_reason(plan_name, plan, route, held, five, week):
         return f"weekly {week:.0f}%: gpt-6.2-sol medium only"
     if week >= LIM["weekly"]["one_ticket"] and len(held) >= 1:
         return f"weekly {week:.0f}%: one worker until the weekly limit"
-    # shortcut: an unknown held route weighs 2, until every start goes through `hold`
+    # shortcut: an unknown held route weighs 2, until its plan defines a weight
     used = sum(weights.get(r, 2) for r in held)
     if used + weights[route] > plan["capacity"]:
         return f"capacity {used} + {weights[route]} over {plan['capacity']}"
@@ -516,12 +517,13 @@ def main(argv=None):
     if args.keep_open:
         worker_args.append("--keep-open")
     from tick import runtime
+    run = partial(runtime, pin_local=False)
 
     def abandon(_):
-        runtime("orchestration", "worker-abandon", "--dispatch", args.retry_of)
+        run("orchestration", "worker-abandon", "--dispatch", args.retry_of)
 
     try:
-        receipt = start(cfg, args.role, args.issue, args.host, route, runtime=runtime, worker_args=worker_args,
+        receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         for reason in getattr(exc, "reasons", [str(exc), *getattr(exc, "__notes__", ())]):

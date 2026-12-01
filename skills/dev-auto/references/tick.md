@@ -4,8 +4,9 @@ How `seat.py` and the launchd `tick.py` behave. The orchestrator workflow is in 
 
 ## Account picker
 
-Use `seat.py start` for hand starts from the coordinating Run. Fill, review
-and watch use the same start function.
+Use `seat.py start` for hand starts. It launches as the caller, so a worker
+starting a reviewer helper runs it from its live Dispatch with the Orca
+environment intact. Fill, review and watch use the same start function.
 
 ```sh
 python3 scripts/seat.py start --role coder --issue 123 --host local \

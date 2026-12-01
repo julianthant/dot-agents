@@ -98,7 +98,8 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 
 ## Accounts
 
-Use `seat.py start` from the coordinating Run for every hand start.
+Use `seat.py start` for every hand start. To start a reviewer as a helper, run it from the
+calling worker's live Dispatch with its Orca environment intact.
 
 ```sh
 python3 scripts/seat.py start --role coder --issue "$issue" --host local \

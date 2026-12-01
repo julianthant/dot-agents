@@ -3732,10 +3732,41 @@ def full_run_tick(now=None):
     if any(r.get("status") in ("queued", "in_progress", "waiting", "requested", "pending") for r in runs):
         log("full-run", "skipped: a full run is already queued or running")
         return
-    command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH)
+    out = command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH) or ""
+    # gh prints the created run's URL when GitHub returns it; signal_tick watches only that run.
+    stamp = {"at": now}
+    if m := re.search(r"/actions/runs/(\d+)", out):
+        stamp["run"] = int(m[1])
     FULL_RUN_STAMP.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    FULL_RUN_STAMP.write_text(json.dumps({"at": now}))
-    log("full-run", f"dispatched {FULL_RUN_WORKFLOW} on {FULL_RUN_BRANCH}")
+    FULL_RUN_STAMP.write_text(json.dumps(stamp))
+    log("full-run", f"dispatched {FULL_RUN_WORKFLOW} on {FULL_RUN_BRANCH}" + (f" as run {stamp['run']}" if "run" in stamp else ""))
+
+
+def signal_tick(opts, checkout):
+    """Start one signal worker, once, when the full run the tick dispatched concluded failure."""
+    try:
+        stamp = json.loads(FULL_RUN_STAMP.read_text())
+    except (OSError, ValueError):
+        return
+    run_id = stamp.get("run")
+    if not run_id or stamp.get("settled"):
+        return
+    run = github_state("runs", repo="hr-relay", id=str(run_id))
+    if run.get("status") != "completed":
+        return
+    if run.get("conclusion") == "failure":
+        actor, _ = supervisor(opts)
+        route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+        spec = (f"/goal Group the failures of red full run {run_id} in {FULL_RUN_REPO} into one Bug per root cause. "
+                f"Load the signal skill and follow it for run {run_id} in {FULL_RUN_REPO} ({run.get('html_url')}). "
+                "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
+        receipt = fleet_seat.start(fleet_seat.account_usage.load_config(), "research", None, "local", route,
+                                   runtime=runtime, candidates=fleet_seat.routes_for("loop_worker", route),
+                                   worker_args=[*actor, "--task-title", f"signal run {run_id}", "--spec", spec,
+                                                "--worktree", "path:" + str(checkout)])
+        log("signal", {"run": run_id, "dispatch": receipt["dispatch"], "route": receipt["route"]})
+    stamp["settled"] = True
+    FULL_RUN_STAMP.write_text(json.dumps(stamp))
 
 
 def scheduled_supervisor(opts, path, checkout):
@@ -3833,6 +3864,7 @@ def scheduled_tick(args):
                             opts.repo_path = repo
                             step(phase, action, opts, db)
             step("state", advance)
+            step("signal", signal_tick, opts, args.repo_paths[0])
             step("full-run", full_run_tick)
 
         path = state / "tick.json"

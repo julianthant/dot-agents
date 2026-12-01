@@ -3641,18 +3641,20 @@ with TemporaryDirectory() as tmp:
             patch.object(tick, "watch_tick", phase("watch")), patch.object(tick, "review_tick", phase("review")), \
             patch.object(tick, "close_tick", phase("close")), patch.object(tick, "fill_tick", phase("fill")), \
             patch.object(tick, "full_run_tick", phase_full := Mock()), \
+            patch.object(tick, "signal_tick", phase_signal := Mock()), \
             redirect_stdout(io.StringIO()) as output:
         assert tick.scheduled_tick(args) == 1
         bind.assert_called_once()
         roster.assert_called_once_with(args.run)
         phase_full.assert_called_once_with()
+        phase_signal.assert_called_once()
         status = json.loads((root / "tick.json").read_text())
         assert status["lastRun"] and status["errors"] == [{"phase": "review", "error": "OrcaError"}], status
         assert "private CLI error" in output.getvalue()
         assert calls == [("watch", None), ("review", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"full-run"']
+            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"']
         calls.clear()
         bind.side_effect = tick.OrcaError("wrong Run")
         other_run = [{"truncated": False, "terminals": [{"handle": args.anchor}]},
@@ -4124,7 +4126,7 @@ def check_anchor(scenario):
         stack.enter_context(patch.object(tick, "SNAPSHOT", root / "issues.json"))
         stack.enter_context(patch.object(tick, "runtime", side_effect=rpc))
         stack.enter_context(patch.object(tick, "watch_tick", side_effect=lambda opts, db: watched.append(opts.anchor)))
-        for phase in ("review_tick", "close_tick", "fill_tick", "full_run_tick"):
+        for phase in ("review_tick", "close_tick", "fill_tick", "signal_tick", "full_run_tick"):
             stack.enter_context(patch.object(tick, phase))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         if scenario in ("other-owner", "live-unbound"):

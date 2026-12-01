@@ -9,12 +9,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-import seat as fleet_seat
+import seat as pick
 
-pro, mx = fleet_seat.LIM["claude"]["pro"], fleet_seat.LIM["claude"]["max"]
-plus, lite = fleet_seat.LIM["codex"]["plus"], fleet_seat.LIM["codex"]["prolite"]
+pro, mx = pick.LIM["claude"]["pro"], pick.LIM["claude"]["max"]
+plus, lite = pick.LIM["codex"]["plus"], pick.LIM["codex"]["prolite"]
 S, O = "claude-sonnet-5-5", "claude-opus-5-5"
-c = fleet_seat.claude_reason
+c = pick.claude_reason
 
 # Pro: 2 Opus + 2 Sonnet; above 60% 5-hour 1 + 1; hands off at 95%.
 assert c(pro, S, [O, O, S], 10, 0) is None
@@ -31,7 +31,7 @@ assert c(mx, S, [S, S], 10, 90) == "2 of 2 sessions"
 assert c(pro, O, [], 10, 97) == "weekly 97%: Sonnet only"
 assert c(pro, S, [], 10, 97) is None
 
-x = fleet_seat.codex_reason
+x = pick.codex_reason
 M, H = "gpt-6.2-sol:medium", "gpt-6.2-sol:high"
 assert x("plus", plus, M, [M, M, M], 0, 0) is None
 assert x("plus", plus, H, [M, M, M], 0, 0) == "capacity 3 + 2 over 4"
@@ -61,29 +61,29 @@ with TemporaryDirectory() as temp:
             ("orca", "terminal", "list", "--limit", "10000", "--json", "--environment", "local"): {
                 "terminals": [{"handle": "worker"}]},
         }
-        return fleet_seat.subprocess.CompletedProcess(args, 0, json.dumps({"result": replies[tuple(args)]}))
+        return pick.subprocess.CompletedProcess(args, 0, json.dumps({"result": replies[tuple(args)]}))
 
-    loader = fleet_seat.account_usage.load_config
-    with (patch.object(fleet_seat, "HOLDS", root / "holds.json"),
-          patch.object(fleet_seat, "STATE", root),
-          patch.object(fleet_seat.account_usage, "ORCA", "orca"),
-          patch.object(fleet_seat.account_usage, "load_config", side_effect=lambda: loader(config)),
-          patch.object(fleet_seat.time, "time", side_effect=[10, 11, 12, 13]),
-          patch.object(fleet_seat.subprocess, "run", side_effect=fake_orca),
+    loader = pick.account_usage.load_config
+    with (patch.object(pick, "HOLDS", root / "holds.json"),
+          patch.object(pick, "STATE", root),
+          patch.object(pick.account_usage, "ORCA", "orca"),
+          patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
+          patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
+          patch.object(pick.subprocess, "run", side_effect=fake_orca),
           patch("tick.runtime", side_effect=lambda *args: (
               {"claude": account} if args[:2] == ("account", "list") else {
                   "dispatchId": "fixture-dispatch", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]})),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
         rate_file.write_text(json.dumps({"saved_at": 2, "rate_limits": {"five_hour": {"used_percentage": 5}}}))
-        assert fleet_seat.main(["start", "--role", "coder", "--issue", "42", "--host", "local",
+        assert pick.main(["start", "--role", "coder", "--issue", "42", "--host", "local",
                                 "--route", f"claude/{S}/medium", "--task", "fixture-task"]) == 0
         assert json.loads(output.getvalue()) == {"label": "Fixture", "route": ["claude", S, "medium"],
                                                 "dispatch": "fixture-dispatch", "terminal": "worker"}
-        assert json.loads(fleet_seat.HOLDS.read_text())["worker"]["account"] == "fixture"
-        assert fleet_seat.main(["due"]) == 1
+        assert json.loads(pick.HOLDS.read_text())["worker"]["account"] == "fixture"
+        assert pick.main(["due"]) == 1
         limits["updatedAt"] = 3000
-        assert fleet_seat.main(["due"]) == 0
+        assert pick.main(["due"]) == 0
         assert output.getvalue().splitlines()[-1] == "Fixture worker 5-hour 96%"
 
 
@@ -91,8 +91,8 @@ with TemporaryDirectory() as temp:
 accounts = {"account": [dict(id=i, label=i, agent="codex", plan=p, host="local", enabled=True)
                         for i, p in (("ais", "plus"), ("lite", "prolite"), ("free", "plus"))]}
 use = {"ais": (91, 10), "lite": (0, 100), "free": (20, 20)}
-seat = lambda model: fleet_seat.pick(accounts, "codex", model, "medium", "local", 0, holds=[])
-with patch.object(fleet_seat, "windows", lambda cfg, row, now: use[row["id"]]):
+seat = lambda model: pick.pick(accounts, "codex", model, "medium", "local", 0, holds=[])
+with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     chosen, why = seat("gpt-6.2-astra")
     assert chosen is None and why == ["lite: limit reached (5-hour 0%, weekly 100%)", "ais: 5-hour 91%: under 10% left", "free: no weight for gpt-6.2-astra:medium in limits.toml"], why
     use["lite"] = (99, 50)  # Pro Lite has no 5-hour window to run out of
@@ -103,66 +103,66 @@ with patch.object(fleet_seat, "windows", lambda cfg, row, now: use[row["id"]]):
     assert seat("gpt-6.2-sol")[0] is None  # Pro Lite takes no coders
 
 # A failed handoff survives hold cleanup and overrides lagging usage until the affected window resets.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"):
+with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
     fleet = {"account": [dict(row, home="") for row in accounts["account"]]}
     cfg_row = fleet["account"][0]
     route = ("codex", "gpt-6.2-sol", "medium", "local")
     readings = {("codex", "ais"): (990, [(10, 1200, "five_hour"), (20, 8000, "weekly")]),
                 ("codex", "free"): (990, [(50, 1200, "five_hour")])}
-    with patch.object(fleet_seat.account_usage, "orca_usage", return_value=readings), \
-            patch.object(fleet_seat.account_usage, "orca_key", side_effect=lambda row, now: (row["agent"], row["id"])), \
-            patch.object(fleet_seat, "live_holds", return_value=[]):
-        assert fleet_seat.pick(fleet, *route, 1000, holds=[])[0]["id"] == "ais"
-        fleet_seat.record_usage_handoff(fleet, "local", "ais", 1000, "5-hour limit")
-        chosen, why = fleet_seat.pick(fleet, *route, 1199, holds=[])
+    with patch.object(pick.account_usage, "orca_usage", return_value=readings), \
+            patch.object(pick.account_usage, "orca_key", side_effect=lambda row, now: (row["agent"], row["id"])), \
+            patch.object(pick, "live_holds", return_value=[]):
+        assert pick.pick(fleet, *route, 1000, holds=[])[0]["id"] == "ais"
+        pick.record_usage_handoff(fleet, "local", "ais", 1000, "5-hour limit")
+        chosen, why = pick.pick(fleet, *route, 1199, holds=[])
         assert chosen["id"] == "free" and why == ["ais: waiting for 5-hour reset after usage handoff"]
-        assert fleet_seat.pick(fleet, *route, 1200, holds=[])[0]["id"] == "ais"
-        fleet_seat.record_usage_handoff(fleet, "local", "ais", 1300, "weekly limit")
-        assert fleet_seat.pick(fleet, *route, 7999, holds=[])[0]["id"] == "free"
-        assert fleet_seat.pick(fleet, *route, 8000, holds=[])[0]["id"] == "ais"
+        assert pick.pick(fleet, *route, 1200, holds=[])[0]["id"] == "ais"
+        pick.record_usage_handoff(fleet, "local", "ais", 1300, "weekly limit")
+        assert pick.pick(fleet, *route, 7999, holds=[])[0]["id"] == "free"
+        assert pick.pick(fleet, *route, 8000, holds=[])[0]["id"] == "ais"
         paired = {"account": [dict(cfg_row, host="other")]}
-        assert fleet_seat.pick(paired, *route[:3], "other", 1400, holds=[])[0]["id"] == "ais"
+        assert pick.pick(paired, *route[:3], "other", 1400, holds=[])[0]["id"] == "ais"
 
         # A reading taken after the limit hit that shows the window open again clears the record;
         # an older reading, or a newer one still at the limit, does not.
         saved = lambda: json.loads((Path(temp) / "usage-handoffs.json").read_text())["local"]
-        fleet_seat.record_usage_handoff(fleet, "local", "ais", 2000, "weekly limit")
+        pick.record_usage_handoff(fleet, "local", "ais", 2000, "weekly limit")
         assert saved()["ais"] == {"until": 8000, "window": "weekly", "at": 2000}
-        assert fleet_seat.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free"  # the reading is from 990
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free"  # the reading is from 990
         readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (97, 8000, "weekly")])
-        assert fleet_seat.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free" and "ais" in saved()
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "free" and "ais" in saved()
         readings["codex", "ais"] = (2050, [(10, 1200, "five_hour"), (0, 8000, "weekly")])
-        assert fleet_seat.pick(fleet, *route, 2100, holds=[])[0]["id"] == "ais" and "ais" not in saved()
+        assert pick.pick(fleet, *route, 2100, holds=[])[0]["id"] == "ais" and "ais" not in saved()
         # A second hit on a recorded account moves `at`, so the reading between the two hits is stale again.
-        fleet_seat.record_usage_handoff(fleet, "local", "ais", 2200, "weekly limit")
+        pick.record_usage_handoff(fleet, "local", "ais", 2200, "weekly limit")
         readings["codex", "ais"] = (2250, [(10, 2500, "five_hour"), (0, 8000, "weekly")])
-        fleet_seat.record_usage_handoff(fleet, "local", "ais", 2300, "5-hour limit")
+        pick.record_usage_handoff(fleet, "local", "ais", 2300, "5-hour limit")
         assert saved()["ais"] == {"until": 8000, "window": "weekly", "at": 2300}
-        assert fleet_seat.pick(fleet, *route, 2400, holds=[])[0]["id"] == "free"
+        assert pick.pick(fleet, *route, 2400, holds=[])[0]["id"] == "free"
         # Records written before `at` existed keep blocking until their window resets.
         (Path(temp) / "usage-handoffs.json").write_text(json.dumps({"local": {"ais": {"until": 8000, "window": "weekly"}}}))
         readings["codex", "ais"] = (2500, [(0, 1200, "five_hour"), (0, 8000, "weekly")])
-        assert fleet_seat.pick(fleet, *route, 2600, holds=[])[0]["id"] == "free"
+        assert pick.pick(fleet, *route, 2600, holds=[])[0]["id"] == "free"
 
 row = {"id": "a", "label": "a", "agent": "codex", "plan": "plus"}
-assert fleet_seat.past_handoff(row, 10, 100).startswith("limit reached")
+assert pick.past_handoff(row, 10, 100).startswith("limit reached")
 
 # Fill: ready = open leaf Task, no open blocker, nobody on it, not parked.
 mk = lambda **k: {"open": True, "kids": 0, "type": "Task", "blockers": [], "later": False, "ms": "Staging cut", "status": "Todo", "agent": None, **k}
 data = {"issues": [mk(n=1), mk(n=2, blockers=[1]), mk(n=3, agent="Coding"), mk(n=4, later=True), mk(n=5, kids=3), mk(n=6, open=False)]}
-assert [i["n"] for i in fleet_seat.ready_tickets(data)] == [1]
-with patch.object(fleet_seat, "pick", return_value=(None, [])):
-    assert fleet_seat.fill({}, "local", 0, data)[1] is False
+assert [i["n"] for i in pick.ready_tickets(data)] == [1]
+with patch.object(pick, "pick", return_value=(None, [])):
+    assert pick.fill({}, "local", 0, data)[1] is False
 
 # A partial terminal inventory must never prune another fleet worker's hold.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"):
+with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
     original = '{"worker": {"host": "local"}}'
-    fleet_seat.HOLDS.write_text(original)
-    with patch.object(fleet_seat.subprocess, "run", return_value=fleet_seat.subprocess.CompletedProcess(
+    pick.HOLDS.write_text(original)
+    with patch.object(pick.subprocess, "run", return_value=pick.subprocess.CompletedProcess(
             [], 0, '{"result":{"terminals":[],"truncated":true}}')):
         with TestCase().assertRaisesRegex(OSError, "incomplete Orca terminal list"):
-            fleet_seat.live_holds("local")
-    assert fleet_seat.HOLDS.read_text() == original
+            pick.live_holds("local")
+    assert pick.HOLDS.read_text() == original
 
 # A prune and a hold on the same ledger use the same lock, including fill's writer.
 import fcntl
@@ -170,32 +170,32 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 import tick
 
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"):
-    fleet_seat.HOLDS.write_text('{"dead":{"host":"local"},"remote":{"host":"other"}}')
+with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
+    pick.HOLDS.write_text('{"dead":{"host":"local"},"remote":{"host":"other"}}')
     pruning, resume = threading.Event(), threading.Event()
     def inventory(host):
         pruning.set()
         assert resume.wait(5)
         return set()
-    with patch.object(fleet_seat, "live_handles", inventory), ThreadPoolExecutor(3) as pool:
-        prune = pool.submit(fleet_seat.live_holds, "local")
+    with patch.object(pick, "live_handles", inventory), ThreadPoolExecutor(3) as pool:
+        prune = pool.submit(pick.live_holds, "local")
         assert pruning.wait(5)
         try:
-            with fleet_seat.HOLDS.with_suffix(".lock").open("a") as lock:
+            with pick.HOLDS.with_suffix(".lock").open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     raise AssertionError("pruning must hold the ledger lock during inventory")
                 except BlockingIOError:
                     pass
-            fleet = pool.submit(fleet_seat.record_hold, dict(terminal="fleet", account="a", label="a",
-                                route=("codex", M, "medium"), time=0, holds=fleet_seat.HOLDS))
+            fleet = pool.submit(pick.record_hold, dict(terminal="fleet", account="a", label="a",
+                                route=("codex", M, "medium"), time=0, holds=pick.HOLDS))
             fill = pool.submit(tick.record_hold, dict(terminal="fill", account="a", label="a",
-                               route=("codex", M, "medium", None), time=0, holds=str(fleet_seat.HOLDS)))
+                               route=("codex", M, "medium", None), time=0, holds=str(pick.HOLDS)))
         finally:
             resume.set()
         for job in (prune, fleet, fill):
             job.result()
-    assert set(json.loads(fleet_seat.HOLDS.read_text())) == {"fleet", "fill", "remote"}
+    assert set(json.loads(pick.HOLDS.read_text())) == {"fleet", "fill", "remote"}
 
 # Codex homes share one sessions folder whose newest row names no writer: Codex reads only Orca's per-account
 # reading, even as the active account; each window comes from the newest reading that has it.
@@ -203,43 +203,43 @@ now = 1_000_000
 row = {"agent": "codex", "id": "seat", "host": "local", "home": "/h"}
 orca = {("codex", "seat"): (now - 600, [(100, now + 3600, "five_hour"), (40, now + 86400, "weekly")])}
 shared = (now - 60, [(23, now + 3600, "five_hour"), (94, now + 86400, "weekly")])
-with patch.object(fleet_seat.account_usage, "orca_usage", return_value=orca), \
-        patch.object(fleet_seat.account_usage, "orca_key", return_value=("codex", "seat")), \
-        patch.object(fleet_seat.account_usage, "file_usage", return_value=shared):
-    assert fleet_seat.windows({}, row, now) == (100.0, 40.0)  # another account wrote the file
-    assert fleet_seat.windows({}, dict(row, agent="claude"), now) == (23.0, 94.0)
+with patch.object(pick.account_usage, "orca_usage", return_value=orca), \
+        patch.object(pick.account_usage, "orca_key", return_value=("codex", "seat")), \
+        patch.object(pick.account_usage, "file_usage", return_value=shared):
+    assert pick.windows({}, row, now) == (100.0, 40.0)  # another account wrote the file
+    assert pick.windows({}, dict(row, agent="claude"), now) == (23.0, 94.0)
     orca[("active", "codex")] = "seat"
     # A newer reading another account wrote does not override this seat's 97% weekly.
     orca[("codex", "seat")] = (now - 600, [(10, now + 3600, "five_hour"), (97, now + 86400, "weekly")])
-    assert fleet_seat.windows({}, row, now) == (10.0, 97.0)
+    assert pick.windows({}, row, now) == (10.0, 97.0)
     del orca[("active", "codex")]
     orca[("codex", "seat")] = (now - 600, [(100, now + 3600, "five_hour"), (40, now + 86400, "weekly")])
-with patch.object(fleet_seat.account_usage, "orca_usage", return_value={}), \
-        patch.object(fleet_seat.account_usage, "orca_key", return_value=("codex", "seat")), \
-        patch.object(fleet_seat.account_usage, "file_usage", return_value=shared):
-    assert fleet_seat.windows({}, row, now) == (None, None)  # never read: the shared file is not this account's
+with patch.object(pick.account_usage, "orca_usage", return_value={}), \
+        patch.object(pick.account_usage, "orca_key", return_value=("codex", "seat")), \
+        patch.object(pick.account_usage, "file_usage", return_value=shared):
+    assert pick.windows({}, row, now) == (None, None)  # never read: the shared file is not this account's
 # A newer reading without the weekly window keeps the older weekly use instead of reading 0.
 weekly_only = (now - 30, [(10, now + 3600, "five_hour")])
-with patch.object(fleet_seat.account_usage, "orca_usage", return_value=orca), \
-        patch.object(fleet_seat.account_usage, "orca_key", return_value=("codex", "seat")), \
-        patch.object(fleet_seat.account_usage, "file_usage", return_value=weekly_only):
-    assert fleet_seat.windows({}, dict(row, agent="claude"), now) == (10.0, 40.0)
+with patch.object(pick.account_usage, "orca_usage", return_value=orca), \
+        patch.object(pick.account_usage, "orca_key", return_value=("codex", "seat")), \
+        patch.object(pick.account_usage, "file_usage", return_value=weekly_only):
+    assert pick.windows({}, dict(row, agent="claude"), now) == (10.0, 40.0)
 
 # The same Orca id may exist on two hosts. Remote usage, including inactive
 # accounts, must never pick up the local reading or a local CLI file.
 remote = {"agent": "codex", "host": "Juzzark-WSL", "id": "seat", "home": "", "plan": "plus"}
 remote_result = {"codex": {"activeAccountId": "other"}, "rateLimits": {"inactiveCodexAccounts": [
     {"accountId": "seat", "rateLimits": {"updatedAt": 2000, "session": {"usedPercent": 36}}}]}}
-with patch.object(fleet_seat.account_usage, "remote_account", return_value=remote_result) as read:
-    fleet_seat.account_usage.ORCA_USAGE.clear()
-    assert fleet_seat.windows({}, remote, 3) == (36, 0)
-    assert fleet_seat.windows({}, remote, 3) == (36, 0)
+with patch.object(pick.account_usage, "remote_account", return_value=remote_result) as read:
+    pick.account_usage.ORCA_USAGE.clear()
+    assert pick.windows({}, remote, 3) == (36, 0)
+    assert pick.windows({}, remote, 3) == (36, 0)
     read.assert_called_once_with("Juzzark-WSL", "list")
 
 # When inventory works but the WSL usage read fails, reject that seat with the usual reason.
-with patch.object(fleet_seat.account_usage, "remote_account", side_effect=TimeoutError("offline")) as read:
+with patch.object(pick.account_usage, "remote_account", side_effect=TimeoutError("offline")) as read:
     row = dict(remote, enabled=True, label="WSL seat")
-    seat, reasons = fleet_seat.pick({"account": [row]}, "codex", "gpt-6.2-sol", "medium", row["host"], 4, holds=[])
+    seat, reasons = pick.pick({"account": [row]}, "codex", "gpt-6.2-sol", "medium", row["host"], 4, holds=[])
     assert seat is None and reasons == ["WSL seat: usage never read; run it once by hand to read it"]
     read.assert_called_once()
 
@@ -264,58 +264,58 @@ for case in ("success", "digest mismatch", "nonzero exit"):
         assert verb == "close"
         return {}
 
-    with patch.object(fleet_seat.account_usage, "host_orca", side_effect=terminal) as rpc:
+    with patch.object(pick.account_usage, "host_orca", side_effect=terminal) as rpc:
         if case == "success":
-            assert fleet_seat.account_usage.remote_output("Juzzark-WSL", "/checkout", argv) == output
+            assert pick.account_usage.remote_output("Juzzark-WSL", "/checkout", argv) == output
         else:
             error, message = (ValueError, "incomplete command output") if case == "digest mismatch" else (OSError, "exited 7")
             with TestCase().assertRaisesRegex(error, message):
-                fleet_seat.account_usage.remote_output("Juzzark-WSL", "/checkout", argv)
+                pick.account_usage.remote_output("Juzzark-WSL", "/checkout", argv)
         assert [call.args[2] for call in rpc.call_args_list] == ["create", "read", "close"]
 
 # Grok needs its weekly reading below 85%. Cursor only needs a free configured slot.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"):
+with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
     grok = dict(agent="grok", id="grok-seat", label="Grok", host="local", enabled=True, home="", slots=1)
     cursor = dict(grok, agent="cursor", id="cursor-seat", label="Cursor", slots=2)
     cfg = {"account": [grok, cursor, dict(grok, host="Juzzark-WSL"), dict(cursor, host="Juzzark-WSL")]}
     readings = {("grok", None): (1, [(84.9, 100, "weekly")])}
-    with (patch.object(fleet_seat.sys, "platform", "darwin"),
-          patch.object(fleet_seat.account_usage, "orca_usage", return_value=readings)):
-        assert fleet_seat.pick(cfg, "grok", "grok-4.7", "high", "local", 2, holds=[])[0] == grok
-        assert fleet_seat.pick(cfg, "grok", "grok-4.7", "high", "local", 2, holds=[{"account": grok["id"]}])[0] is None
+    with (patch.object(pick.sys, "platform", "darwin"),
+          patch.object(pick.account_usage, "orca_usage", return_value=readings)):
+        assert pick.pick(cfg, "grok", "grok-4.7", "high", "local", 2, holds=[])[0] == grok
+        assert pick.pick(cfg, "grok", "grok-4.7", "high", "local", 2, holds=[{"account": grok["id"]}])[0] is None
         readings["grok", None] = (1, [(85, 100, "weekly")])
-        assert fleet_seat.pick(cfg, "grok", "grok-4.7", "xhigh", "local", 2, holds=[])[0] is None
-        with patch.object(fleet_seat, "live_handles", return_value={"live"}):
-            fleet_seat.record_hold(dict(terminal="live", account=grok["id"], label=grok["label"],
-                                        route=("grok", "grok-4.7", "high"), time=2, holds=fleet_seat.HOLDS))
-            assert fleet_seat.due(cfg, "local", 2) == [("Grok", "live", "weekly 85%")]
-            assert fleet_seat.due(cfg, "local", 100) == []
+        assert pick.pick(cfg, "grok", "grok-4.7", "xhigh", "local", 2, holds=[])[0] is None
+        with patch.object(pick, "live_handles", return_value={"live"}):
+            pick.record_hold(dict(terminal="live", account=grok["id"], label=grok["label"],
+                                        route=("grok", "grok-4.7", "high"), time=2, holds=pick.HOLDS))
+            assert pick.due(cfg, "local", 2) == [("Grok", "live", "weekly 85%")]
+            assert pick.due(cfg, "local", 100) == []
         readings["grok", None] = (1, [(20, 100, "five_hour")])
-        assert fleet_seat.pick(cfg, "grok", "grok-4.7", "xhigh", "local", 2, holds=[])[0] is None
+        assert pick.pick(cfg, "grok", "grok-4.7", "xhigh", "local", 2, holds=[])[0] is None
         held = [{"account": cursor["id"]}]
-        assert fleet_seat.pick(cfg, "cursor", "grok-4.7-xhigh", "xhigh", "local", 2, holds=held)[0] == cursor
-        assert fleet_seat.pick(cfg, "cursor", "grok-4.7-high", "high", "local", 2, holds=held * 2)[0] is None
+        assert pick.pick(cfg, "cursor", "grok-4.7-xhigh", "xhigh", "local", 2, holds=held)[0] == cursor
+        assert pick.pick(cfg, "cursor", "grok-4.7-high", "high", "local", 2, holds=held * 2)[0] is None
         for agent, model in (("grok", "grok-4.7"), ("cursor", "grok-4.7-high")):
-            assert fleet_seat.pick(cfg, agent, model, "high", "Juzzark-WSL", 2, holds=[])[0] is None
-            with patch.object(fleet_seat.sys, "platform", "linux"):
-                assert fleet_seat.pick(cfg, agent, model, "high", "local", 2, holds=[])[0] is None
+            assert pick.pick(cfg, agent, model, "high", "Juzzark-WSL", 2, holds=[])[0] is None
+            with patch.object(pick.sys, "platform", "linux"):
+                assert pick.pick(cfg, agent, model, "high", "local", 2, holds=[])[0] is None
 
-        with (patch.object(fleet_seat.account_usage, "load_config", return_value=cfg),
-              patch.object(fleet_seat, "STATE", Path(temp)),
-              patch.object(fleet_seat, "live_handles", return_value=set()),
+        with (patch.object(pick.account_usage, "load_config", return_value=cfg),
+              patch.object(pick, "STATE", Path(temp)),
+              patch.object(pick, "live_handles", return_value=set()),
               patch("tick.runtime", return_value={"dispatchId": "ctx", "effects": [
                   {"kind": "terminal", "role": "agent", "id": "cursor-worker"}]}) as orca,
               redirect_stdout(io.StringIO()) as out):
-            assert fleet_seat.main(["start", "--role", "research", "--issue", "42", "--host", "local",
+            assert pick.main(["start", "--role", "research", "--issue", "42", "--host", "local",
                                     "--route", "cursor/grok-4.7-high/high", "--spec-file", "brief.txt"]) == 0
             assert json.loads(out.getvalue())["label"] == "Cursor"
             assert orca.call_count == 1 and orca.call_args.args[:2] == ("orchestration", "worker-start")
             assert orca.call_args.args[2:4] == ("--spec-file", "brief.txt")
 
 # Keep a real concurrent caller out until the first start has recorded its hold and restored the account.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp)), \
-        patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"), \
-        patch.object(fleet_seat, "windows", return_value=(0, 0)):
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)):
     host = "test-wsl"
     model = "gpt-6.2-astra"
     route = ("codex", model, "medium")
@@ -332,7 +332,7 @@ with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp))
         assert verb == "select"
         active = args[-1]
         if active == "before":
-            events.append(("hold", sorted(json.loads(fleet_seat.HOLDS.read_text()))))
+            events.append(("hold", sorted(json.loads(pick.HOLDS.read_text()))))
         events.append(("select", active))
 
     def worker(*args):
@@ -348,12 +348,12 @@ with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp))
 
     def second():
         competing.set()
-        return fleet_seat.start(cfg, "coder", 2, host, route, runtime=worker, worker_args=("--task", "second"))
+        return pick.start(cfg, "coder", 2, host, route, runtime=worker, worker_args=("--task", "second"))
 
-    with (patch.object(fleet_seat.account_usage, "remote_account", side_effect=account),
-          patch.object(fleet_seat, "live_handles", side_effect=lambda _: set(alive)),
+    with (patch.object(pick.account_usage, "remote_account", side_effect=account),
+          patch.object(pick, "live_handles", side_effect=lambda _: set(alive)),
           ThreadPoolExecutor(2) as pool):
-        first = pool.submit(fleet_seat.start, cfg, "coder", 1, host, route, runtime=worker, worker_args=("--task", "first"))
+        first = pool.submit(pick.start, cfg, "coder", 1, host, route, runtime=worker, worker_args=("--task", "first"))
         try:
             assert starting.wait(5)
             with (Path(temp) / f"seat-{host}.lock").open("a") as lock, TestCase().assertRaises(BlockingIOError):
@@ -368,30 +368,30 @@ with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp))
                       ("select", "before")], events
 
 # A remote start frees its own dead seat and leaves holds from hosts it did not inspect alone.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp)), \
-        patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"), \
-        patch.object(fleet_seat, "windows", return_value=(0, 0)), \
-        patch.object(fleet_seat, "live_handles", return_value=set()) as handles:
-    fleet_seat.HOLDS.write_text(json.dumps({"dead": dict(cfg["account"][0], account="first", effort="medium"),
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.object(pick, "live_handles", return_value=set()) as handles:
+    pick.HOLDS.write_text(json.dumps({"dead": dict(cfg["account"][0], account="first", effort="medium"),
                                     "local": {"host": "local"}}))
     def start_remote(*args):
         assert args[:2] == ("orchestration", "worker-start") and args[args.index("--on") + 1] == host
         return {"dispatchId": "ctx-remote", "effects": [{"kind": "terminal", "role": "agent", "id": "term-remote"}]}
 
-    with patch.object(fleet_seat.account_usage, "remote_account", return_value={
+    with patch.object(pick.account_usage, "remote_account", return_value={
             "codex": {"activeAccountId": "first"}}) as remote_account:
-        started = fleet_seat.start({"account": cfg["account"][:1]}, "reviewer", 3, host, route,
+        started = pick.start({"account": cfg["account"][:1]}, "reviewer", 3, host, route,
                                    runtime=start_remote, worker_args=("--task", "remote"))
     assert started["terminal"] == "term-remote"
     remote_account.assert_called_once_with(host, "list")
     handles.assert_called_once_with(host)
-    assert set(json.loads(fleet_seat.HOLDS.read_text())) == {"term-remote", "local"}
+    assert set(json.loads(pick.HOLDS.read_text())) == {"term-remote", "local"}
 
 # An Orca request replay preserves the original seat even when there are no eligible seats now.
-with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp)), \
-        patch.object(fleet_seat, "HOLDS", Path(temp) / "holds.json"), \
-        patch.object(fleet_seat, "windows", return_value=(0, 0)), \
-        patch.object(fleet_seat, "live_handles", return_value=set()):
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.object(pick, "live_handles", return_value=set()):
     route = ("codex", "gpt-6.2-astra", "medium")
     selected = "previous"
     calls = []
@@ -414,12 +414,12 @@ with TemporaryDirectory() as temp, patch.object(fleet_seat, "STATE", Path(temp))
 
     worker_args = ("--task", "retry-task")
     with TestCase().assertRaisesRegex(tick.OrcaError, "start receipt lost"):
-        fleet_seat.start({"account": [dict(cfg["account"][0], host="local")]}, "reviewer", 3, "local", route,
+        pick.start({"account": [dict(cfg["account"][0], host="local")]}, "reviewer", 3, "local", route,
                          runtime=replay_runtime, worker_args=worker_args)
     calls.clear()
-    receipt = fleet_seat.start({"account": []}, "reviewer", 3, "local", route, runtime=replay_runtime,
+    receipt = pick.start({"account": []}, "reviewer", 3, "local", route, runtime=replay_runtime,
                                worker_args=worker_args, retry_request="request")
     assert calls == [("orchestration", "worker-start")]
-    assert receipt["label"] == "first" and json.loads(fleet_seat.HOLDS.read_text())["term"]["account"] == "first"
+    assert receipt["label"] == "first" and json.loads(pick.HOLDS.read_text())["term"]["account"] == "first"
 
 print("seat: all checks pass")

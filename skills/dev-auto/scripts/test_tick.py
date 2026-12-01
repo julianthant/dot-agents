@@ -8,17 +8,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import tick
-import seat as fleet_seat
+import seat as pick
 
 ACCOUNT_SELECT = tuple("account select".split())
 
 _snapshot_dir = TemporaryDirectory()  # never read or write the live issue snapshot
 tick.SNAPSHOT = tick.Path(_snapshot_dir.name) / "issues.json"
 tick.PROJECT_CACHE = tick.Path(_snapshot_dir.name) / "project.json"
-fleet_seat.STATE = fleet_seat.HOLDS = tick.Path(_snapshot_dir.name)
-fleet_seat.HOLDS /= "holds.json"
-patch.object(fleet_seat, "live_handles", return_value=set()).start()
-patch.object(fleet_seat.account_usage, "load_config", return_value={"account": []}).start()
+pick.STATE = tick.Path(_snapshot_dir.name)
+pick.HOLDS = pick.STATE / "holds.json"
+patch.object(pick, "live_handles", return_value=set()).start()
+patch.object(pick.account_usage, "load_config", return_value={"account": []}).start()
 
 def fixture_roadmap(source, **query):
     if source == "heads":
@@ -353,7 +353,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
 
     with patch.object(tick, "project_fields", return_value=("project", [("s","progress"),("c","coding"),("a",None)], ("c","needs-you"))), \
          patch.object(tick, "runtime", local), patch.object(tick, "command", cli), \
-         patch.object(fleet_seat, "pick", return_value=(account, [])), patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), redirect_stdout(io.StringIO()):
+         patch.object(pick, "pick", return_value=(account, [])), patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), redirect_stdout(io.StringIO()):
         with check.assertRaisesRegex(tick.OrcaError, "comment receipt lost"):
             tick.launch(db, root, dict(ticket, overlap_note="Overlaps #40 on `src/a`."), account, args, root / "holds.json")
         rec = json.loads(db.execute("SELECT receipt FROM starts WHERE issue=51").fetchone()[0])
@@ -450,7 +450,7 @@ with TemporaryDirectory() as tmp:
     with (patch.object(tick, "project_fields", return_value=("project", [("field", "coding")], ("field","needs-you"))),
           patch.object(tick, "runtime", recovery_runtime), patch.object(tick, "command", recovery_command),
           patch.object(tick, "tickets", return_value=[]), patch.object(tick, "inventory", return_value=set()),
-          patch.object(fleet_seat, "pick", return_value=(account, [])), patch.object(fleet_seat, "STATE", root),
+          patch.object(pick, "pick", return_value=(account, [])), patch.object(pick, "STATE", root),
           patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "fixture"}), redirect_stdout(io.StringIO()) as output):
         with sqlite3.connect(ledger) as db:
             with check.assertRaisesRegex(tick.OrcaError, f"codex account selection changed.*worktree {root}"):
@@ -477,7 +477,7 @@ with TemporaryDirectory() as tmp:
             check.assertEqual(db.execute("SELECT count(*) FROM starts").fetchone(), (0,))
             check.assertEqual(active, ["seat"])
             operations.clear()
-            fleet_seat.recover_local_selection(recovery_runtime)
+            pick.recover_local_selection(recovery_runtime)
             check.assertEqual((selects[-1], active), ("coord", ["coord"]))
             check.assertNotIn(("orchestration", "dispatch-show"), operations)
             # A failed Task creation leaves the account alone and the issue available on the next fill.
@@ -546,8 +546,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(tick, "tickets", return_value=[dict(ticket)]))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
     stack.enter_context(patch.object(tick, "command", side_effect=["git@github.com:julianthant/hr-relay.git", "origin/main"]))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={}))
-    stack.enter_context(patch.object(fleet_seat, "pick", return_value=(account, [])))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     launch = stack.enter_context(patch.object(tick, "launch"))
     with redirect_stdout(io.StringIO()) as output:
         with patch.object(Path, "home", return_value=root):
@@ -584,8 +584,8 @@ with TemporaryDirectory() as temp, ExitStack() as stack:
     stack.enter_context(patch.object(tick, "command", git))
     stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket)]))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={}))
-    stack.enter_context(patch.object(fleet_seat, "pick", return_value=(account, [])))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     start = stack.enter_context(patch.object(tick, "launch"))
     stack.enter_context(redirect_stdout(io.StringIO()))
     tick.fill_tick(args, None)
@@ -608,8 +608,8 @@ with TemporaryDirectory() as temp, ExitStack() as stack:
                 if failure == "inventory" or len(scans) == 2:
                     raise TimeoutError("inventory unavailable")
             return set()
-        with (patch.object(fleet_seat.account_usage, "load_config", return_value={"hosts": {host: {"target_tickets": 1}}}),
-              patch.object(fleet_seat.account_usage, "host_checkout", return_value="/remote/relay",
+        with (patch.object(pick.account_usage, "load_config", return_value={"hosts": {host: {"target_tickets": 1}}}),
+              patch.object(pick.account_usage, "host_checkout", return_value="/remote/relay",
                            side_effect=OSError("checkout unavailable") if failure == "checkout" else None),
               patch.object(tick, "inventory", side_effect=scan), redirect_stdout(io.StringIO()) as output):
             tick.fill_tick(args, None)
@@ -633,8 +633,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
         next(t for t in issues if t["number"] == 40)["live"] = True
         return set()
     stack.enter_context(patch.object(tick, "inventory", side_effect=live_inventory))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={}))
-    picker = stack.enter_context(patch.object(fleet_seat, "pick", return_value=(account, [])))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    picker = stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     start = stack.enter_context(patch.object(tick, "launch"))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     tick.fill_tick(args, db)
@@ -662,8 +662,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     stack.enter_context(patch.object(tick, "command", git))
     stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(t) for t in (first, second, claude)]))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={}))
-    stack.enter_context(patch.object(fleet_seat, "pick", return_value=(account, [])))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     start = stack.enter_context(patch.object(tick, "launch", side_effect=lost))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     tick.fill_tick(args, db)
@@ -794,7 +794,7 @@ for interrupted in ("clean", "committed", "untracked", "preexisting"):
             raise AssertionError(argv)
 
         with (patch.object(tick, "runtime", worktree_runtime),
-              patch.object(fleet_seat, "pick", return_value=(account, [])),
+              patch.object(pick, "pick", return_value=(account, [])),
               patch.object(tick, "project_fields", return_value=("p", [], ("s","needs-you"))),
               patch.object(tick, "supervisor", return_value=([], "run")),
               redirect_stdout(io.StringIO()), check.assertRaisesRegex(tick.OrcaError, "account selection failed")):
@@ -1164,7 +1164,7 @@ for lost_receipt in (False, True):
             assert (saved["coder"], saved["expected"], saved["coder_terminal"]) == ("merger", "merger", "merge-pane")
             assert json.loads(holds.read_text())["merge-pane"] == original
 
-        with patch.object(fleet_seat, "HOLDS", holds), patch.object(tick, "green_report", return_value=sha), \
+        with patch.object(pick, "HOLDS", holds), patch.object(tick, "green_report", return_value=sha), \
                 patch.object(tick, "review_account", side_effect=AssertionError("mail follow-up picked a new seat")), \
                 patch.object(tick, "runtime", side_effect=reply), patch.object(tick, "review_card", side_effect=merging_card):
             if lost_receipt:
@@ -1178,7 +1178,7 @@ for lost_receipt in (False, True):
 ticket, state = review_fixture()
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "worker_settings"), patch.object(tick, "record_hold") as hold, \
         patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
     cli.side_effect = [{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
@@ -1226,15 +1226,15 @@ ASTRA, OPUS = ("codex", "gpt-6.2-astra", "medium", None), ("claude", "claude-opu
 def seats(free):
     return lambda cfg, agent, model, effort, host, now: (({"id": model}, []) if model in free else (None, [f"{model}: busy"]))
 for free, chosen in ((["gpt-6.2-astra", "claude-opus-5-5"], ASTRA), (["claude-opus-5-5"], OPUS)):
-    with patch.object(fleet_seat, "pick", side_effect=seats(free)), patch.object(fleet_seat.account_usage, "load_config", return_value={}):
+    with patch.object(pick, "pick", side_effect=seats(free)), patch.object(pick.account_usage, "load_config", return_value={}):
         assert tick.review_seat(ASTRA, "local", "gpt-6.2-sol") == ({"id": chosen[1]}, chosen)
-with patch.object(fleet_seat, "pick", side_effect=seats(["claude-opus-5-5"])), \
-        patch.object(fleet_seat.account_usage, "load_config", return_value={}):
+with patch.object(pick, "pick", side_effect=seats(["claude-opus-5-5"])), \
+        patch.object(pick.account_usage, "load_config", return_value={}):
     # An Opus coder never gets an Opus reviewer, and a non-Astra line never falls back.
     for route, coder in ((ASTRA, "claude-opus-5-5"), (("codex", "gpt-6.2-sol", "high", None), "x")):
         with check.assertRaisesRegex(tick.OrcaError, "no reviewer seat"):
             tick.review_seat(route, "local", coder)
-with patch.object(fleet_seat, "pick", side_effect=seats([])), patch.object(fleet_seat.account_usage, "load_config", return_value={}), \
+with patch.object(pick, "pick", side_effect=seats([])), patch.object(pick.account_usage, "load_config", return_value={}), \
         check.assertRaisesRegex(tick.OrcaError, "no reviewer seat: gpt-6.2-astra: busy; Opus fallback: claude-opus-5-5: busy"):
     tick.review_seat(ASTRA, "local", "gpt-6.2-sol")
 
@@ -1244,7 +1244,7 @@ ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
         patch.object(tick, "review_seat", return_value=({"id": "seat", "label": "jur"}, OPUS)), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "jur"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "jur"}, [])), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
     cli.side_effect = [{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
     tick.review_step(db, "run", [], ticket, state, [recorded])
@@ -1257,9 +1257,9 @@ with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "w
 ticket, state = review_fixture()
 ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card"), \
-        patch.object(fleet_seat.account_usage, "load_config", return_value={}), \
+        patch.object(pick.account_usage, "load_config", return_value={}), \
         patch.object(tick, "runtime") as cli:
     cli.side_effect = [{"codex": {"activeAccountId": "coord"}}, {}, {"codex": {"activeAccountId": "seat"}},
                        full_start("reader", "pane"), {}, {"codex": {"activeAccountId": "coord"}}]
@@ -1318,9 +1318,9 @@ for lose_start in (False, True):
     db = sqlite3.connect(":memory:")
     mail = [dict(recorded, created_at="2026-11-23T07:59:00Z")]
     with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-            patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+            patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
             patch.object(tick, "record_hold"), \
-            patch.object(fleet_seat.account_usage, "load_config", return_value={}), \
+            patch.object(pick.account_usage, "load_config", return_value={}), \
             patch.object(tick, "review_card", side_effect=[tick.OrcaError("Project unavailable"), None]) as card, \
             patch.object(tick, "runtime", side_effect=codex_review):
         with check.assertRaisesRegex(tick.OrcaError, "timed out" if lose_start else "Project unavailable"):
@@ -1351,9 +1351,9 @@ def refused_review(*args):
     return full_start("reader", "pane")
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "record_hold"), \
-        patch.object(fleet_seat.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
+        patch.object(pick.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=refused_review):
     with check.assertRaisesRegex(tick.OrcaError, "no reviewer start effects"):
         tick.review_step(db, "run", [], ticket, state, [recorded])
@@ -1382,9 +1382,9 @@ def racing_review(*args):
     return full_start("reader", "pane")
 db = sqlite3.connect(":memory:")
 with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "record_hold"), \
-        patch.object(fleet_seat.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
+        patch.object(pick.account_usage, "load_config", return_value={}), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=racing_review):
     with check.assertRaisesRegex(ValueError, "codex account selection changed"):
         tick.review_step(db, "run", [], ticket, state, [recorded])
@@ -1407,10 +1407,10 @@ tick.restore_coordinator(None)  # a Claude start never touches the Codex account
 # A coder report refreshes the card's seat from the reporting terminal's hold.
 ticket, state = review_fixture()
 state["coder_terminal"] = "pane-c"
-with TemporaryDirectory() as tmp, patch.object(fleet_seat, "HOLDS", Path(tmp) / "holds.json"), \
+with TemporaryDirectory() as tmp, patch.object(pick, "HOLDS", Path(tmp) / "holds.json"), \
         patch.object(tick, "green_report", return_value=None), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=followup_replies("fix", "pane-c")):
-    fleet_seat.HOLDS.write_text(json.dumps({"pane-c": {"label": "fresh", "host": "local"}}))
+    pick.HOLDS.write_text(json.dumps({"pane-c": {"label": "fresh", "host": "local"}}))
     tick.review_step(sqlite3.connect(":memory:"), "run", [], ticket, state, [recorded])
     assert card.call_args.args[1:] == ("Fixing", "coder gpt-6.2-sol medium @fresh")
 
@@ -1432,16 +1432,16 @@ def lineage(*args):
 db = sqlite3.connect(":memory:")
 db.execute("CREATE TABLE review_mail (run TEXT, id TEXT, PRIMARY KEY(run,id))")
 db.execute("INSERT INTO review_mail VALUES ('run','report')")
-with TemporaryDirectory() as tmp, patch.object(fleet_seat, "HOLDS", Path(tmp) / "holds.json"), \
+with TemporaryDirectory() as tmp, patch.object(pick, "HOLDS", Path(tmp) / "holds.json"), \
         patch.object(tick, "green_report", return_value=None), patch.object(tick, "review_card") as card, \
         patch.object(tick, "runtime", side_effect=lineage) as cli:
-    fleet_seat.HOLDS.write_text(json.dumps({"pane-old": {"account": "old", "label": "old", "host": "local"},
+    pick.HOLDS.write_text(json.dumps({"pane-old": {"account": "old", "label": "old", "host": "local"},
                                       "pane-new": {"account": "fresh", "label": "fresh", "host": "local"}}))
     tick.review_step(db, "run", [], ticket, state, [recorded, stranger, retried])
     assert card.call_args.args[1:] == ("Fixing", "coder gpt-6.2-sol medium @fresh")
     saved = tick.review_state(db, "run", 41)
     assert (saved["coder"], saved["expected"], saved["coder_terminal"]) == ("fix", "fix", "pane-fix")
-    assert json.loads(fleet_seat.HOLDS.read_text())["pane-fix"]["account"] == "fresh"
+    assert json.loads(pick.HOLDS.read_text())["pane-fix"]["account"] == "fresh"
     assert not any("other" in call.args for call in cli.call_args_list)
 
 # A reviewer's failed worker_done needs the operator, unless watch is restarting it from a handoff.
@@ -1688,7 +1688,7 @@ ticket.update(route=advisor, body="Tier: UI, multi-step\nReviewer: Claude Sonnet
 state["model"] = advisor[1]
 for tier, accepted in [("backend, hard", False), ("UI, multi-step", True)]:
     trial = dict(ticket, body=ticket["body"].replace("UI, multi-step", tier))
-    with patch.object(tick, "green_report", return_value=sha), patch.object(fleet_seat, "pick",
+    with patch.object(tick, "green_report", return_value=sha), patch.object(pick, "pick",
             return_value=({"id": "seat", "label": "review"}, [])), patch.object(tick, "worker_settings"), patch.object(
             tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime",
             side_effect=[{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]):
@@ -1705,7 +1705,7 @@ ticket, state = review_fixture()
 workers = tick.WorkerInventory("run")
 reader = {"dispatchId": "reader"}
 with sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", return_value=sha), \
-        patch.object(fleet_seat, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
+        patch.object(pick, "pick", return_value=({"id": "seat", "label": "review"}, [])), \
         patch.object(tick, "held_label", return_value="coder"), patch.object(tick, "worker_settings"), \
         patch.object(tick, "record_hold"), patch.object(tick, "review_card"), patch.object(tick, "runtime", side_effect=[
             {"workers": [], "page": {"hasMore": False}}, {"claude": {"activeAccountId": "seat"}},
@@ -1730,8 +1730,8 @@ tick.review_state(db, "run", 41)
 tick.save_review(db, "run", 41, state)
 db.execute("CREATE TABLE review_mail (run TEXT, id TEXT, PRIMARY KEY(run,id))")
 db.execute("INSERT INTO review_mail VALUES ('run','report')")
-with TemporaryDirectory() as tmp, patch.object(fleet_seat, "HOLDS", Path(tmp) / "holds.json"), patch.object(tick, "review_card") as card:
-    fleet_seat.HOLDS.write_text(json.dumps({"pane": {"account": "seat", "label": "review", "model": "claude-sonnet-5-5",
+with TemporaryDirectory() as tmp, patch.object(pick, "HOLDS", Path(tmp) / "holds.json"), patch.object(tick, "review_card") as card:
+    pick.HOLDS.write_text(json.dumps({"pane": {"account": "seat", "label": "review", "model": "claude-sonnet-5-5",
                                               "agent": "claude", "effort": "medium", "host": "local", "at": 1}}))
     with patch.object(tick, "runtime", return_value={"tasks": [task, dict(task, id="other")]}) as cli:
         with check.assertRaisesRegex(tick.OrcaError, "inspect uncertain"):
@@ -1747,7 +1747,7 @@ with TemporaryDirectory() as tmp, patch.object(fleet_seat, "HOLDS", Path(tmp) / 
         tick.review_step(db, "run", [], ticket, state, [fix])
         tick.review_step(db, "run", [], ticket, state, [fix])
         assert cli.call_args.args == ("orchestration", "worker-release", "--dispatch", "reader")
-        assert cli.call_count == 3 and "pane" not in json.loads(fleet_seat.HOLDS.read_text())
+        assert cli.call_count == 3 and "pane" not in json.loads(pick.HOLDS.read_text())
 
 # Malformed verdicts leave a single actionable Project update with a mailbox reference.
 ticket, state = review_fixture()
@@ -2042,7 +2042,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         raise AssertionError(args)
 
     actor = ["--from", "term_anchor", "--run", "run"] if ticks > 1 else []
-    with sqlite3.connect(":memory:") as db, patch.object(fleet_seat, "HOLDS", holds), \
+    with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
             patch.object(tick, "supervisor", return_value=(actor, "run")), \
             patch.object(tick, "project_fields", return_value=("project", [("status", "progress"),
                          ("stage", "coding"), ("agent", None)], ("stage", "needs"))), \
@@ -2435,10 +2435,10 @@ class Fleet:
         with patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", self.orca), \
                 patch.object(tick, "command", self.git), \
                 patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
-                patch.object(fleet_seat, "STATE", self.tmp), patch.object(fleet_seat, "due", return_value=[]), \
-                patch.object(fleet_seat, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
-                patch.object(fleet_seat, "record_usage_handoff") as self.usage_handoff, \
-                patch.object(fleet_seat, "pick", seat), patch.object(fleet_seat.account_usage, "load_config", return_value=cfg), \
+                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
+                patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
+                patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
                 patch.object(tick.time, "time", return_value=self.now), redirect_stdout(out):
             try:
                 tick.watch_tick(SimpleNamespace(holds=self.holds), self.db)
@@ -2460,7 +2460,7 @@ with TemporaryDirectory() as tmp:
     ticket.update(f.ticket, route=route)
     state.update(stage="Reviewing", sha=sha, expected="reader", coder_terminal="term_coder")
     verdict = report("reader", "REVIEW VERDICT: PUSH " + sha)
-    with patch.object(fleet_seat, "HOLDS", f.holds), patch.object(tick, "green_report", return_value=sha), \
+    with patch.object(pick, "HOLDS", f.holds), patch.object(tick, "green_report", return_value=sha), \
             patch.object(tick, "review_card"), patch.object(
                 tick, "runtime", side_effect=followup_replies("merger", "pane-merger")) as cli:
         tick.review_step(f.db, "run", [], ticket, state, [verdict])
@@ -3626,9 +3626,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                               (tick, "runtime", orca), (tick, "fleet_workers", Mock(return_value=[])),
                               (tick, "supervisor", Mock(return_value=(["--from", options.anchor], options.run))),
                               (tick.github_poller, "read", consume), (tick.subprocess, "run", run),
-                              (fleet_seat, "HOLDS", root / "holds.json"), (fleet_seat, "main", Mock()),
+                              (pick, "HOLDS", root / "holds.json"),
                               (pick, "due", Mock(return_value=[])), (pick, "pick", Mock(return_value=(account, []))),
-                              (fleet_seat.account_usage, "load_config", Mock(return_value={}))):
+                              (pick.account_usage, "load_config", Mock(return_value={}))):
         stack.enter_context(patch.object(target, name, value))
     launch = stack.enter_context(patch.object(tick, "launch"))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
@@ -3672,11 +3672,11 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     work = [dict(base, base="origin/main", number=n, branch=f"task/test/{n}", paths=[str(n)]) for n in range(1, 4)]
     stack.enter_context(patch.object(tick, "tickets", return_value=work))
     stack.enter_context(patch.object(tick, "command", side_effect=["git@github.com:julianthant/hr-relay.git", ""]))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={
         "local_target_tickets": 1, "hosts": {"Juzzark-WSL": {"target_tickets": 1}}}))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "host_checkout", return_value="/remote/relay"))
+    stack.enter_context(patch.object(pick.account_usage, "host_checkout", return_value="/remote/relay"))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
-    stack.enter_context(patch.object(fleet_seat, "pick", side_effect=lambda cfg, a, m, e, host, now, holds:
+    stack.enter_context(patch.object(pick, "pick", side_effect=lambda cfg, a, m, e, host, now, holds:
                                     (dict(account, host=host), [])))
     with redirect_stdout(io.StringIO()) as result:
         tick.fill_tick(args, None)
@@ -3749,9 +3749,9 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
     stack.enter_context(patch.object(tick, "runtime", side_effect=home_rpc))
     stack.enter_context(patch.object(tick, "supervisor", return_value=([], "run")))
     stack.enter_context(patch.object(tick, "project_fields", return_value=("p", [], ("field", "waiting"))))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "remote_output", side_effect=remote_command))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "host_orca", side_effect=remote_rpc))
-    select = stack.enter_context(patch.object(fleet_seat.account_usage, "remote_account",
+    stack.enter_context(patch.object(pick.account_usage, "remote_output", side_effect=remote_command))
+    stack.enter_context(patch.object(pick.account_usage, "host_orca", side_effect=remote_rpc))
+    select = stack.enter_context(patch.object(pick.account_usage, "remote_account",
                                              side_effect=[{"codex": {"activeAccountId": "before"}}, {},
                                                           {"codex": {"activeAccountId": "seat"}}, {},
                                                           {"codex": {"activeAccountId": "before"}}]))
@@ -3764,14 +3764,14 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
         return set()
 
     stack.enter_context(patch.object(tick, "inventory", side_effect=count_workers))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={
         "local_target_tickets": 1, "hosts": {host: {"target_tickets": 1}}} if dot else {}))
-    registered = stack.enter_context(patch.object(fleet_seat.account_usage, "host_checkout", return_value=str(checkout)))
+    registered = stack.enter_context(patch.object(pick.account_usage, "host_checkout", return_value=str(checkout)))
     stack.enter_context(patch.object(tick, "command", side_effect=lambda *argv: {
         "remote": f"git@github.com:julianthant/{repo}.git", "for-each-ref": "",
         "ls-remote": "abc refs/heads/main"}.get(argv[3], "") if argv[0] == "git" else ""))
     args = SimpleNamespace(repo_path=root, issue=99, dry_run=False, holds=root / "holds.json")
-    picker = stack.enter_context(patch.object(fleet_seat, "pick", return_value=(dict(account, host=host), [])))
+    picker = stack.enter_context(patch.object(pick, "pick", return_value=(dict(account, host=host), [])))
     if dot:
         stack.enter_context(patch.object(tick, "tickets", return_value=[work]))
         tick.fill_tick(args, db, issues=[work])
@@ -3880,17 +3880,17 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     stack.enter_context(patch.object(tick, "runtime", side_effect=review_rpc))
     stack.enter_context(patch.object(tick, "worker_settings", side_effect=AssertionError("local settings")))
     settings = stack.enter_context(patch.object(tick, "remote_tree_settings"))
-    tree = stack.enter_context(patch.object(fleet_seat.account_usage, "host_orca", return_value={
+    tree = stack.enter_context(patch.object(pick.account_usage, "host_orca", return_value={
         "worktree": {"id": "wsl-tree", "path": state["path"]}}))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "remote_output", side_effect=reviewer_execution))
-    select = stack.enter_context(patch.object(fleet_seat.account_usage, "remote_account",
+    stack.enter_context(patch.object(pick.account_usage, "remote_output", side_effect=reviewer_execution))
+    select = stack.enter_context(patch.object(pick.account_usage, "remote_account",
                                              side_effect=[{"claude": {"activeAccountId": "before"}}, {},
                                                           {"claude": {"activeAccountId": "seat"}}, {},
                                                           {"claude": {"activeAccountId": "before"}}]))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={}))
-    seat = stack.enter_context(patch.object(fleet_seat, "pick", return_value=(dict(account, host=host), [])))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    seat = stack.enter_context(patch.object(pick, "pick", return_value=(dict(account, host=host), [])))
     holds = Path(tmp) / "holds.json"
-    stack.enter_context(patch.object(fleet_seat, "HOLDS", holds))
+    stack.enter_context(patch.object(pick, "HOLDS", holds))
     args = SimpleNamespace(issue=41, coder=None)
     with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
         tick.review_tick(args, db)
@@ -4099,9 +4099,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
         "project", [("status", "progress"), ("stage", "coding"), ("agent", None)], ("stage", "needs-you"))))
     stack.enter_context(patch.object(tick, "command", side_effect=command))
     stack.enter_context(patch.object(tick, "runtime", side_effect=orca))
-    stack.enter_context(patch.object(fleet_seat, "mac_host", side_effect=lambda host: host == "local"))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "load_config", return_value={"account": [grok]}))
-    stack.enter_context(patch.object(fleet_seat.account_usage, "orca_usage", return_value={
+    stack.enter_context(patch.object(pick, "mac_host", side_effect=lambda host: host == "local"))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={"account": [grok]}))
+    stack.enter_context(patch.object(pick.account_usage, "orca_usage", return_value={
         ("grok", None): (1, [(84, None, "weekly")])}))
     stack.enter_context(redirect_stdout(io.StringIO()))
     args = SimpleNamespace(repo_path=checkout, dry_run=False, holds=root / "holds.json", issue=None, coder=None)

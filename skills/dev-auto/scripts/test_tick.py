@@ -2563,6 +2563,23 @@ with TemporaryDirectory() as tmp:
     assert json.loads(f.holds.read_text())["term_restart"]["agent"] == "claude"
     assert tick.review_state(f.db, "run", 553)["coder_models"] == ["gpt-6.2-sol", "claude-opus-5-5"]
 
+# A reviewer handoff enforces the same UI advisor restriction as the first review.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, agent="claude", model="claude-sonnet-5-5", screen=CLAUDE_AT_LIMIT)
+    f.title = "#553 reviewer"
+    f.ticket.update(stage="Reviewing", route=advisor,
+                    agent="coder claude-opus-5-5 medium @a · reviewer claude-sonnet-5-5 medium @jzaw",
+                    body="Tier: UI, multi-step, hard\nReviewer: Claude Sonnet 5.5 medium with Opus advisor")
+    tick.review_state(f.db, "run", 553)
+    tick.save_review(f.db, "run", 553, {"coder": "coder", "expected": f.dispatch, "stage": "Reviewing",
+                     "model": "claude-opus-5-5", "coder_models": ["claude-sonnet-5-5", "claude-opus-5-5"],
+                     "reviewer": {"dispatch": f.dispatch}})
+    f.seat_routes = {advisor[:3]: ["x2"], ("claude", "claude-opus-5-5", "medium"): ["x2"],
+                     ("antigravity", "gemini-4-neon-xhigh", "-"): ["x2"]}
+    assert ("orchestration", "worker-start") in f.tick()
+    start = next(e for e in f.events if e[:2] == ("orchestration", "worker-start"))
+    assert start[start.index("--model") + 1] == "gemini-4-neon-xhigh", start
+
 # A chain that remains full gets one comment and one Run mail at the 60-minute boundary.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, model="gpt-6.2-sol")
@@ -2600,6 +2617,8 @@ for role, stage in (("coder", "Fixing"), ("reviewer", "Reviewing")):
     with TemporaryDirectory() as tmp:
         f = Fleet(tmp, screen=CLAUDE_WORKING)
         f.title, f.ticket["stage"] = f"#553 {role}", stage
+        if role == "reviewer":
+            f.ticket["agent"] = "coder gpt-6.2-sol high @x2 · reviewer gpt-6.2-astra medium @jzaw"
         f.seats = ["jzaw"]
         f.status, f.state, f.liveness = "failed", "failed", "exited"
         f.failure = json.dumps({"provenance": "worker_report", "outcome": "failed",
@@ -3767,17 +3786,24 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     starts = [line for line in result.getvalue().splitlines() if "would start" in line]
     assert len(starts) == 2 and '"host": "local"' in starts[0] and '"host": "Juzzark-WSL"' in starts[1]
 
-# Host ticket targets alone never enter the timed seat-wait queue.
-with TemporaryDirectory() as tmp:
-    args = SimpleNamespace(repo_path=Path(tmp), dry_run=False, issue=None, holds=Path(tmp) / "holds.json")
-    pending = dict(base, number=57, base="origin/main", body="Tier: backend", stage="Queued")
-    with (patch.object(tick, "command", side_effect=["git@github.com:julianthant/hr-relay.git", ""]),
-          patch.object(pick.account_usage, "load_config", return_value={"local_target_tickets": 0}),
-          patch.object(tick, "inventory", return_value=set()), patch.object(tick, "seat_wait") as wait,
-          patch.object(pick, "pick", side_effect=AssertionError("no host has capacity"))):
-        decision = tick.fill_tick(args, None, issues=[pending], heads={"hr-relay": {"main": "sha"}}, emit=Mock())
-    assert decision == {57: "ticket target reached"}
-    wait.assert_not_called()
+# Host targets alone never enter the timed seat-wait queue. Actual seat refusals still do.
+for target, expected in ((0, "ticket target reached"), (1, "no seat")):
+    with TemporaryDirectory() as tmp:
+        args = SimpleNamespace(repo_path=Path(tmp), dry_run=False, issue=None, holds=Path(tmp) / "holds.json")
+        pending = dict(base, number=57, base="origin/main", body="Tier: backend", stage="Queued")
+        picker = Mock(return_value=(None, ["full"]))
+        with (patch.object(tick, "command", side_effect=["git@github.com:julianthant/hr-relay.git", ""]),
+              patch.object(pick.account_usage, "load_config", return_value={"local_target_tickets": target}),
+              patch.object(tick, "inventory", return_value=set()), patch.object(tick, "seat_wait") as wait,
+              patch.object(pick, "pick", picker)):
+            decision = tick.fill_tick(args, None, issues=[pending], heads={"hr-relay": {"main": "sha"}}, emit=Mock())
+        assert decision == {57: expected}
+        if target:
+            wait.assert_called_once()
+            assert picker.call_count == 4
+        else:
+            wait.assert_not_called()
+            picker.assert_not_called()
 
 # The named seat can disappear after planning. The locked start picks the next seat and publishes the route it ran.
 with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:

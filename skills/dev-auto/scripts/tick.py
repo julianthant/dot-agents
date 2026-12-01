@@ -2496,7 +2496,11 @@ def review_tick(args, db):
                          "path": tree["path"], "host": "local", "model": model,
                          "agent": agent, "history": [], "stage": "Coding"}
                 with db:
-                    remember_coder_models(db, f"{OWNER}/{ticket['repo']}", number, state, model)
+                    repo = f"{OWNER}/{ticket['repo']}"
+                    previous = card_coder_model(ticket.get("agent")) if not recorded_coder_models(db, repo, number) else None
+                    if previous:
+                        state["coder_models"] = [previous]
+                    remember_coder_models(db, repo, number, state, model)
             elif "host" not in state and state["stage"] not in ("Merging", "Needs you"):
                 worker = next((w for w in pass_workers(run, inventory)
                                if w.get("runId", run) == run and w["dispatchId"] == state["coder"]), None)

@@ -646,7 +646,7 @@ def main(argv=None):
             worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
     if args.keep_open:
         worker_args.append("--keep-open")
-    from tick import (OWNER, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
+    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
                       recorded_coder_models, remember_coder_models, review_route, runtime, section, ui_advisor_route)
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
@@ -673,7 +673,7 @@ def main(argv=None):
     def bound_run():
         return args.run or run("orchestration", "run-current", *actor).get("runId")
 
-    def reviewer_history():
+    def coder_history():
         if not db_path.exists():
             return []
         with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -708,13 +708,15 @@ def main(argv=None):
             body = command("gh", "issue", "view", str(args.issue), "-R", repo, "--json", "body", "--jq", ".body")
         models = []
         allow_named = False
+        if args.role in ("coder", "reviewer") and not args.retry_request:
+            models = coder_history()
+            if not models and (actual := card_coder_model(agent_card()[2])):
+                models = [actual]
         if args.role == "reviewer" and not args.retry_request:
             coder = coder_route(body)
-            models = reviewer_history()
-            if not models:
-                actual = card_coder_model(agent_card()[2])
-                models = [actual] if actual else [coder[1]] if coder else []
-            if coder and re.search(r"(?i)\bReviewer:", body):
+            if not models and coder:
+                models = [coder[1]]
+            if coder == SONNET_ADVISOR and re.search(r"(?i)\bReviewer:", body):
                 named = review_route(body)
                 allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
@@ -739,7 +741,7 @@ def main(argv=None):
         try:
             if args.role == "coder":
                 with closing(sqlite3.connect(db_path)) as db, db:
-                    remember_coder_models(db, repo, args.issue, None, receipt["route"][1])
+                    remember_coder_models(db, repo, args.issue, None, *models, receipt["route"][1])
             if note := fallback_note(route, receipt["route"], receipt.get("fallback")):
                 meta, item, text = agent_card()
                 if item:

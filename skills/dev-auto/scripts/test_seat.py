@@ -450,6 +450,8 @@ for status in ("failed", "dispatched"):
         def restart_orca(args, **kwargs):
             if args[:3] == ("gh", "issue", "view"):
                 return subprocess.CompletedProcess(args, 0, "Tier: backend")
+            if args[:3] == ("gh", "api", "graphql"):
+                return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
             request = args[1:3]
             if request == ("account", "list"):
                 result = {"codex": {"activeAccountId": "fixture"}}
@@ -469,6 +471,7 @@ for status in ("failed", "dispatched"):
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch.object(pick, "windows", return_value=(0, 0)),
               patch.object(pick.account_usage, "load_config", return_value=cfg),
+              patch("tick.project_meta", return_value={"id": "project"}),
               patch.object(pick.subprocess, "run", side_effect=restart_orca), redirect_stdout(io.StringIO()) as output):
             code = pick.main(["start", "--role", "coder", "--issue", "56", "--host", "local",
                               "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
@@ -517,37 +520,43 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
         if live:
             assert "3 of 3 sessions" in receipt["fallback"], receipt
 
-# A manual reviewer checks the actual coder shown on the card when the history is absent.
-with TemporaryDirectory() as temp:
-    root = Path(temp)
-    body = "Coder: codex / gpt-6.2-sol / high\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
-    item = {"id": "card", "project": {"id": "project"},
-            "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
-    edits = []
-    def gh(*args):
-        if args[:3] == ("gh", "issue", "view"):
-            return body
-        if args[:3] == ("gh", "api", "graphql"):
-            return json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [item]}}}}})
-        edits.append(args)
-        return ""
+# Manual reviews prefer recorded models and use the card to seed a legacy ticket's history.
+for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        body = "Coder: codex / gpt-6.2-sol / high\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
+        item = {"id": "card", "project": {"id": "project"},
+                "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
+        edits = []
+        def gh(*args):
+            if args[:3] == ("gh", "issue", "view"):
+                return body
+            if args[:3] == ("gh", "api", "graphql"):
+                return json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [item]}}}}})
+            edits.append(args)
+            return ""
 
-    def launch(*args, **kwargs):
-        if args[:2] == ("account", "list"):
-            return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
-        assert args[args.index("--model") + 1] == "gpt-6.2-astra", args
-        return {"dispatchId": "review", "effects": [{"kind": "terminal", "role": "agent", "id": "new"}]}
+        def launch(*args, **kwargs):
+            if args[:2] == ("account", "list"):
+                return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
+            task = args[args.index("--task") + 1]
+            assert args[args.index("--model") + 1] == ("gpt-6.2-astra" if task == "coder" else expected), args
+            return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
 
-    with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
-          patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
-          patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
-          patch.object(pick.account_usage, "load_config", return_value={}),
-          patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
-          redirect_stdout(io.StringIO()) as output):
-        assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
-                          "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
-    assert json.loads(output.getvalue())["route"] == ["codex", "gpt-6.2-astra", "medium"]
-    assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+              patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
+              patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
+              patch.object(pick.account_usage, "load_config", return_value={}),
+              patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
+              redirect_stdout(io.StringIO()) as output):
+            if manual_coder:
+                assert pick.main(["start", "--role", "coder", "--issue", "57", "--host", "local",
+                                  "--route", "codex/gpt-6.2-astra/medium", "--task", "coder"]) == 0
+            assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
+                              "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
+        assert json.loads(output.getvalue().splitlines()[-1])["route"] == [
+            "codex", expected, "xhigh" if manual_coder else "medium"]
+        assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
 
 # A configured wait stops at that point even if a later entry would have capacity.
 with TemporaryDirectory() as temp:

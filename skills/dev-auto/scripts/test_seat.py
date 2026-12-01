@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -54,14 +55,27 @@ with TemporaryDirectory() as temp:
                       f'plan = "pro"\nhome = {json.dumps(temp)}\n')
     account = {"activeAccountId": "fixture"}
     limits = {"updatedAt": 1000, "session": {"usedPercent": 96}}
+    caller = {"ORCA_TERMINAL_HANDLE": "caller-pane", "ORCA_RUNTIME_SOURCE_ID": "caller-source",
+              "ORCA_RUNTIME_SOURCE_INCARNATION": "caller-incarnation", "ORCA_ENVIRONMENT": "caller-home"}
+    starts = []
 
     def fake_orca(args, **kwargs):
+        if tuple(args[1:3]) == ("orchestration", "worker-start"):
+            env = kwargs.get("env")
+            if env is None:
+                env = os.environ
+            assert {key: env.get(key) for key in caller} == caller
+            assert {"--environment", "--from", "--run"}.isdisjoint(args)
+            starts.append(args)
+            result = {"dispatchId": "fixture-dispatch", "effects": [
+                {"kind": "terminal", "role": "agent", "id": "worker"}]}
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
         replies = {
             ("orca", "account", "list", "--json"): {"claude": account, "rateLimits": {"claude": limits}},
             ("orca", "terminal", "list", "--limit", "10000", "--json", "--environment", "local"): {
                 "terminals": [{"handle": "worker"}]},
         }
-        return pick.subprocess.CompletedProcess(args, 0, json.dumps({"result": replies[tuple(args)]}))
+        return pick.subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": replies[tuple(args)]}))
 
     loader = pick.account_usage.load_config
     with (patch.object(pick, "HOLDS", root / "holds.json"),
@@ -70,14 +84,13 @@ with TemporaryDirectory() as temp:
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
-          patch("tick.runtime", side_effect=lambda *args: (
-              {"claude": account} if args[:2] == ("account", "list") else {
-                  "dispatchId": "fixture-dispatch", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]})),
+          patch("tick.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
         rate_file.write_text(json.dumps({"saved_at": 2, "rate_limits": {"five_hour": {"used_percentage": 5}}}))
-        assert pick.main(["start", "--role", "coder", "--issue", "42", "--host", "local",
+        assert pick.main(["start", "--role", "reviewer", "--issue", "42", "--host", "local",
                                 "--route", f"claude/{S}/medium", "--task", "fixture-task"]) == 0
+        assert len(starts) == 1 and starts[0][3:5] == ("--task", "fixture-task")
         assert json.loads(output.getvalue()) == {"label": "Fixture", "route": ["claude", S, "medium"],
                                                 "dispatch": "fixture-dispatch", "terminal": "worker"}
         assert json.loads(pick.HOLDS.read_text())["worker"]["account"] == "fixture"

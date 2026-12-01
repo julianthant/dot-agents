@@ -103,8 +103,9 @@ Use `seat.py start` for every hand start. To start a reviewer as a helper, run i
 calling worker's live Dispatch with its Orca environment intact.
 
 ```sh
-python3 scripts/seat.py start --role coder --issue "$issue" --host local \
-  --route codex/gpt-6.2-sol/medium --worktree "$worktree" --spec-file "$brief"
+python3 scripts/seat.py claim --issue "$issue" --checkout "$checkout"   # exit 1: someone else holds it
+python3 scripts/seat.py start --role coder --issue "$issue" --claim "$sha" --checkout "$checkout" \
+  --host local --route codex/gpt-6.2-sol/medium --worktree "$worktree" --spec-file "$brief"
 python3 scripts/seat.py due
 ```
 

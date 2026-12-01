@@ -318,3 +318,71 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
             assert json.loads(out.getvalue())["select"] == []
             assert pick.main(["select", "--agent", "cursor", "--account", "cursor-seat"]) == 0
             orca.assert_not_called()
+
+# Keep a real concurrent caller out until the first start has recorded its hold and restored the account.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp), create=True), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)):
+    host = "test-wsl"
+    model = "gpt-6.2-astra"
+    route = ("codex", model, "medium")
+    cfg = {"account": [dict(agent="codex", model=model, host=host, enabled=True, id=name,
+                            label=name, plan="prolite") for name in ("first", "second")]}
+    events, active, alive = [], "before", set()
+    starting, release, competing = threading.Event(), threading.Event(), threading.Event()
+
+    def account(target, verb, *args):
+        global active
+        assert target == host
+        if verb == "list":
+            return {"codex": {"activeAccountId": active}}
+        assert verb == "select"
+        active = args[-1]
+        if active == "before":
+            events.append(("hold", sorted(json.loads(pick.HOLDS.read_text()))))
+        events.append(("select", active))
+
+    def worker(*args):
+        assert args[:2] == ("orchestration", "worker-start") and args[args.index("--on") + 1] == host
+        name = active
+        events.append(("start", name))
+        if name == "first":
+            starting.set()
+            assert release.wait(5)
+        active_terminal = "term-" + name
+        alive.add(active_terminal)
+        return {"dispatchId": "ctx-" + name, "effects": [{"kind": "terminal", "role": "agent", "id": active_terminal}]}
+
+    def second():
+        competing.set()
+        return pick.start(cfg, "coder", 2, host, route, runtime=worker, worker_args=("--task", "second"))
+
+    with (patch.object(pick.account_usage, "remote_account", side_effect=account),
+          patch.object(pick, "live_handles", side_effect=lambda _: set(alive)),
+          ThreadPoolExecutor(2) as pool):
+        first = pool.submit(pick.start, cfg, "coder", 1, host, route, runtime=worker, worker_args=("--task", "first"))
+        try:
+            assert starting.wait(5)
+            with (Path(temp) / f"seat-{host}.lock").open("a") as lock, TestCase().assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            other = pool.submit(second)
+            assert competing.wait(5)
+        finally:
+            release.set()
+        assert (first.result()["dispatch"], other.result()["dispatch"]) == ("ctx-first", "ctx-second")
+    assert events == [("select", "first"), ("start", "first"), ("hold", ["term-first"]), ("select", "before"),
+                      ("select", "second"), ("start", "second"), ("hold", ["term-first", "term-second"]),
+                      ("select", "before")], events
+
+# A remote start frees its own dead seat and leaves holds from hosts it did not inspect alone.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp), create=True), \
+        patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.object(pick, "live_handles", return_value=set()) as handles, \
+        patch.object(pick.account_usage, "remote_account", return_value={"codex": {"activeAccountId": "first"}}):
+    pick.HOLDS.write_text(json.dumps({"dead": dict(cfg["account"][0], account="first", effort="medium"),
+                                    "local": {"host": "local"}}))
+    pick.start({"account": cfg["account"][:1]}, "reviewer", 3, host, route,
+               runtime=worker, worker_args=("--task", "remote"))
+    handles.assert_called_once_with(host)
+    assert set(json.loads(pick.HOLDS.read_text())) == {"term-before", "local"}

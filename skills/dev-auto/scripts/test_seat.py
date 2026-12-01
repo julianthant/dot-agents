@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import seat as pick
 
@@ -60,6 +60,10 @@ with TemporaryDirectory() as temp:
     starts = []
 
     def fake_orca(args, **kwargs):
+        if args[:3] == ("gh", "issue", "view"):
+            return subprocess.CompletedProcess(args, 0, "Tier: backend")
+        if args[:3] == ("gh", "api", "graphql"):
+            return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
         if tuple(args[1:3]) == ("orchestration", "worker-start"):
             env = kwargs.get("env")
             if env is None:
@@ -84,6 +88,7 @@ with TemporaryDirectory() as temp:
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
+          patch("tick.project_meta", return_value={"id": "project"}),
           patch("tick.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
@@ -443,6 +448,10 @@ for status in ("failed", "dispatched"):
         requests = []
 
         def restart_orca(args, **kwargs):
+            if args[:3] == ("gh", "issue", "view"):
+                return subprocess.CompletedProcess(args, 0, "Tier: backend")
+            if args[:3] == ("gh", "api", "graphql"):
+                return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
             request = args[1:3]
             if request == ("account", "list"):
                 result = {"codex": {"activeAccountId": "fixture"}}
@@ -462,6 +471,7 @@ for status in ("failed", "dispatched"):
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch.object(pick, "windows", return_value=(0, 0)),
               patch.object(pick.account_usage, "load_config", return_value=cfg),
+              patch("tick.project_meta", return_value={"id": "project"}),
               patch.object(pick.subprocess, "run", side_effect=restart_orca), redirect_stdout(io.StringIO()) as output):
             code = pick.main(["start", "--role", "coder", "--issue", "56", "--host", "local",
                               "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
@@ -471,5 +481,93 @@ for status in ("failed", "dispatched"):
             assert requests == ["worker-abandon", "worker-show", "worker-start"]
         else:
             assert code == 1 and requests == ["worker-abandon", "worker-show"]
+
+# The named Gemini seat uses agy's login and embeds effort in the model ID. A full seat falls
+# through to Sol, or Opus when Sol coded the change.
+GEMINI = ("antigravity", "gemini-4-neon-xhigh", "-")
+REVIEW_SOL = ("codex", "gpt-6.2-sol", "xhigh")
+REVIEW_OPUS = ("claude", "claude-opus-5-5", "medium")
+for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
+                              (3, "gpt-6.2-sol", REVIEW_OPUS)):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        accounts = {"account": [
+            dict(agent=agent, id=agent, label=agent, host="local", enabled=True, plan=plan)
+            for agent, plan in (("codex", "plus"), ("claude", "pro"))
+        ]}
+        handles = {f"agy-{i}" for i in range(live)}
+        holds = root / "holds.json"
+        holds.write_text(json.dumps({h: dict(account="antigravity", agent="antigravity", host="local")
+                                     for h in handles}))
+        launches = []
+
+        def start_gemini(*args):
+            if args[:2] == ("account", "list"):
+                return {agent: {"activeAccountId": agent} for agent in ("codex", "claude")}
+            launches.append(args)
+            return {"dispatchId": "review", "effects": [{"kind": "terminal", "role": "agent", "id": "new"}]}
+
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", holds),
+              patch.object(pick, "live_handles", return_value=handles),
+              patch.object(pick.account_usage, "antigravity_available", return_value=True, create=True),
+              patch.object(pick, "windows", return_value=(0, 0))):
+            receipt = pick.start(accounts, "reviewer", 57, "local", GEMINI, runtime=start_gemini,
+                                 worker_args=("--task", "review"), coder_models=[coder])
+        assert receipt["route"][:3] == expected, receipt
+        assert len(launches) == 1 and launches[0][launches[0].index("--model") + 1] == expected[1], launches
+        assert ("--effort" in launches[0]) == (expected[0] != "antigravity"), launches
+        assert json.loads(holds.read_text())["new"]["model"] == expected[1]
+        if live:
+            assert "3 of 3 sessions" in receipt["fallback"], receipt
+
+# Manual reviews prefer recorded models and use the card to seed a legacy ticket's history.
+for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        body = "Coder: codex / gpt-6.2-sol / high\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
+        item = {"id": "card", "project": {"id": "project"},
+                "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
+        edits = []
+        def gh(*args):
+            if args[:3] == ("gh", "issue", "view"):
+                return body
+            if args[:3] == ("gh", "api", "graphql"):
+                return json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [item]}}}}})
+            edits.append(args)
+            return ""
+
+        def launch(*args, **kwargs):
+            if args[:2] == ("account", "list"):
+                return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
+            task = args[args.index("--task") + 1]
+            assert args[args.index("--model") + 1] == ("gpt-6.2-astra" if task == "coder" else expected), args
+            return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
+
+        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+              patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
+              patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
+              patch.object(pick.account_usage, "load_config", return_value={}),
+              patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
+              redirect_stdout(io.StringIO()) as output):
+            if manual_coder:
+                assert pick.main(["start", "--role", "coder", "--issue", "57", "--host", "local",
+                                  "--route", "codex/gpt-6.2-astra/medium", "--task", "coder"]) == 0
+            assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
+                              "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
+        assert json.loads(output.getvalue().splitlines()[-1])["route"] == [
+            "codex", expected, "xhigh" if manual_coder else "medium"]
+        assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
+
+# A configured wait stops at that point even if a later entry would have capacity.
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    worker = Mock()
+    with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value=set()),
+          patch.dict(pick.LIM["chains"], reviewer=["wait", "codex/gpt-6.2-sol/xhigh"]),
+          patch.object(pick, "pick", return_value=(None, ["quota exhausted"])) as picker):
+        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-neon-xhigh/-: quota exhausted"):
+            pick.start({}, "reviewer", 57, "local", GEMINI, runtime=worker, worker_args=(), holds_path=root / "holds.json")
+        picker.assert_called_once()
+        worker.assert_not_called()
 
 print("seat: all checks pass")

@@ -18,8 +18,9 @@ Each start locks `~/.local/state/dev-auto/seat-<host>.lock` on the Mac, even
 for a paired host. It prunes dead holds on the target host, reads usage, applies
 the plan limits and usage handoffs, selects the account, starts the worker,
 records its hold, and restores the previously active account before unlocking.
-After a failed restore the next start for that host retries it before selecting
-another seat. Account selection for WSL runs on WSL through a remote terminal.
+The watch retries pending restores on the Mac and remote hosts. A start also
+replays any pending restore for its host before selecting a seat. WSL account
+selection runs on WSL through a remote terminal.
 
 Use the same `DEV_AUTO_ACCOUNTS` file across callers. The shared `holds.json`
 and `usage-handoffs.json` files live beside it. The picker reads accounts in
@@ -30,8 +31,26 @@ affected window's reset even when the reading lags. Grok and Cursor keep their
 signed-in accounts and use the configured local Mac slots. Grok also needs a
 weekly usage reading below 85%.
 
-The start receipt contains the account label, route, dispatch and terminal.
-With no eligible seat the command exits 1 and prints the reasons to stderr.
+Antigravity uses the current `agy` login on each host with a three-session
+cap across models. It can start a model listed by that login and takes its
+effort from the model ID.
+
+The picker tries the issue's named route first, then the role's chain from
+`limits.toml`. Tier chooses the UI coder and hard reviewer chains. A
+`wait` entry ends a chain. The picker records each coder model and skips
+reviewer choices that reuse any of them. The named multi-step UI advisor
+pairing can reuse Sonnet while every recorded coder model is Sonnet. A
+usage handoff uses the same chain, with account preference limited to the
+previous route.
+
+When a fallback starts, the Agent field and issue comment name the route
+that ran. The receipt contains the account label, route, dispatch and
+terminal. Use `--repo dot-agents` for hand starts on dot-agents issues.
+If a host has ticket capacity and every route is unavailable, the picker
+leaves the card stage in place.
+It records one wait comment and sends one mail to the Run after 60 minutes
+of waiting. The tick retries on each pass. A hand start exits 1 and prints
+the seat reasons to stderr.
 `due` lists live workers at their plan's handoff threshold and exits 0 when
 any are due.
 

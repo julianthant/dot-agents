@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -221,6 +222,26 @@ if sys.argv[1] == "list":
 print(json.dumps(out))
 """
     return json.loads(remote_output(host, host_checkout(host, "hr-relay"), ["python3", "-c", script, *args]))
+
+
+AGY_MODELS = {}
+
+
+def antigravity_available(host, model, now):
+    """The signed-in agy CLI's successful model listing is the host's seat inventory."""
+    key = now, host
+    if key not in AGY_MODELS:
+        if len(AGY_MODELS) >= 32:
+            AGY_MODELS.clear()
+        executable = "agy" if host != "local" else shutil.which("agy") or str(Path.home() / ".local/bin/agy")
+        argv = executable, "models"
+        try:
+            out = (subprocess.check_output(argv, text=True, stderr=subprocess.DEVNULL, timeout=15)
+                   if host == "local" else remote_output(host, host_checkout(host, "hr-relay"), argv))
+        except (OSError, ValueError, subprocess.SubprocessError, zlib.error):
+            out = ""
+        AGY_MODELS[key] = {line.split("\t", 1)[0] for line in out.splitlines() if "\t" in line}
+    return model in AGY_MODELS[key]
 
 
 def orca_usage(now, host="local"):

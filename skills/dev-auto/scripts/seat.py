@@ -12,6 +12,7 @@ so an Orca automation can use it as its --precheck and wake the coordinator only
 from contextlib import contextmanager
 import argparse
 import fcntl
+import hashlib
 import os
 import re
 import tempfile
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import uuid
 from functools import partial
 from pathlib import Path
 
@@ -30,7 +32,8 @@ LIMITS = HERE.parent / "limits.toml"
 HOLDS = account_usage.ACCOUNTS.with_name("holds.json")
 STATE = Path.home() / ".local/state/dev-auto"
 SLOT_AGENTS = ("grok", "cursor")
-ROLES = ("coder", "reviewer", "research")
+ROLES = ("coder", "reviewer", "research", "loop_worker")
+ANTIGRAVITY = dict(agent="antigravity", id="antigravity", label="agy")
 
 
 def mac_host(host):
@@ -122,10 +125,10 @@ def usage_handoff(row, host, now):
 
 def record_usage_handoff(cfg, host, account, now, why):
     row = next((row for row in cfg["account"] if row["host"] == host and row["id"] == account), None)
-    if not row:
+    if not row and account != ANTIGRAVITY["id"]:
         return
-    plan = LIM.get(row["agent"], {}).get(row.get("plan"), {})
-    readings = window_readings(row, now)
+    plan = LIM.get(row["agent"], {}).get(row.get("plan"), {}) if row else {"handoff_5h": True}
+    readings = window_readings(row, now) if row else {}
     five, _ = readings.get("five_hour", (0, None))
     week, weekly_reset = readings.get("weekly", (0, None))
     # Generic limit messages usually mean the session window. The reading can still identify
@@ -214,17 +217,27 @@ def low_quota(plan, five, week):
     return None
 
 
-def pick(cfg, agent, model, effort, host, now, holds=None):
+def pick(cfg, agent, model, effort, host, now, holds=None, preferred=None):
     if agent in SLOT_AGENTS and not mac_host(host):
         return None, [f"{agent}: requires the local Mac"]
     if holds is None:
         holds = live_holds(host)
+    if agent == "antigravity":
+        used = sum(h["account"] == ANTIGRAVITY["id"] for h in holds)
+        cap = LIM["antigravity"]["sessions"]
+        if (handoff := usage_handoffs(host).get(ANTIGRAVITY["id"])) and handoff["until"] > now:
+            return None, [f"waiting for {handoff['window']} reset after usage handoff"]
+        if used >= cap:
+            return None, [f"{used} of {cap} sessions"]
+        if not account_usage.antigravity_available(host, model, now):
+            return None, ["model unavailable in the current agy login"]
+        return {**ANTIGRAVITY, "host": host}, []
     route = f"{model}:{effort}"
     why = []
     # A plan's prefer_models go there first; every other model tries that plan's accounts last.
     def rank(row):
         prefer = LIM.get(agent, {}).get(row.get("plan"), {}).get("prefer_models")
-        return 0 if prefer and model in prefer else 2 if prefer else 1
+        return row["id"] != preferred, 0 if prefer and model in prefer else 2 if prefer else 1
     for row in sorted(cfg["account"], key=rank):
         if row["agent"] != agent or row["host"] != host or not row["enabled"]:
             continue
@@ -339,6 +352,85 @@ class NoSeat(RuntimeError):
         super().__init__(", ".join(self.reasons))
 
 
+def route_text(route):
+    return "/".join(route[:3])
+
+
+def effective_route(launch):
+    agent = launch.get("agent")
+    return agent, launch.get("model"), "-" if agent == "antigravity" else launch.get("effort")
+
+
+def routes_for(role, named, tier="", coder_model=None):
+    ui, hard = (re.search(rf"\b{word}\b", tier, re.I) for word in ("ui", "hard"))
+    chain = {"coder": "ui_coder" if ui else "backend_coder",
+             "reviewer": "hard_reviewer" if hard else "reviewer", "loop_worker": "loop_worker"}.get(role)
+    routes = [named]
+    for entry in LIM["chains"].get(chain, ()):
+        if entry == "wait":
+            break
+        route = tuple(entry.split("/"))
+        if len(named) == 4:
+            route += (None,)
+        if all(previous[:3] != route[:3] for previous in routes):
+            routes.append(route)
+    return [route for route in routes if route[1] != coder_model]
+
+
+def choose(cfg, routes, host, now, *, holds=None, prefer=None):
+    reasons = []
+    labels = [r["label"] + ": " for r in cfg.get("account", ()) if r.get("label")]
+    for route in routes:
+        options = {"holds": holds} if holds is not None else {}
+        if prefer and route[:3] == prefer[0][:3]:
+            options["preferred"] = prefer[1]
+        row, why = pick(cfg, *route[:3], host, now, **options)
+        if row:
+            return row, route, reasons
+        # Account labels belong in internal diagnostics, not public issue comments.
+        public = [next((r.removeprefix(label) for label in labels if r.startswith(label)), r) for r in why]
+        reasons.append(f"{route_text(route)}: " + ", ".join(dict.fromkeys(public or ["no configured seat"])))
+    return None, None, reasons
+
+
+def fallback_note(named, route, reason):
+    return f"Route: {route_text(route)} (fallback from {route_text(named)}: {reason})" if reason else None
+
+
+def comment_once(command, repo, issue, note, receipt):
+    marker = "<!-- dev-auto-seat-" + hashlib.sha256(receipt.encode()).hexdigest() + " -->"
+    comments = command("gh", "api", "--paginate", f"repos/{repo}/issues/{issue}/comments",
+                       "--jq", f'.[] | select(.body | contains("{marker}")) | .id')
+    if not comments.strip():
+        command("gh", "issue", "comment", str(issue), "-R", repo, "--body", f"{note}\n\n{marker}")
+
+
+def wait_for_seat(command, repo, issue, role, reasons, now, notify):
+    path = STATE / "seat-waits.json"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    key = f"{repo}#{issue}/{role}"
+    with edit_holds(path) as waits:
+        waits.setdefault(key, {"since": now, "request": str(uuid.uuid4())})
+    with edit_holds(path) as waits:
+        entry = waits.get(key)
+        if entry is None:
+            return
+        note = "Waiting: no seat (" + "; ".join(reasons) + ")"
+        if not entry.get("commented"):
+            comment_once(command, repo, issue, note, entry["request"])
+            entry = waits[key] = {**entry, "commented": True}
+        if not entry.get("mailed") and now - entry["since"] >= 3600:
+            notify(note, entry["request"])
+            waits[key] = {**entry, "mailed": True}
+
+
+def clear_wait(repo, issue, role):
+    path = STATE / "seat-waits.json"
+    if path.exists():
+        with edit_holds(path) as waits:
+            waits.pop(f"{repo}#{issue}/{role}", None)
+
+
 @contextmanager
 def host_lock(host, *, blocking=True):
     if not re.fullmatch(r"[\w.-]+", host):
@@ -372,12 +464,20 @@ def restore(host, agent, prior, runtime):
         select_account(runtime, agent, prior)
 
 
-def recover_local_selection(runtime):
+def account_command(host, runtime):
+    return runtime if host == "local" else lambda _, *args: account_usage.remote_account(host, *args)
+
+
+def recover_selection(host, runtime):
     try:
-        with host_lock("local", blocking=False) as lock:
-            restore_selection(lock, runtime)
+        with host_lock(host, blocking=False) as lock:
+            restore_selection(lock, account_command(host, runtime))
     except BlockingIOError:
         pass
+
+
+def recover_local_selection(runtime):
+    recover_selection("local", runtime)
 
 
 def start_identity(receipt):
@@ -396,21 +496,26 @@ def record_hold(rec):
 
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
-          before_start=None, retry_request=None):
+          before_start=None, retry_request=None, tier="", coder_model=None, candidates=None, prefer=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts."""
     if role not in ROLES or (issue is not None and issue < 1):
         raise ValueError("start needs a worker role and positive issue number")
-    agent, model, effort = route[:3]
     path = holds_path or HOLDS
     requests_path = path.with_name("seat-requests.json")
-    account = runtime if host == "local" else lambda _, *args: account_usage.remote_account(host, *args)
-    launch = ("orchestration", "worker-start", *(("--on", host) if host != "local" else ()),
-              *worker_args, "--agent", agent, "--model", model, "--effort", effort, "--full")
+    account = account_command(host, runtime)
+
+    def launch(selected):
+        agent, model, effort = selected[:3]
+        args = worker_args(selected) if callable(worker_args) else worker_args
+        return ("orchestration", "worker-start", *(("--on", host) if host != "local" else ()),
+                *args, "--agent", agent, "--model", model,
+                *(("--effort", effort) if agent != "antigravity" else ()), "--full")
+
     with host_lock(host) as lock:
         restore_selection(lock, account)
         if retry_request:
             # Orca replays the earlier receipt. Its worker used the earlier account.
-            result = runtime(*launch, "--retry-request", retry_request)
+            result = runtime(*launch(route), "--retry-request", retry_request)
             dispatch, terminal = start_identity(result)
             with edit_holds(requests_path) as requests:
                 held = (account_usage.load_json(path) or {}).get(terminal)
@@ -423,10 +528,20 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             return dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
                         terminal=terminal, turn_observed=result.get("turnStart") == "observed")
         held = live_holds(host, path, reserved)
-        row, reasons = pick(cfg, agent, model, effort, host, time.time(), holds=held)
+        named = route
+        if candidates is None:
+            candidates = routes_for(role, named, tier, coder_model)
+        row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)
         if row is None:
             raise NoSeat(reasons)
-        if agent not in SLOT_AGENTS:
+        agent = route[0]
+        fallback = None
+        if route != named:
+            first = route_text(named) + ": "
+            fallback = next((reason.removeprefix(first) for reason in reasons if reason.startswith(first)),
+                            "reviewer model already used by the coder" if named[1] == coder_model else "named route unavailable")
+        managed = agent not in (*SLOT_AGENTS, "antigravity")
+        if managed:
             prior = account("account", "list")[agent]["activeAccountId"]
             if not prior:
                 raise ValueError(f"could not read the active {agent} account on {host}")
@@ -436,13 +551,14 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 os.fsync(lock.fileno())
         receipt = None
         try:
-            if agent not in SLOT_AGENTS and prior != row["id"]:
+            if managed and prior != row["id"]:
                 select_account(account, agent, row["id"])
             if before_start:
-                before_start(row)
-            hold = dict(account=row["id"], label=row["label"], route=route, host=host, time=int(time.time()))
+                before_start(row, route, fallback)
+            hold = dict(account=row["id"], label=row["label"], route=route, host=host, time=int(time.time()),
+                        fallback=fallback)
             try:
-                result = runtime(*launch)
+                result = runtime(*launch(route))
             except RuntimeError as exc:
                 if request_id := getattr(exc, "request_id", None):
                     with edit_holds(requests_path) as requests:
@@ -451,7 +567,8 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             dispatch, terminal = start_identity(result)
             recorded = record_hold(dict(hold, terminal=terminal, holds=path))
             receipt = dict(account=recorded["account"], label=recorded["label"], route=route,
-                           dispatch=dispatch, terminal=terminal, turn_observed=result.get("turnStart") == "observed")
+                           dispatch=dispatch, terminal=terminal, fallback=fallback,
+                           turn_observed=result.get("turnStart") == "observed")
         finally:
             failure = sys.exc_info()[1]
             try:
@@ -478,6 +595,7 @@ def main(argv=None):
     launch = cmds.add_parser("start")
     launch.add_argument("--role", required=True, choices=ROLES)
     launch.add_argument("--issue", required=True, type=int)
+    launch.add_argument("--repo", choices=("hr-relay", "dot-agents"), default="hr-relay")
     launch.add_argument("--host", required=True)
     launch.add_argument("--route", required=True)
     brief = launch.add_mutually_exclusive_group()
@@ -500,12 +618,14 @@ def main(argv=None):
             print(f"{len(ready)} ready tickets and a free seat: " + ", ".join(f"#{i['n']}" for i in ready[:10]))
         return 0 if ready and seat else 1
     route = tuple(args.route.split("/"))
-    if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", *SLOT_AGENTS):
+    if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", "antigravity", *SLOT_AGENTS):
         launch.error("--route needs agent/model/effort")
     if args.issue < 1:
         launch.error("--issue needs a positive issue number")
     if args.abandon_previous and (not args.retry_of or args.retry_request):
         launch.error("--abandon-previous needs --retry-of for a new attempt")
+    if route[0] == "antigravity":
+        route = (*route[:2], "-")
     worker_args = []
     for flag in ("task", "spec-file", "worktree", "retry-of", "from", "run"):
         if value := getattr(args, flag.replace("-", "_")):
@@ -516,10 +636,17 @@ def main(argv=None):
             worker_args.extend(("--spec", f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."))
     if args.keep_open:
         worker_args.append("--keep-open")
-    from tick import OrcaError, runtime
+    from tick import OWNER, OrcaError, card_agent, coder_route, command, project_meta, runtime, section
     run = partial(runtime, pin_local=False)
+    repo = f"{OWNER}/{args.repo}"
+    actor = ("--from", getattr(args, "from")) if getattr(args, "from") else ()
 
-    def abandon(_):
+    def notify(note, request):
+        run_id = args.run or run("orchestration", "run-current", *actor)["runId"]
+        run("orchestration", "send", *actor, "--to", "run:" + run_id, "--type", "status",
+            "--subject", f"#{args.issue}: waiting for a {args.role} seat", "--body", note, "--retry-request", request)
+
+    def abandon(*_):
         try:
             run("orchestration", "worker-abandon", "--dispatch", args.retry_of)
         except OrcaError:
@@ -528,8 +655,21 @@ def main(argv=None):
                 raise
 
     try:
+        body = ""
+        if args.role != "research" and not args.retry_request:
+            body = command("gh", "issue", "view", str(args.issue), "-R", repo, "--json", "body", "--jq", ".body")
+        coder = coder_route(body) if args.role == "reviewer" else None
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
-                        before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request)
+                        before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
+                        tier=section(body, "Tier"), coder_model=coder and coder[1])
+    except NoSeat as exc:
+        if args.role != "research":
+            try:
+                wait_for_seat(command, repo, args.issue, args.role, exc.reasons, time.time(), notify)
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as notice_error:
+                print(f"seat wait notification pending: {notice_error}", file=sys.stderr)
+        print(exc, file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         for reason in getattr(exc, "reasons", [str(exc), *getattr(exc, "__notes__", ())]):
             print(reason, file=sys.stderr)
@@ -537,6 +677,29 @@ def main(argv=None):
     if error := receipt.get("restore_error"):
         print(error, file=sys.stderr)
     print(json.dumps({k: receipt[k] for k in ("label", "route", "dispatch", "terminal")}))
+    if args.role != "research":
+        try:
+            if note := fallback_note(route, receipt["route"], receipt.get("fallback")):
+                meta = project_meta()
+                query = """query($owner:String!,$name:String!,$number:Int!) {
+                  repository(owner:$owner,name:$name) { issue(number:$number) {
+                    projectItems(first:100) { nodes { id project { id }
+                      fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
+                    } }
+                  } }
+                }"""
+                items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
+                                           "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
+                                           "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
+                if item := next((i for i in items if i["project"]["id"] == meta["id"]), None):
+                    text = (item.get("fieldValueByName") or {}).get("text")
+                    agent = card_agent(text, args.role == "reviewer", receipt["label"], receipt["route"])
+                    command("gh", "project", "item-edit", "--project-id", meta["id"], "--id", item["id"],
+                            "--field-id", meta["fields"]["Agent"]["id"], "--text", agent)
+                comment_once(command, repo, args.issue, note, receipt["dispatch"])
+            clear_wait(repo, args.issue, args.role)
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"worker started but route publication failed: {exc}", file=sys.stderr)
     return 0
 
 

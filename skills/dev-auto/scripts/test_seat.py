@@ -60,6 +60,8 @@ with TemporaryDirectory() as temp:
     starts = []
 
     def fake_orca(args, **kwargs):
+        if args[:3] == ("gh", "issue", "view"):
+            return subprocess.CompletedProcess(args, 0, "Tier: backend")
         if tuple(args[1:3]) == ("orchestration", "worker-start"):
             env = kwargs.get("env")
             if env is None:
@@ -443,6 +445,8 @@ for status in ("failed", "dispatched"):
         requests = []
 
         def restart_orca(args, **kwargs):
+            if args[:3] == ("gh", "issue", "view"):
+                return subprocess.CompletedProcess(args, 0, "Tier: backend")
             request = args[1:3]
             if request == ("account", "list"):
                 result = {"codex": {"activeAccountId": "fixture"}}

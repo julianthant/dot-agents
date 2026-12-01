@@ -250,8 +250,8 @@ for t in tickets:
     t["branch"] += str(t["number"])
 
 account = dict(id="seat", label="example")
-def seat(route, held):
-    return (account, []) if len(held) < 1 else (None, ["capacity"])
+def seat(ticket, held):
+    return (account, ticket["route"], []) if len(held) < 1 else (None, None, ["capacity"])
 plan = list(tick.fill_plan(tickets, seat))
 check.assertEqual([t["number"] for t, a, _ in plan if a], [1])
 check.assertEqual({t["number"]: why for t, _, why in plan}[2], "no seat")
@@ -1057,7 +1057,7 @@ terms = [{"worktreeId": t["id"], "handle": t["id"], **({"agentIdentity": "codex"
 with patch.object(tick, "runtime", side_effect=[{"worktrees": trees, "truncated": False},
                                                {"terminals": terms, "truncated": False}]), redirect_stdout(io.StringIO()) as out:
     tick.inventory(Path("/fixture"), items, "hr-relay")
-    plan = list(tick.fill_plan(items, lambda *_: (account, []), 484))
+    plan = list(tick.fill_plan(items, lambda t, _: (account, t["route"], []), 484))
 check.assertEqual([(t.get("occupied", False), t["busy"]) for t in items],
                   [(True, True), (True, True), (True, False), (False, False)])
 check.assertIn("task/closed/lane", out.getvalue())
@@ -1165,7 +1165,7 @@ for lost_receipt in (False, True):
             assert json.loads(holds.read_text())["merge-pane"] == original
 
         with patch.object(pick, "HOLDS", holds), patch.object(tick, "green_report", return_value=sha), \
-                patch.object(tick, "review_account", side_effect=AssertionError("mail follow-up picked a new seat")), \
+                patch.object(tick, "review_seat", side_effect=AssertionError("mail follow-up picked a new seat")), \
                 patch.object(tick, "runtime", side_effect=reply), patch.object(tick, "review_card", side_effect=merging_card):
             if lost_receipt:
                 with check.assertRaisesRegex(tick.OrcaError, "lost merger receipt"):
@@ -1221,37 +1221,43 @@ with patch.object(tick, "green_report", side_effect=[None, sha]), patch.object(t
     assert card.call_args.args[1:] == ("Merging", state["agent"])
     assert [call.args[1] for call in cli.call_args_list] == ["send", "worker-show"] * 2
 
-# Operator 2026-12-01: an Astra review with no Astra seat starts as Opus; a free Astra seat keeps Astra.
-ASTRA, OPUS = ("codex", "gpt-6.2-astra", "medium", None), ("claude", "claude-opus-5-5", "medium", None)
-def seats(free):
-    return lambda cfg, agent, model, effort, host, now: (({"id": model}, []) if model in free else (None, [f"{model}: busy"]))
-for free, chosen in ((["gpt-6.2-astra", "claude-opus-5-5"], ASTRA), (["claude-opus-5-5"], OPUS)):
-    with patch.object(pick, "pick", side_effect=seats(free)), patch.object(pick.account_usage, "load_config", return_value={}):
-        assert tick.review_seat(ASTRA, "local", "gpt-6.2-sol") == ({"id": chosen[1]}, chosen)
-with patch.object(pick, "pick", side_effect=seats(["claude-opus-5-5"])), \
-        patch.object(pick.account_usage, "load_config", return_value={}):
-    # An Opus coder never gets an Opus reviewer, and a non-Astra line never falls back.
-    for route, coder in ((ASTRA, "claude-opus-5-5"), (("codex", "gpt-6.2-sol", "high", None), "x")):
-        with check.assertRaisesRegex(tick.OrcaError, "no reviewer seat"):
-            tick.review_seat(route, "local", coder)
-with patch.object(pick, "pick", side_effect=seats([])), patch.object(pick.account_usage, "load_config", return_value={}), \
-        check.assertRaisesRegex(tick.OrcaError, "no reviewer seat: gpt-6.2-astra: busy; Opus fallback: claude-opus-5-5: busy"):
-    tick.review_seat(ASTRA, "local", "gpt-6.2-sol")
+# The Reviewer line reaches the real start, and picks, cards and comments use the route that ran.
+GEMINI = ("antigravity", "gemini-4-neon-xhigh", "-", None)
+SOL = ("codex", "gpt-6.2-sol", "xhigh", None)
+OPUS = ("claude", "claude-opus-5-5", "medium", None)
+for free, coder, expected in (("antigravity", "other", GEMINI), ("codex", "other", SOL),
+                              ("claude", "gpt-6.2-sol", OPUS)):
+    ticket, state = review_fixture()
+    ticket["body"] = "Reviewer: antigravity / gemini-4-neon-xhigh / xhigh"
+    state["model"] = coder
+    assert tick.review_route(ticket["body"]) == GEMINI
+    db = sqlite3.connect(":memory:")
+    def choose_review(cfg, agent, model, effort, host, now, **kwargs):
+        if agent == "antigravity" and free != agent:
+            return None, ["3 of 3 sessions"]
+        assert agent == free, agent
+        return {"id": "seat", "label": "review"}, []
 
-# The fallback route is the one started, recorded in the review row and shown on the card.
-ticket, state = review_fixture()
-ticket["body"] = "Reviewer: codex / gpt-6.2-astra / medium"
-db = sqlite3.connect(":memory:")
-with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
-        patch.object(tick, "review_seat", return_value=({"id": "seat", "label": "jur"}, OPUS)), \
-        patch.object(pick, "pick", return_value=({"id": "seat", "label": "jur"}, [])), \
-        patch.object(tick, "record_hold"), patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
-    cli.side_effect = [{"claude": {"activeAccountId": "seat"}}, full_start("reader", "pane")]
-    tick.review_step(db, "run", [], ticket, state, [recorded])
+    with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "worker_settings"), \
+            patch.object(pick, "pick", side_effect=choose_review), patch.object(tick, "command", return_value="") as gh, \
+            patch.object(tick, "record_hold"), patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli:
+        cli.side_effect = ([{free: {"activeAccountId": "seat"}}] if free != "antigravity" else []) + [full_start("reader", "pane")]
+        tick.review_step(db, "run", [], ticket, state, [recorded])
     start = cli.call_args.args
-    assert start[start.index("--agent") + 1:start.index("--effort") + 2] == ("claude", "--model", "claude-opus-5-5", "--effort", "medium")
-    assert tick.review_state(db, "run", 41)["reviewer"]["route"] == list(OPUS)
-    assert "reviewer claude-opus-5-5 medium @jur" in card.call_args.args[2]
+    assert start[start.index("--agent") + 1:start.index("--model") + 2] == (free, "--model", expected[1]), start
+    assert ("--effort" in start) == (free != "antigravity"), start
+    assert tick.review_state(db, "run", 41)["reviewer"]["route"] == list(expected)
+    if free == "antigravity":
+        assert "reviewer gemini-4-neon-xhigh" in card.call_args.args[2]
+        gh.assert_not_called()
+    else:
+        actual = "/".join(expected[:3])
+        assert f"reviewer {actual} @review" in card.call_args.args[2]
+        assert gh.call_args.args[-1].splitlines()[0] == (
+            f"Route: {actual} (fallback from antigravity/gemini-4-neon-xhigh/-: 3 of 3 sessions)")
+
+assert tick.review_route("Reviewer: cursor / claude-sonnet-5-5 / medium") == (
+    "cursor", "claude-sonnet-5-5", "medium", None)
 
 # A Codex reviewer start gives the coordinator bot its Codex account back once the start is confirmed.
 ticket, state = review_fixture()
@@ -1276,7 +1282,7 @@ for table, owner, key in (("watch", "pane", "watch:run:pane"), ("reviews", 41, "
     tick.review_state(db, "run", 41)
     db.execute(f"INSERT INTO {table} VALUES (?,?,?)",
                ("run" if table == "watch" else "other", owner, json.dumps({"coordinator": "coord"})))
-    with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "review_account") as seat_pick, \
+    with patch.object(tick, "green_report", return_value=sha), patch.object(tick, "review_seat") as seat_pick, \
             patch.object(tick, "review_card") as card, patch.object(tick, "runtime") as cli, redirect_stdout(io.StringIO()) as out:
         tick.review_step(db, "run", [], ticket, state, [recorded])
         cli.assert_not_called()
@@ -1544,7 +1550,7 @@ with sqlite3.connect(":memory:") as db:
 
     def step(db, run, actor, ticket, *rest, **kw):
         if ticket["number"] == 41:
-            tick.review_route("Coder: codex / gpt-6.2-sol / high\nReviewer: antigravity / gemini-4-neon-xhigh / xhigh")
+            tick.review_route("Coder: codex / gpt-6.2-sol / high\nReviewer: invalid / unknown / xhigh")
         stepped.append(ticket["number"])
 
     def cli(*args):
@@ -1811,7 +1817,7 @@ for release_first in (False, True):
                 assert tick.review_state(db, "run", 41)["expected"] == delivered
                 assert card.call_args.args[1] == "Fixing"
             green = report(delivered, "I verified the pushed head is " + sha, msg_id="green-task-result")
-            with patch.object(tick, "green_report", return_value=sha) as verify, patch.object(tick, "review_account",
+            with patch.object(tick, "green_report", return_value=sha) as verify, patch.object(tick, "review_seat",
                     side_effect=tick.OrcaError("seat unavailable")):
                 with check.assertRaisesRegex(tick.OrcaError, "seat unavailable"):
                     tick.review_step(db, "run", [], ticket, state, [verdict, green])
@@ -1824,7 +1830,7 @@ old = dict(report(root, "older head"), from_handle="coder-pane")
 new = dict(report(manual, sha, msg_id="manual-result"), from_handle="coder-pane", sequence=2)
 state.update(coder=root, expected=root, coder_terminal="coder-pane")
 with patch.object(tick, "runtime", side_effect=ancestry), patch.object(tick, "green_report", return_value=sha) as verify, \
-        patch.object(tick, "review_account", side_effect=tick.OrcaError("no reviewer seat")):
+        patch.object(tick, "review_seat", side_effect=tick.OrcaError("no reviewer seat")):
     with check.assertRaisesRegex(tick.OrcaError, "no reviewer seat"):
         tick.review_step(sqlite3.connect(":memory:"), "run", [], ticket, state, [new, old])
     assert sha in verify.call_args.args[1]
@@ -1884,7 +1890,7 @@ with sqlite3.connect(":memory:") as db:
     with patch.object(tick, "runtime", review_runtime), patch.object(tick, "supervisor", return_value=([], "run")), \
             patch.object(tick, "tickets", return_value=[other, ticket]), patch.object(tick, "held_label", return_value="coder"), \
             patch.object(tick, "green_report", return_value=sha) as verify, patch.object(tick, "log") as captured, \
-            patch.object(tick, "review_account", side_effect=tick.UncertainReview("simulated unavailable seat")):
+            patch.object(tick, "review_seat", side_effect=tick.UncertainReview("simulated unavailable seat")):
         for expected_reads in ({"retry", "manual"}, set()):
             calls.clear()
             verify.reset_mock()
@@ -2221,9 +2227,11 @@ class Fleet:
         self.stop_lost = False  # worker-stop applies, but its reply is lost
         self.active = "coord"
         self.events, self.cards, self.now = [], [], 1_795_389_500
+        self.comments = []
+        self.seat_routes = None
         self.head = "a" * 40
         self.next_start = ("ctx_restart", "term_restart")
-        self.ticket = dict(number=553, item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
+        self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
         self.title = "#553 coder"
         self.spec = "/goal Implement julianthant/hr-relay#553 and report a green SHA."
         self.worktree = "repo::/wt"
@@ -2358,7 +2366,7 @@ class Fleet:
             self.active = args[-1]
             return {}
         if verb == ("account", "list"):
-            return {self.agent: {"activeAccountId": self.active}}
+            return {agent: {"activeAccountId": self.active} for agent in (self.agent, "claude", "codex")}
         if verb == ("orchestration", "worker-start"):
             if self.start_error:
                 raise self.start_error
@@ -2421,14 +2429,20 @@ class Fleet:
                 } if self.follow_terminal else {}
 
     def git(self, *args):
+        if args[:2] == ("gh", "api"):
+            return "1" if any(note.splitlines()[-1] in args[-1] for note in self.comments) else ""
+        if args[:3] == ("gh", "issue", "comment"):
+            self.comments.append(args[-1])
+            return ""
         assert args == ("git", "-C", str(self.tmp), "rev-parse", "--verify", "refs/heads/task/test/work"), args
         return self.head + "\n"
 
     def tick(self, minutes=0):
         self.now += minutes * 60
         self.events.clear()
-        seat = lambda cfg, *route, **options: (
-            (next(({"id": s, "label": s} for s in self.seats if s in [r["id"] for r in cfg["account"]]), None), ["full"]))
+        def seat(cfg, agent, model, effort, *_, **options):
+            names = self.seats if self.seat_routes is None else self.seat_routes.get((agent, model, effort), [])
+            return (next(({"id": s, "label": s} for s in names if s in [r["id"] for r in cfg["account"]]), None), ["full"])
         cfg = self.cfg or {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
         out = io.StringIO()
@@ -2510,6 +2524,56 @@ with TemporaryDirectory() as tmp:
     assert review["agent"] == "coder gpt-6.2-astra medium @x2"  # review publishes keep the new seat
     # Review discovery still finds exactly one "#553 coder" Task, whose newest Dispatch is the retry.
     assert [t["id"] for t in f.orca("orchestration", "task-list")["tasks"] if t["task_title"] == "#553 coder"] == ["task_coder"]
+
+# A backend coder hands off at the Codex limit and resumes the same Task on Opus.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, model="gpt-6.2-sol")
+    f.effort = "high"
+    f.ticket.update(route=("codex", "gpt-6.2-sol", "high", None), body="Tier: backend")
+    f.seat_routes = {("codex", "gpt-6.2-sol", "high"): ["jzaw"],
+                     ("claude", "claude-opus-5-5", "medium"): ["x2"]}
+    f.tick()
+    f.checkpoint_failure()
+    assert ("orchestration", "worker-start") in f.tick()
+    start = next(e for e in f.events if e[:2] == ("orchestration", "worker-start"))
+    assert start[start.index("--agent") + 1:start.index("--full")] == (
+        "claude", "--model", "claude-opus-5-5", "--effort", "medium")
+    assert f.cards[-1] == ("Coding", "coder claude/claude-opus-5-5/medium @x2")
+    assert f.comments[0].splitlines()[0] == (
+        "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: full)")
+    assert json.loads(f.holds.read_text())["term_restart"]["agent"] == "claude"
+
+# A chain that remains full gets one comment and one Run mail at the 60-minute boundary.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, model="gpt-6.2-sol")
+    f.effort = "high"
+    f.ticket.update(route=("codex", "gpt-6.2-sol", "high", None), body="Tier: backend")
+    f.seat_routes = {("codex", "gpt-6.2-sol", "high"): ["jzaw"]}
+    f.tick()
+    f.checkpoint_failure()
+    assert ("orchestration", "worker-start") not in f.tick()
+    assert f.ticket["stage"] == "Handed off" and f.sent() == []
+    assert f.comments[0].splitlines()[0] == ("Waiting: no seat (codex/gpt-6.2-sol/high: full; "
+        "claude/claude-opus-5-5/medium: full; antigravity/claude-opus-5-5-medium/-: full)")
+    f.tick(59)
+    assert f.sent() == [] and len(f.comments) == 1
+    f.tick(1)
+    assert f.sent() == [("run:run", "#553: waiting for a coder seat")]
+    f.tick(10)
+    assert f.sent() == [] and len(f.comments) == 1 and f.ticket["stage"] == "Handed off"
+
+# Watch retries an owed WSL selection without waiting for a new WSL start.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    remote_lock = f.tmp / "seat-Juzzark-WSL.lock"
+    remote_lock.write_text(json.dumps(["codex", "prior"]))
+    with patch.object(pick.account_usage, "remote_account", side_effect=[{}, {"codex": {"activeAccountId": "prior"}}]) as remote:
+        assert ("orchestration", "worker-start") not in f.tick()
+        assert not remote_lock.read_text()
+        assert [call.args for call in remote.call_args_list] == [
+            ("Juzzark-WSL", "select", "--agent", "codex", "--account", "prior"), ("Juzzark-WSL", "list")]
+        f.tick(3)
+        assert remote.call_count == 2
 
 # A context handoff can continue in a fresh session even when its old account is the only usable seat.
 for role, stage in (("coder", "Fixing"), ("reviewer", "Reviewing")):

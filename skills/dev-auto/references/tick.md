@@ -169,6 +169,22 @@ Otherwise it escalates: inspect the Run, then delete that terminal's row from
 the `watch` table in `starts.sqlite`. A failed worker of a **Merging** ticket
 is still current when the review state names its Dispatch.
 
+### Worker-driven review
+
+On a `Drive: worker` ticket, the sweep uses the latest `Review request: <sha>` posted after
+the latest verdict. It checks task CI on that exact branch head and comments once per request
+if the SHA is not green. For a green request, the seat picker excludes the coder's current
+and recorded models. A live reviewer for the SHA blocks another start. The sweep records
+the request before launch so an uncertain receipt cannot start a second reviewer.
+
+The reviewer posts its verdict on the issue and reports it to the Run as `worker_done`.
+The sweep reads the Run inbox without marking mail read and relays only the matching
+reviewer's verdict and SHA to the requesting Dispatch. If the relay receipt is lost, the
+worker can recover the verdict from the issue comment. The worker owns FIX rounds and landing.
+The sweep uses no legacy review row for this path.
+
+### Legacy review
+
 A `codex / gpt-6.2-astra` Reviewer line with no Astra seat starts the
 reviewer as `claude / claude-opus-5-5 / medium` on a picked Claude account,
 unless the coder ran Opus. The review row's hold and reviewer and the card

@@ -20,10 +20,11 @@ duplicated or orphaned. Mechanics of the tick and picker: [references/tick.md](r
   card, and comments once on owned-path overlap.
 - **watch**: restarts workers that hit a limit or hand off, relaunches a crash once, nudges a
   screen quiet for 20 minutes, and sends permission prompts to the Run as **Needs you**.
-- **review**: starts the reviewer on a coder's green SHA and sends FIX findings back to the
-  coder. A `codex / gpt-6.2-astra` Reviewer line with no Astra seat starts
-  `claude / claude-opus-5-5 / medium` instead, and the card names the route that ran. On PUSH it tells the coder to land. On the third FIX it parks the ticket and mails the
-  Run a `status`.
+- **review**: for `Drive: worker`, starts a different-model reviewer through the seat picker
+  for the newest request on a green task SHA and sends its verdict to the requesting coder.
+  The worker owns FIX rounds and landing. For other tickets, the tick starts the reviewer,
+  sends FIX findings, tells the coder to land on PUSH, and parks the ticket on the third FIX.
+  A legacy Astra reviewer can fall back to Opus, and the card names the route that ran.
 - **close**: after a merge, releases the workers, removes the worktree and branch, and clears
   the card. A blocked close mails the Run once.
 - **full-run**: dispatches the development full run at most every 20 minutes.

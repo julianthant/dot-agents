@@ -11,12 +11,11 @@ description: >-
 # worker
 
 You own one ticket in one worktree, from first read to an auto-merging PR. The orchestrator is
-the Run: mail it with no `--to`, only for a question, a park or a stop. Nobody relays for you.
+the Run. Mail it with no `--to` for a question, a park or a stop.
 
 ## Never
 
-- Start any worker but your own reviewer (see Review request), switch the selected Orca account
-  or bind yourself to a Run.
+- Start workers, switch the selected Orca account or bind yourself to a Run.
 - Edit another worktree, the main checkout or the live `~/.agents` checkout.
 - Force-push, push `main`, `staging` or `development`, or merge a PR by hand.
 
@@ -88,34 +87,22 @@ inline. Fix what it finds, then push and wait for green again.
 
 ## Review request
 
-On a green SHA, set the card to **Reviewing** and comment `Review request: <full sha>` on the
-issue. The comment carries only that line: never post a terminal handle or other runtime id on
-the issue.
+On a green SHA, set the card to **Reviewing** and post a comment containing only
+`Review request: <full sha>`. Record the SHA and comment URL in the progress file. If the
+comment result is ambiguous, read the issue comments to recover the URL. If you still
+cannot confirm the post, ask the orchestrator (see Questions).
 
-Then start the reviewer as your own helper, from your terminal and your live Dispatch, on the
-issue's `Reviewer:` route (`<agent> / <model> / <effort>`), on whatever account the orchestrator
-selected for you. `seat.py start` replaces this in #59.
-
-```sh
-orca orchestration worker-start --from <your --from handle> --worktree current \
-  --agent <agent> --model <model> --effort <effort> --task-title "review <repo>#<n> <short sha>" \
-  --spec "Load the reviewer skill. Review <owner/repo>#<n> at SHA <full sha> against base <base>."
-```
-
-If the receipt is ambiguous (a timeout, or no dispatch id), run the recovery command it prints or
-resend the same command with `--retry-request <id>` from it before any second start.
-
-You are now the reviewer's coordinator; don't send `worker_done`, which would close the Dispatch
-the reviewer reports to. The reviewer posts its verdict as an issue comment, then sends it to you
-as its `worker_done`. Wait for that mail for up to 30 minutes, in three bounded waits:
+The sweep starts the reviewer and relays its verdict to your Dispatch. Keep your Dispatch
+active while you wait. Allow up to 30 minutes total, with waits of at most 10 minutes each:
 
 ```sh
-orca orchestration check --terminal <your handle> --types worker_done --wait --timeout-ms 600000
+orca orchestration check --terminal <your handle> --wait --timeout-ms 600000
 ```
 
-If no verdict mail arrives, read the verdict from the issue comments instead (FIX rounds). If the
-start fails or the reviewer finishes `failed` with no verdict on the issue, start it once more,
-then ask the orchestrator. A resumed session also reads the verdict from the issue comments.
+Use only a verdict for your current SHA. If the wait expires, or you resume while Reviewing,
+read the issue comments for the verdict. If the wait expires without a verdict, ask the
+orchestrator to check the existing request. Post another request for the same SHA only after
+the orchestrator confirms the previous attempt failed and the issue still has no verdict for it.
 
 ## FIX rounds
 
@@ -130,8 +117,8 @@ On FIX:
 1. Count the round: the number of issue comments starting `REVIEW VERDICT: FIX` since the last
    comment starting `Ruling:` (all of them when there is no ruling), including the one for your
    head. Write it to the progress file.
-2. If this is the third FIX, set the card to **Needs you**, run `orca orchestration ask` with the
-   three rounds' findings and your recommendation, and stop. The orchestrator answers with a
+2. If this is the third FIX, set the card to **Needs you** and send the orchestrator the three
+   rounds' findings and your recommendation (see Questions). The orchestrator answers with a
    `Ruling:` comment and mail.
 3. Otherwise set the card to **Fixing**. Fix every blocking finding and answer each non-blocking
    one on the issue (fixed, or why not). Push, wait for green and comment a new
@@ -140,9 +127,9 @@ On FIX:
 ## Land
 
 On `REVIEW VERDICT: PUSH <sha>` for your current head:
-1. If the issue's `Gate:` line is anything but `none`, run `orca orchestration ask` naming the gate
-   (copy proof, live dry run or operator preview) and what you'd show for it, and wait for the
-   reply. Do what it says before going on.
+1. If the issue's `Gate:` line names a gate, ask the orchestrator (see Questions) with what you
+   would show for the copy proof, live dry run or operator preview. Wait for the reply and
+   follow it before continuing.
 2. Set the card to **Merging**. Check that the remote PR head is the reviewed SHA:
    `gh pr view <pr> --json headRefOid --jq .headRefOid`. If it isn't, stop and ask the orchestrator.
 3. Write the draft PR's body with the `pr` skill: the issue's title, a body ending `Closes #<n>`.
@@ -150,7 +137,7 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
    `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
    method). Never merge by hand.
 4. Wait for the merge. CI at the reviewed SHA is already green from `ci-wait`; poll the PR state
-   separately, once a minute,
+   separately, once a minute for up to 30 minutes,
    `gh pr view <pr> --json state,headRefOid,mergeStateStatus,autoMergeRequest,mergeCommit`, until
    `state` is `MERGED`. Then confirm `headRefOid` equals the reviewed SHA and record
    `mergeCommit.oid` in the progress file; if the head differs, ask the orchestrator.
@@ -158,7 +145,10 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
      `gh pr merge <pr> --disable-auto`, then merge the base, push, wait for green and post a new
      `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
      for that new SHA, through this section again.
-   - On anything else unexpected, ask the orchestrator.
+   - Read required checks with
+     `gh pr checks <pr> --required --json bucket,name,link`. If a required check fails,
+     or the merge is still pending after 30 minutes, ask the orchestrator (see Questions)
+     with the check results and merge state.
 5. Comment the cost and a retro on the issue, once:
 
    ```
@@ -187,6 +177,9 @@ with the ids from your task preamble. Send it once.
 
 ## Questions
 
-Ask the orchestrator with `orca orchestration ask` (no `--to`) only for a choice the issue leaves
-open, always with your recommendation, then end your turn; Orca wakes you with the answer. Decide
-routine choices yourself.
+For a choice the issue leaves open or a blocker named above, send the evidence and your
+recommendation to the orchestrator, then end your turn. Orca wakes you with the answer.
+
+```sh
+orca orchestration ask --from <your handle> --question <text>
+```

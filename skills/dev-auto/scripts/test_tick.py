@@ -1515,7 +1515,7 @@ with patch.object(tick, "green_report", return_value=None), patch.object(tick, "
 # Load the coordinator's handled mail through the review command, using fill's task title.
 args = SimpleNamespace(issue=41, coder=None, run=None, anchor=None)
 ticket, state = review_fixture()
-ticket.update(agent=state["agent"], stage="Coding")
+ticket.update(agent=state["agent"], stage="Coding", body=ticket["body"] + "\n\n## Drive\nworker")
 with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \
         patch.object(tick, "command", return_value="https://github.com/julianthant/hr-relay.git\n"), \
         patch.object(tick, "review_step") as step, patch.object(tick, "runtime") as cli:
@@ -1526,6 +1526,136 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
     tick.review_tick(args, sqlite3.connect(":memory:"))
     assert step.call_args.args[-1].successes["coder"] == [recorded] and step.call_args.args[-2]["expected"] == "coder"
     assert cli.call_args_list[0].args == ("orchestration", "inbox", "--terminal", "run:run", "--limit", "10000", "--full")
+
+
+def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False, lost_relay=False):
+    ticket, state = review_fixture()
+    ticket.update(body="Drive: worker\nCoder: codex / gpt-6.2-sol / medium\n"
+                       "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
+                  agent=state["agent"], stage="Reviewing")
+    args = SimpleNamespace(issue=None, coder=None)
+    comments = [{"id": 123, "body": f"Review request: {sha}", "created_at": "2026-12-01T19:00:00Z",
+                 "author_association": "OWNER"}]
+    if verdict:
+        comments.append(dict(comments[0], id=124, body=f"REVIEW VERDICT: FIX {sha}\n1. Fix the evidence."))
+    tasks = [{"id": "task", "title": "#41 coder", "task_title": "#41 coder"}]
+    workers = [{"dispatchId": "coder", "taskId": "task", "runId": "run", "dispatchStatus": "dispatched",
+                "agentTerminalHandle": "coder-pane", "projection": {"liveness": {"verdict": "live"}}}]
+    starts, notices, relays = [], [], []
+    messages = [recorded, dict(report("unrelated", f"REVIEW VERDICT: PUSH {sha}", msg_id="unrelated"),
+                               payload={"taskId": "unrelated", "outcome": "succeeded"})]
+    verdict_body = f"REVIEW VERDICT: PUSH {sha}\nNo blocking findings."
+
+    def orca(*argv):
+        match argv[:2]:
+            case "orchestration", "inbox":
+                return {"messages": messages}
+            case "orchestration", "task-list":
+                return {"tasks": tasks}
+            case "orchestration", "worker-list":
+                return {"workers": workers, "page": {"hasMore": False}}
+            case "orchestration", "dispatch-show":
+                worker = next((w for w in workers if w["taskId"] == argv[3]), None)
+                return {"dispatch": {"id": worker["dispatchId"], "status": "dispatched"} if worker else None}
+            case "orchestration", "worker-show":
+                assert argv[3] == "coder", argv
+                return {"dispatch": {"id": "coder", "runId": "run", "taskId": "task", "status": "dispatched",
+                                     "assigneeHandle": "coder-pane"},
+                        "worker": {"worktreeId": "tree", "startOptions": {
+                            "launch": {"effective": {"model": "gpt-6.2-sol"}}}}}
+            case "worktree", "show":
+                return {"worktree": {"id": "tree", "path": "/fixture", "branch": ticket["branch"]}}
+            case "account", "list":
+                return {"claude": {"activeAccountId": "seat"}, "codex": {"activeAccountId": "seat"}}
+            case "orchestration", "worker-start":
+                starts.append(argv)
+                assert argv[argv.index("--from") + 1] == "supervisor"
+                assert argv[argv.index("--model") + 1] != "gpt-6.2-sol"
+                spec = argv[argv.index("--spec") + 1]
+                assert all(value in spec for value in ("reviewer skill", "julianthant/hr-relay#41", sha,
+                                                       "origin/development", "coder"))
+                if lost:
+                    raise tick.OrcaError("lost reviewer receipt")
+                tasks.append({"id": "review-task", "task_title": argv[argv.index("--task-title") + 1], "spec": spec})
+                workers.append(dict(workers[0], dispatchId="reviewer", taskId="review-task"))
+                return full_start("reviewer", "reviewer-pane")
+            case "orchestration", "send":
+                assert argv[2:6] == ("--from", "supervisor", "--to", "dispatch:coder")
+                assert argv[argv.index("--body") + 1] == verdict_body
+                assert "--retry-request" not in argv
+                relays.append(argv)
+                if lost_relay:
+                    raise tick.OrcaError("lost verdict receipt")
+                return {"delivery": "mailbox"}
+        raise AssertionError(argv)
+
+    def github(*argv):
+        if argv[:2] == ("git", "-C"):
+            return "https://github.com/julianthant/hr-relay.git"
+        if "repos/julianthant/hr-relay/issues/41/comments?per_page=100" in argv:
+            return json.dumps([comments])
+        if "repos/julianthant/hr-relay/issues/41/comments" in argv:
+            return "125" if notices else ""
+        if argv[:3] == ("gh", "issue", "comment"):
+            notices.append(argv[-1])
+            return ""
+        if argv[:3] == ("gh", "api", f"repos/julianthant/hr-relay/git/matching-refs/heads/{ticket['branch']}"):
+            return sha
+        if argv[:3] == ("gh", "run", "list"):
+            return json.dumps([{"headSha": sha, "headBranch": ticket["branch"], "status": "completed",
+                                "conclusion": conclusion}])
+        raise AssertionError(argv)
+
+    def snapshot(source, **query):
+        if source == "heads":
+            return {"hr-relay": {ticket["branch"]: sha}}
+        assert source == "runs" and query["sha"] == sha
+        return [{"head_branch": ticket["branch"], "status": "completed", "conclusion": conclusion}]
+
+    with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, ExitStack() as stack:
+        stack.enter_context(patch.object(tick, "tickets", return_value=[ticket]))
+        stack.enter_context(patch.object(tick, "supervisor", return_value=(["--from", "supervisor"], "run")))
+        stack.enter_context(patch.object(tick, "runtime", side_effect=orca))
+        stack.enter_context(patch.object(tick, "command", side_effect=github))
+        stack.enter_context(patch.object(tick.github_poller, "read", side_effect=snapshot))
+        stack.enter_context(patch.object(tick, "worker_settings"))
+        stack.enter_context(patch.object(pick, "STATE", tick.Path(tmp)))
+        stack.enter_context(patch.object(pick, "HOLDS", tick.Path(tmp) / "holds.json"))
+        stack.enter_context(patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])))
+        if lost:
+            with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
+                tick.review_tick(args, db)
+        else:
+            tick.review_tick(args, db)
+        if relay:
+            comments.append(dict(comments[0], id=124, body=verdict_body))
+            messages.extend([
+                dict(report("reviewer", "REVIEW VERDICT: FIX " + "b" * 40, msg_id="stale"),
+                     payload={"taskId": "review-task", "outcome": "succeeded"}),
+                dict(report("reviewer", verdict_body, msg_id="verdict"),
+                     payload={"taskId": "review-task", "outcome": "succeeded"}),
+            ])
+        if lost_relay:
+            with check.assertRaisesRegex(tick.OrcaError, "lost verdict receipt"):
+                tick.review_tick(args, db)
+        else:
+            tick.review_tick(args, db)
+        tick.review_tick(args, db)
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+        assert "reviews" not in tables and "review_mail" not in tables
+    assert len(starts) == (1 if conclusion == "success" and not verdict else 0)
+    assert len(relays) == int(relay)
+    assert len(notices) == (1 if conclusion == "failure" else 0)
+    if notices:
+        assert sha in notices[0] and "not green" in notices[0]
+
+
+check_worker_review_request("success")
+check_worker_review_request("failure")
+check_worker_review_request("success", verdict=True)
+check_worker_review_request("success", lost=True)
+check_worker_review_request("success", relay=True)
+check_worker_review_request("success", relay=True, lost_relay=True)
 
 # Bug 3 (#488, #517): restarts left two "#41 coder" Tasks; the one whose attempt reported is reviewed.
 with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \

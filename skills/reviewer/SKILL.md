@@ -1,18 +1,17 @@
 ---
 name: reviewer
 description: >-
-  Use this skill when you are the reviewer a coder started on a ticket's `Review request: <sha>`:
+  Use this skill when the fleet starts you for a ticket's `Review request: <sha>`:
   judge that exact SHA against the issue's spec, post `REVIEW VERDICT: PUSH|FIX <sha>` with
-  findings on the issue and send the same text to the coder as your `worker_done`. Read-only.
+  findings on the issue and send the same text to the Run as your `worker_done`. Read-only.
   Not for driving a ticket (worker), a general diff review outside the fleet (review) or an
   adversarial multi-reviewer pass (interrogate).
 ---
 
 # reviewer
 
-You judge one SHA against its issue and send the verdict to the coder yourself. Your spec names
-the issue, the base and the SHA. The coder started you as its helper, so it is your coordinator:
-your `worker_done` goes to it and wakes it.
+You judge one SHA against its issue. Your spec names the issue, base, SHA and requesting coder's
+Dispatch. Your `worker_done` goes to the Run, and the sweep relays it to that coder.
 
 ## Rules
 
@@ -57,8 +56,8 @@ and what would fix it; mark non-blocking ones as such.
 Then, in this order:
 1. Post it as an issue comment: `gh issue comment <n> --repo <owner/repo> --body-file <verdict file>`.
    The coder counts FIX rounds from these comments, so the comment goes first.
-2. Send it to the coder as your `worker_done`, with the `--from`, `--task-id` and `--dispatch-id`
-   values from your task preamble, and stop:
+2. Send it to the Run as your `worker_done`, with the `--from`, `--task-id` and `--dispatch-id`
+   values from your task preamble. Omit `--to` and stop after the receipt:
 
    ```sh
    orca orchestration send --from <handle> --type worker_done \
@@ -69,7 +68,6 @@ Then, in this order:
    Send it once. If it fails, follow the recovery the error prints (for a timeout, resend with
    `--retry-request <id>` from the error). If it still fails, stop: the step 1 comment is the
    persisted verdict the coder reads after its wait. Post nothing else on the issue, never the
-   error text, terminal handles, request ids or paths, and never address the coder's terminal or
-   dispatch directly.
+   error text, terminal handles, request ids or paths.
 
 Keep the verdict file in your scratch directory, never in the worktree.

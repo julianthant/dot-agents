@@ -2296,6 +2296,13 @@ def watch_pass(args, db, actions, errors, reads):
             review_card(ticket, name, agent or ticket["agent"] or "")
             ticket["stage"] = name
 
+    parked = set()
+
+    def park(ticket, dispatch, reason):
+        if dispatch not in parked:
+            parked.add(dispatch)
+            actions.append({"issue": ticket["number"], "dispatch": dispatch, "parked": reason})
+
     def expired(ticket, state, *, after_nudge=False):
         lease = ticket["lease"]
         if lease is None:
@@ -2483,7 +2490,7 @@ def watch_pass(args, db, actions, errors, reads):
             return coder
         raise OrcaError(f"no agent, model and effort recorded for Dispatch {show['dispatch']['id']} or its originals")
 
-    def restart(w, show, state, why, crash, task, ticket, *, fresh_handoff=False):
+    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
         host = worker_host(w)
         number = ticket["number"]
@@ -2514,6 +2521,8 @@ def watch_pass(args, db, actions, errors, reads):
                 if watch_liveness(fresh) != "exited" and not missing:
                     raise OrcaError("worker is no longer exited or missing")
             elif fresh["dispatch"]["status"] == "dispatched":
+                if watch_liveness(fresh) != "live" and unverifiable_terminal_present(w, fresh) is not True:
+                    raise OrcaError("worker terminal is no longer confirmed present")
                 launch = (((fresh["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
                 tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 if not usage or f"usage limit ({screen_limit(tail, launch)})" != why:
@@ -2525,9 +2534,6 @@ def watch_pass(args, db, actions, errors, reads):
             fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
             state["usage_handoff"] = dispatch
             save(terminal, state)
-        role = role_of(show["dispatch"])
-        if not role:
-            raise OrcaError("cannot identify the Task worker role")
         if replacement := replacement_for(w, show, number, repo, fresh_handoff, role):
             save(terminal, None)
             actions.append({"issue": number, "dispatch": dispatch, "replaced by": replacement})
@@ -2876,11 +2882,8 @@ def watch_pass(args, db, actions, errors, reads):
             row.pop("card")
             save(handle, row)
 
-    def card_hold(ticket, show, host):
+    def card_hold(ticket, show, host, role):
         """The hold a live worker lost with its old pane (the picker prunes dead handles), from the seat its card names."""
-        role = role_of(show["dispatch"])
-        if not role:
-            return None
         parts = ((ticket or {}).get("agent") or "").split(" · ")
         reviewer = role == "reviewer"
         if reviewer and len(parts) < 2:
@@ -2926,7 +2929,10 @@ def watch_pass(args, db, actions, errors, reads):
             pending = state.get("pending") or {}
             card = state.get("card") or {}
             work = pending if pending.get("starting") else card
-            if work.get("repo") and not card_for(work["number"], work["repo"]):
+            ticket = card_for(work.get("number"), work.get("repo"))
+            if ticket and ticket["stage"] == "Needs you":
+                park(ticket, work.get("dispatch") or terminal, ticket["stage"])
+            elif work.get("repo") and not ticket:
                 save(terminal, None)
             elif pending.get("starting"):
                 resume_start(terminal, state)
@@ -2980,6 +2986,9 @@ def watch_pass(args, db, actions, errors, reads):
             continue
         if not live and not state and w["dispatchStatus"] == "completed" and ticket["stage"] != "Handed off":
             continue
+        if ticket["stage"] == "Needs you":
+            park(ticket, dispatch, ticket["stage"])
+            continue
         candidates.append((w, task, ticket, state))
         if live:
             live_reads[dispatch] = reads.submit(watch_show, w, ticket["repo"])
@@ -3017,11 +3026,15 @@ def watch_pass(args, db, actions, errors, reads):
                 if not unwatched:
                     save(terminal, None)
                 continue
+            role = role_of(attempt)
+            if not role:
+                park(ticket, dispatch, "cannot identify the Task worker role")
+                continue
             if ticket["lease"] is None and "lease_seen" not in state:
                 state["lease_seen"] = int(now)
                 save(terminal, state)
             if live:
-                if terminal not in holds and (rebuilt := card_hold(ticket, show, host)):
+                if terminal not in holds and (rebuilt := card_hold(ticket, show, host, role)):
                     with fleet_seat.edit_holds(holds_path) as edit:
                         holds[terminal] = edit.setdefault(terminal, rebuilt)
                     actions.append({"issue": number, "dispatch": dispatch, "hold restored": rebuilt["label"]})
@@ -3056,7 +3069,7 @@ def watch_pass(args, db, actions, errors, reads):
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"
-                    restart(w, show, state, why, False, task, ticket, fresh_handoff=unwatched)
+                    restart(w, show, state, why, False, task, ticket, role, fresh_handoff=unwatched)
                     continue
                 if w["dispatchStatus"] != "failed" or reported:
                     save(terminal, None)
@@ -3066,11 +3079,14 @@ def watch_pass(args, db, actions, errors, reads):
                     continue
                 present = unverifiable_terminal_present(w, show)
                 if exited or present is False:
-                    restart(w, show, state, "its agent exited" if exited else "its terminal is missing", True, task, ticket)
-                elif present:
-                    lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
-                continue
-            if not live or verdict != "live":
+                    restart(w, show, state, "its agent exited" if exited else "its terminal is missing",
+                            True, task, ticket, role)
+                    continue
+                if not live or not present:
+                    if present:
+                        lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                    continue
+            elif not live or verdict != "live":
                 continue
             launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
             tail = []
@@ -3078,17 +3094,21 @@ def watch_pass(args, db, actions, errors, reads):
                 try:
                     tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
+                    if verdict == "live":
+                        errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
             hit = screen_limit(tail, launch)
+            if verdict == "unverifiable" and not hit:
+                lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                continue
             if pending and not hit:
-                stage(ticket, phase(ticket, state, role_of(attempt)))
+                stage(ticket, phase(ticket, state, role))
                 for key in ("pending", "previous_stage"):
                     state.pop(key, None)
                 save(terminal, state)
                 actions.append({"issue": number, "dispatch": dispatch, "recovered": pending["why"]})
             if hit:
                 actions.append({"issue": number, "dispatch": dispatch, "limit": hit})
-                restart(w, show, state, f"usage limit ({hit})", False, task, ticket)
+                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role)
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
                     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))
@@ -3100,7 +3120,7 @@ def watch_pass(args, db, actions, errors, reads):
                             "--type", "question", "--retry-request", request,
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
-                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role_of(attempt)))
+                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role))
                     stage(ticket, "Handed off")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})

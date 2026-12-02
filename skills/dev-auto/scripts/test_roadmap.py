@@ -274,6 +274,7 @@ class Roadmap(unittest.TestCase):
     def test_dot_agents_worker_uses_its_own_card_even_with_an_hr_relay_issue_at_the_same_number(self):
         self.prepare()
         card = issue(1, "Coding")
+        card["issueType"] = None
         card["projectItems"]["nodes"][0]["step"] = {"text": "Updating the fleet roadmap."}
         self.poller.set("agent-issues", [card])
         data = roadmap.publish_board(self.poller, None)

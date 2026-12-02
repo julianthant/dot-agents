@@ -191,13 +191,15 @@ def branch_heads():
 
 
 def now_rows(snap, state, *, issue_repo=None):
-    tickets = [t for t in sweep.tickets(rows=snap["open"]) if t["kind"] in ("Task", "Bug")]
+    tickets = sweep.tickets(rows=snap["open"])
     heads = state.get("heads", {})
     pipeline = state["pipeline"]
     pr_groups = {"hr-relay": pipeline.get("devPrs", []), "dot-agents": pipeline.get("agentPrs", [])}
     rows = {}
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     for t in tickets:
+        if not (t["item"] if issue_repo == "dot-agents" else t["kind"] in ("Task", "Bug")):
+            continue
         n, repo, branch, phase = t["number"], t["repo"], t["branch"], t["stage"]
         repo = issue_repo or repo
         step = t["step"]

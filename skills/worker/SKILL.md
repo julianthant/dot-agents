@@ -99,7 +99,7 @@ Record the ids in the progress file once; don't look them up again.
    On WSL set `ROADMAP_URL` to the Mac roadmap's tailnet URL.
 4. For failures caused by your change, set **Fixing** and update Step to `Fixing failing CI on <short sha>`
    before editing. Push again and return to **CI running**. For failures proven on the base or covered
-   by a named open repair ticket, comment the evidence on the issue and record `Waiting on: ticket:<n>`
+   by a named open repair ticket, comment the evidence on the issue and record `Waiting on: issue:<n>`
    in progress. Keep **CI running** and write the same blocker to Step as `Waiting on #<n>` or
    `Waiting on #<n>: <short reason>`. Renew the Lease and retain this Step while the blocker is open.
 

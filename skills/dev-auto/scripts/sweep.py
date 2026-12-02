@@ -2215,6 +2215,8 @@ NEAR_LIMIT = re.compile(r"^\s*⚠\s*(?:heads up, you have less than [0-5]% of yo
 HANDOFF = ("Your account is at its usage handoff point ({why}). Finish the current step, run /handoff, then send "
            "worker_done --outcome failed with the handoff path. A fresh worker on another account continues from it.")
 LEASE_SECONDS = 30 * 60
+# A CI running worker's Step naming the open ticket it waits on; the roadmap shows it as waiting, not failed.
+BLOCKER = re.compile(r"Waiting on #[1-9]\d*(?:[.:]|$)")
 LEASE_NUDGE = "Your Project Lease expired. If you are still working, refresh it. If blocked, report it to the Run."
 
 
@@ -2427,7 +2429,12 @@ def watch_pass(args, db, actions, errors, reads):
         runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
                 "--subject", f"#{number}: {subject}" if number else subject, "--body", body)
 
-    def stage(ticket, name, agent=None, *, step):
+    def held(ticket, state):
+        return next((s for s in ((ticket or {}).get("step"), state.get("previous_step")) if BLOCKER.match(s or "")), None)
+
+    def stage(ticket, name, agent=None, *, step, state=None):
+        if name == "CI running":
+            step = held(ticket, state or {}) or step
         if ticket and ticket.get("item") and (ticket["stage"] != name or agent or ticket.get("step") != step):
             review_card(ticket, name, agent or ticket["agent"] or "", step)
             ticket["stage"] = name
@@ -2717,6 +2724,7 @@ def watch_pass(args, db, actions, errors, reads):
         state["pending"] = {"why": why, "crash": crash}
         if not crash:
             state.setdefault("previous_stage", phase(ticket, state, role))
+            state.setdefault("previous_step", held(ticket, state))
             stage(ticket, "Handed off", step="Waiting for a new session to continue from the handoff.")
         save(terminal, state)
         launch = (((show["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
@@ -2941,7 +2949,8 @@ def watch_pass(args, db, actions, errors, reads):
             activity = "review" if role == "reviewer" else "coding"
             row["card"] = {"number": number, "stage": phase(ticket, state, role),
                            "agent": card_agent(ticket["agent"], role == "reviewer", p["label"], route if p.get("fallback") else None),
-                           "step": f"A new {activity} session is continuing after the previous session stopped.",
+                           "step": (phase(ticket, state, role) == "CI running" and held(ticket, state))
+                           or f"A new {activity} session is continuing after the previous session stopped.",
                            "role": role, "fallback": p.get("fallback"), "dispatch": new, "repo": p["repo"]}
         with db:
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))
@@ -3258,8 +3267,8 @@ def watch_pass(args, db, actions, errors, reads):
                 lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
                 continue
             if pending and not hit:
-                stage(ticket, phase(ticket, state, role), step="The worker is responding again and continuing the work.")
-                for key in ("pending", "previous_stage"):
+                stage(ticket, phase(ticket, state, role), step="The worker is responding again and continuing the work.", state=state)
+                for key in ("pending", "previous_stage", "previous_step"):
                     state.pop(key, None)
                 save(terminal, state)
                 actions.append({"issue": number, "dispatch": dispatch, "recovered": pending["why"]})
@@ -3277,7 +3286,8 @@ def watch_pass(args, db, actions, errors, reads):
                             "--type", "question", "--retry-request", request,
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
-                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role))
+                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role),
+                                 previous_step=held(ticket, state))
                     stage(ticket, "Handed off", step="The worker is preparing a handoff for a new session.")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})

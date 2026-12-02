@@ -2914,6 +2914,23 @@ with TemporaryDirectory() as tmp:
     calls = f.tick()
     assert ("orchestration", "worker-stop") not in calls and f.cards == [] and f.sent() == []
 
+# A CI running worker waiting on a repair ticket keeps that blocker as its Step through a restart and a recovery.
+BLOCKED = "Waiting on #1567: base CI is red"
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    f.ticket.update(stage="CI running", step=BLOCKED)
+    assert ("orchestration", "worker-start") in f.tick()
+    assert f.cards[-1][0] == "CI running" and f.steps[-1] == BLOCKED and f.ticket["step"] == BLOCKED, f.steps
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    f.ticket.update(stage="CI running", step=BLOCKED)
+    f.seats = ["jzaw"]
+    f.tick()
+    assert f.cards == [("Handed off", f.ticket["agent"])]
+    f.seats, f.screen = ["jzaw", "x2"], CODEX_HEALTHY
+    f.tick(5)
+    assert f.cards[-1][0] == "CI running" and f.steps[-1] == BLOCKED, f.steps
+
 # A limit restart parked for a seat rechecks the live screen: a recovered worker is not stopped and gets its card back.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)

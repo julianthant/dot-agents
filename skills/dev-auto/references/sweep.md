@@ -39,7 +39,7 @@ starts, coder models observed at green review requests, lease restart receipts
 and partial cleanup. The roadmap shows workers from Project Agent, Agent state,
 Lease and Step. It displays `Needs you` as `Waiting for the operator` and keeps the
 Project option names for sweep decisions. Fixing a ticket's own CI failure shows
-at Code. A coder's `Waiting on: ticket:<n>` progress note becomes `Waiting on #<n>`
+at Code. A coder's `Waiting on: issue:<n>` progress note becomes `Waiting on #<n>`
 in Step and keeps the row waiting at Task CI. The scheduler keeps its existing
 lock, log and roadmap status paths.
 

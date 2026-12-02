@@ -138,8 +138,9 @@ export function build(d: Data) {
   }
   const tickets = all.filter(isTicket).filter((i) => i.open || i.done)
   const open = tickets.filter((i) => i.open)
-  const inFlight = open.filter((i) => i.now).sort((a, b) => +needsYou(b) - +needsYou(a) || +!!b.now?.warning - +!!a.now?.warning || stageOf(b) - stageOf(a) || a.n - b.n)
-  const workerRows = [...inFlight, ...(d.agentIssues ?? [])]
+  const urgent = (a: Issue, b: Issue) => +needsYou(b) - +needsYou(a) || +!!b.now?.warning - +!!a.now?.warning || stageOf(b) - stageOf(a) || a.n - b.n
+  const inFlight = open.filter((i) => i.now).sort(urgent)
+  const workerRows = [...inFlight, ...(d.agentIssues ?? [])].sort(urgent)
   const moving = new Set(inFlight.map((i) => i.n))
   // Header counts and the side lists share one set: open tickets, split into in flight, ready and blocked.
   const readyTickets = open.filter((i) => i.ready === true && !moving.has(i.n)).sort((a, b) => holds(b.n) - holds(a.n) || a.n - b.n)

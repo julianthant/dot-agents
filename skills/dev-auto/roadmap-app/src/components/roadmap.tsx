@@ -198,8 +198,8 @@ export function Counts({ m }: { m: Model }) {
   const c = (n: number, label: string, cls?: string) => <span className={cls}><b className="mr-1.5 text-lg font-bold">{n}</b>{label}</span>
   return (
     <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-sm">
-      {c(m.inFlight.length, 'in flight')}
-      {c(m.inFlight.filter(m.needsYou).length, 'waiting for the operator', m.inFlight.some(m.needsYou) ? 'text-you' : undefined)}
+      {c(m.workerRows.length, 'in flight')}
+      {c(m.workerRows.filter(m.needsYou).length, 'waiting for the operator', m.workerRows.some(m.needsYou) ? 'text-you' : undefined)}
       {c(m.blockedTickets.length, 'blocked')}
       {c(m.readyTickets.length, 'ready')}
       <span className="h-5 w-px self-center bg-border" />

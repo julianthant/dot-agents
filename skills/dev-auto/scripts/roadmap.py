@@ -220,22 +220,22 @@ def now_rows(snap, state, *, issue_repo=None):
         elif phase == "Handed off":
             status = "handed off"
         elif warning:
-            status = "lease expired"
+            status = "worker stopped checking in"
         elif who and lease is not None:
             status = "working"
         elif who:
-            status = "awaiting lease"
+            status = "waiting for the worker to check in"
         else:
             status = "no worker"
-        quiet = status in ("working", "awaiting lease", "no worker")
+        quiet = status in ("working", "waiting for the worker to check in", "no worker")
 
         run = state.get("task_runs", {}).get(repo, {}).get(branch)
         run = run if head and run and run["head_sha"] == head else None
         ci_complete = run is not None and run["status"] == "completed"
         ci_failed = ci_complete and run["conclusion"] != "success"
         pr_failed = pr is not None and pr["checks"] == "failing"
-        # The worker publishes this Step from its Waiting on: ticket:<n> progress note.
-        waiting_on_ticket = phase == "CI running" and re.match(r"Waiting on #[1-9]\d*(?:[.:]|$)", step or "")
+        # The worker publishes this Step from its Waiting on: issue:<n> progress note.
+        waiting_on_ticket = phase == "CI running" and sweep.BLOCKER.match(step or "")
         if operator_action:
             stage, warning = 2, False
         elif waiting_on_ticket:

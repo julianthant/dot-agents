@@ -299,8 +299,8 @@ class Roadmap(unittest.TestCase):
 
     def test_expired_and_missing_leases_are_distinct(self):
         self.warm()
-        for age, status, warning in ((sweep.LEASE_SECONDS + 1, "lease expired", True),
-                                     (None, "awaiting lease", False)):
+        for age, status, warning in ((sweep.LEASE_SECONDS + 1, "worker stopped checking in", True),
+                                     (None, "waiting for the worker to check in", False)):
             self.live_card(lease_age=age)
             live = roadmap.render()["issues"][0]["now"]
             self.assertEqual((live["stage"], live["status"], live["warning"]), (0, status, warning))

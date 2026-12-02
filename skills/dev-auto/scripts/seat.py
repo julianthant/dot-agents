@@ -4,8 +4,8 @@
   seat.py start --role coder --issue N --claim SHA --host local --route codex/gpt-6.2-sol/high --spec-file PATH
   seat.py due [--host H]
 
-`claim` pushes the ticket's claim ref and prints it; exit 1 means another starter holds the ticket.
-`start --role coder` starts only on a claim it owns, named by --claim, read from --checkout's origin.
+`claim` publishes the ticket's claim ref and prints its admitted SHA after checking live tickets.
+`start --role coder` starts only on an admitted claim, named by --claim, read from --checkout's origin.
 
 `due` lists live workers on accounts past their handoff point and exits 0 only when there is one,
 so an Orca automation can use it as its --precheck and wake the coordinator only then.
@@ -553,12 +553,15 @@ def read_claims(git, remote="origin"):
 
 
 def claim_fields(git, sha):
-    message = git("cat-file", "commit", sha).partition("\n\n")[2]
+    headers, _, message = git("cat-file", "commit", sha).partition("\n\n")
     try:
         fields = json.loads(message.partition("\n\n")[2])
     except ValueError:
         fields = None
-    return dict(fields if isinstance(fields, dict) else {}, sha=sha)
+    fields = fields if isinstance(fields, dict) else {}
+    if fields.get("admitted") is True:
+        fields["admitted"] = sum(line.startswith("parent ") for line in headers.splitlines()) == 1
+    return dict(fields, sha=sha)
 
 
 def read_claim(git, issue, remote="origin"):
@@ -603,47 +606,103 @@ def refusal(live, repo, issue, area, cap):
 
 
 def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
-    """The one admission point for a start: refuse when the ticket's Area already has a live claim or the total cap
-    is reached on either repository, else push a new parentless commit to the ticket's claim ref on its issue's
-    repository without force, and return the claim only if it is ours.
-    The message's request id is the worker-start --retry-request, so a lost start replays instead of repeating."""
+    """Publish a provisional claim, then advance its ref to an admission commit after the fresh scan."""
     remote = claim_remote(git, repo)
-    if reason := refusal(live_claims(git, open_issues), repo, issue, area, cap):
+    live = live_claims(git, open_issues)
+    if reason := refusal([c for c in live if c.get("admitted") is not False], repo, issue, area, cap):
         raise ClaimRefused(reason)
-    body = dict(fields, repo=repo, issue=issue, area=area, time=int(time.time()), nonce=uuid.uuid4().hex,
+    body = dict(fields, repo=repo, issue=issue, area=area, time=int(time.time()), nonce=uuid.uuid4().hex, admitted=False,
                 request=str(uuid.uuid4()))
     tree = git("hash-object", "-t", "tree", "-w", "/dev/null").strip()
-    sha = git("-c", "user.name=dev-auto", "-c", "user.email=dev-auto@localhost", "commit-tree", tree,
-              "-m", f"claim #{issue}", "-m", json.dumps(body, sort_keys=True)).strip()
+
+    def commit(fields, *parent):
+        return git("-c", "user.name=dev-auto", "-c", "user.email=dev-auto@localhost", "commit-tree", tree,
+                   *parent, "-m", f"claim #{issue}", "-m", json.dumps(fields, sort_keys=True)).strip()
+
+    ref = claim_ref(issue)
+    sha = commit(body)
+    cleanup = True
     try:
-        git("push", "--quiet", remote, f"{sha}:{claim_ref(issue)}")
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        pass  # rejected, or accepted with its reply lost: the read-back decides
-    held = read_claim(git, issue, remote)
-    if held is None:
-        raise RuntimeError(f"#{issue}: claim push failed")
-    if held["sha"] != sha:
-        raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
-    # Starters claiming different tickets can pass the first check together; each re-checks with its own claim
-    # published, so at least one sees the other and yields.
-    if reason := refusal(live_claims(git, open_issues), repo, issue, area, cap):
+        try:
+            git("push", "--quiet", remote, f"{sha}:{ref}")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # The read-back decides whether the push took effect.
+        held = read_claim(git, issue, remote)
+        if not held or held["sha"] != sha:
+            cleanup = False
+            if not held:
+                raise RuntimeError(f"#{issue}: claim push failed")
+            raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
+        # All starts use one controller. Serialize the fresh scan and admission write across its processes.
+        with host_lock("claim-admission"):
+            live = live_claims(git, open_issues)
+            admitted = [c for c in live if c.get("admitted") is not False]
+            provisional = sorted((c for c in live if c.get("admitted") is False),
+                                 key=lambda c: (c["time"], c["repo"], c["issue"], c["sha"]))
+            for contender in provisional:
+                reason = refusal(admitted, contender["repo"], contender["issue"], contender.get("area"), cap)
+                if contender["sha"] == sha:
+                    if reason:
+                        raise ClaimRefused(reason)
+                    break
+                if not reason:
+                    admitted.append(contender)
+            else:
+                raise ClaimRefused(f"#{issue}: published claim is no longer live")
+            record = dict(body, admitted=True)
+            accepted = commit(record, "-p", sha)
+            try:
+                git("push", "--quiet", f"--force-with-lease={ref}:{sha}", remote, f"{accepted}:{ref}")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                if git("ls-remote", remote, ref).split() != [accepted, ref]:
+                    raise
+            return dict(record, sha=accepted)
+    except Exception as exc:
+        if not cleanup:
+            raise
         try:
             release_claim(git, issue, sha, remote)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            reason += f"; release {claim_ref(issue)} {sha} pending: {exc}"
-        raise ClaimRefused(reason)
-    return held
+        except (OSError, RuntimeError, subprocess.SubprocessError) as release_error:
+            exc.add_note(f"release {ref} {sha} pending: {release_error}")
+        raise
 
 
-def owned_claim(git, issue, sha, remote="origin"):
+def owned_claim(git, issue, sha, remote="origin", *, repo=None):
     held = read_claim(git, issue, remote)
-    if not sha or not held or held["sha"] != sha or held.get("issue") != issue or not held.get("request"):
+    if (not sha or not held or held["sha"] != sha or held.get("issue") != issue or not held.get("request")
+            or (repo is not None and held.get("repo") != repo)):
         raise ClaimTaken(f"#{issue}: {claim_ref(issue)} is not the claim {sha or '(none)'}")
+    if held.get("admitted") is not True:
+        raise ClaimTaken(f"#{issue}: claim {sha} was not admitted")
     return held
 
 
 def release_claim(git, issue, sha, remote="origin"):
     git("push", "--quiet", f"--force-with-lease={claim_ref(issue)}:{sha}", remote, ":" + claim_ref(issue))
+
+
+def last_spec_line(spec):
+    return (spec or "").rstrip("\r\n").rsplit("\n", 1)[-1]
+
+
+def start_claim(issue, spec, admission=None):
+    line = last_spec_line(spec)
+    if admission is None:
+        match = re.fullmatch(rf"Claim: julianthant/(hr-relay|dot-agents) {claim_ref(issue)} ([0-9a-f]{{40}})", line)
+        if not match:
+            raise ClaimTaken(f"#{issue}: coder brief must end with its exact Claim line")
+        repo, sha = match.groups()
+        git, remote = repo_git(HERE), f"https://github.com/julianthant/{repo}.git"
+    else:
+        git, repo, remote, sha = admission
+        expected = claim_line(repo, issue, sha)
+        if line != expected:
+            raise ClaimTaken(f"#{issue}: coder brief does not name {expected}")
+    return owned_claim(git, issue, sha, remote, repo=repo)
+
+
+def attempt_request(claim, retry_of):
+    return str(uuid.uuid5(uuid.UUID(claim["request"]), "retry:" + retry_of)) if retry_of else claim["request"]
 
 
 def record_hold(rec):
@@ -655,7 +714,7 @@ def record_hold(rec):
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
           before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None,
-          request=None):
+          request=None, admission=None, task_spec=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts.
     A claim's `request` goes to Orca as --retry-request; a repeat call starts on the account and route its first
     attempt recorded, so Orca replays that attempt instead of starting a second worker."""
@@ -673,21 +732,37 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 *(("--effort", effort) if agent != "antigravity" else ()), "--full")
 
     with host_lock(host) as lock:
+        if role == "coder":
+            def option(flag):
+                return worker_args[worker_args.index(flag) + 1] if flag in worker_args else None
+
+            held_claim = start_claim(issue, task_spec if "--task" in worker_args else option("--spec"), admission)
+            retry_of = option("--retry-of")
+            if retry_of and retry_request:
+                raise ValueError("a replacement needs --retry-of without --retry-request")
+            expected_request = attempt_request(held_claim, retry_of)
+            if any(key is not None and key != expected_request for key in (request, retry_request)):
+                raise ValueError("worker request does not match its admitted claim and attempt")
         restore_selection(lock, account)
         if retry_request:
             # Orca replays the earlier receipt. Its worker used the earlier account.
             result = runtime(*launch(route), "--retry-request", retry_request)
             dispatch, terminal = start_identity(result)
             with edit_holds(requests_path) as requests:
+                pending = requests.get(retry_request)
                 held = (account_usage.load_json(path) or {}).get(terminal)
-                if not held and (pending := requests.get(retry_request)):
+                if not held and pending:
                     if pending["host"] == host and tuple(pending["route"][:3]) == route[:3]:
                         held = record_hold(dict(pending, terminal=terminal, holds=path))
                 if not held or held["host"] != host or (held["agent"], held["model"], held["effort"]) != route[:3]:
                     raise ValueError(f"Orca replayed {dispatch}, but its account for this host and route is unknown")
-                requests.pop(retry_request, None)
-            return dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
-                        terminal=terminal, turn_observed=result.get("turnStart") == "observed")
+                receipt = dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
+                               terminal=terminal, turn_observed=result.get("turnStart") == "observed")
+                if role == "coder":
+                    requests[retry_request] = dict(pending or held, **receipt)
+                else:
+                    requests.pop(retry_request, None)
+            return receipt
         earlier = (account_usage.load_json(requests_path) or {}).get(request) if request else None
         if earlier and earlier.get("dispatch"):
             return dict(earlier, route=tuple(earlier["route"]))
@@ -836,14 +911,16 @@ def main(argv=None):
                 held = claim(git, args.repo, args.issue, area=area, cap=cfg.get("total_target_tickets", TOTAL_TICKETS),
                              starter="hand")
             else:
-                held = owned_claim(git, args.issue, args.claim)
+                held = owned_claim(git, args.issue, args.claim, repo=args.repo)
+                if args.retry_of and args.retry_request:
+                    raise ValueError("a replacement needs --retry-of without --retry-request")
                 if args.retry_request and args.retry_request != held["request"]:
                     raise ValueError(f"--retry-request {args.retry_request} is not claim {held['sha']}'s request")
                 # A replacement is a new attempt on the same claim: its own key, so the first attempt's receipt is not reused.
-                request = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:" + args.retry_of)) if args.retry_of \
-                    else held["request"]
+                request = attempt_request(held, args.retry_of)
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
-            print(exc, file=sys.stderr)
+            for reason in (str(exc), *getattr(exc, "__notes__", ())):
+                print(reason, file=sys.stderr)
             return 1
         if args.command == "claim":
             print(json.dumps({"ref": claim_ref(args.issue), "sha": held["sha"], "request": held["request"]}))
@@ -907,11 +984,13 @@ def main(argv=None):
             if previous["status"] not in ("completed", "failed"):
                 raise
 
+    task_spec = None
     try:
         if args.role == "coder" and args.task:
             # The worker checks the claim its brief names, so an existing Task must already name this one.
             tasks = run("orchestration", "task-list", *(("--run", args.run) if args.run else actor), "--full")["tasks"]
-            if line not in next((t.get("spec") or "" for t in tasks if t["id"] == args.task), ""):
+            task_spec = next((t.get("spec") for t in tasks if t["id"] == args.task), None)
+            if last_spec_line(task_spec) != line:
                 raise ValueError(f"Task {args.task}'s brief does not name {line}")
         body = ""
         if args.role != "research" and not args.retry_request:
@@ -932,6 +1011,8 @@ def main(argv=None):
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
                         request=request if args.role == "coder" else None,
+                        admission=(git, args.repo, "origin", held["sha"]) if args.role == "coder" else None,
+                        task_spec=task_spec,
                         tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)
     except NoSeat as exc:
         if args.role != "research":

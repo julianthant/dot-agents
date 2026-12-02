@@ -369,7 +369,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
         competing.set()
         return pick.start(cfg, "coder", 2, host, route, runtime=worker, worker_args=("--task", "second"))
 
-    with (patch.object(pick.account_usage, "remote_account", side_effect=account),
+    with (patch.object(pick, "start_claim", return_value={"request": "unused"}),
+          patch.object(pick.account_usage, "remote_account", side_effect=account),
           patch.object(pick, "live_handles", side_effect=lambda _: set(alive)),
           ThreadPoolExecutor(2) as pool):
         first = pool.submit(pick.start, cfg, "coder", 1, host, route, runtime=worker, worker_args=("--task", "first"))
@@ -802,6 +803,7 @@ with TemporaryDirectory() as temp:
 
     choices = iter(["seat1", "seat2"])
     with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value={"term0"}),
+          patch.object(pick, "start_claim", return_value={"request": "claim-request"}),
           patch.object(pick, "choose", side_effect=lambda cfg, routes, *a, **k: (
               next(r for r in cfg["account"] if r["id"] == next(choices)), routes[0], []))):
         call = lambda: pick.start(cfg, "coder", 62, "local", ("codex", "gpt-6.2-sol", "high", None), runtime=orca,

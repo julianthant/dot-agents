@@ -31,7 +31,7 @@ def fake_claim(git, repo, issue, *, area=None, cap=10, open_issues=None, **field
         raise pick.ClaimTaken(f"#{issue} is already claimed by {CLAIMS[issue]['sha']}")
     if reason := pick.refusal(list(CLAIMS.values()), repo, issue, area, cap):
         raise pick.ClaimRefused(reason)
-    CLAIMS[issue] = dict(fields, repo=repo, issue=issue, area=area, time=1, nonce="n",
+    CLAIMS[issue] = dict(fields, repo=repo, issue=issue, area=area, time=1, nonce="n", admitted=True,
                          request=f"{issue:08d}-0000-4000-8000-000000000000", sha=f"claim-{issue}")
     return CLAIMS[issue]
 
@@ -356,7 +356,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, patch.objec
             request = option(args, "--retry-request")
             check.assertNotEqual(request, claim["request"])
             tasks.setdefault(request, f"fixture-task{len(tasks) or ''}")
-            return {"task": {"id": tasks[request]}}
+            return {"task": {"id": tasks[request], "spec": spec}}
         if verb == ("orchestration", "run-current"):
             return {"runId": "fixture"}
         if verb == ("worktree", "create"):
@@ -797,7 +797,8 @@ for hand_issue in (51, 52):
         stack.enter_context(patch.object(pick, "STATE", root))
         stack.enter_context(patch.object(tick, "command", claim_router(root, other_command)))
         stack.enter_context(patch.object(tick, "project_meta", return_value={"id": "project"}))
-        stack.enter_context(patch.object(tick, "runtime", side_effect=lambda *a: {"task": {"id": "T"}}))
+        stack.enter_context(patch.object(tick, "runtime", side_effect=lambda *a: {
+            "task": {"id": "T", "spec": option(a, "--spec")}}))
         stack.enter_context(patch.object(tick, "confirm_start"))
         stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None, area="fleet")]))
         def found_tree(path, items, repo, emit, host, counts):
@@ -984,7 +985,7 @@ for interrupted in ("clean", "committed", "untracked", "preexisting"):
                 git_at(repo, "worktree", "remove", str(checkout))
                 return {"removed": True}
             if verb == ("orchestration", "task-create"):
-                return {"task": {"id": "fixture-task"}}
+                return {"task": {"id": "fixture-task", "spec": option(argv, "--spec")}}
             if verb == ("orchestration", "task-update"):
                 return {}
             if verb == ("account", "list"):
@@ -2587,7 +2588,9 @@ class Fleet:
         self.next_start = ("ctx_restart", "term_restart")
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
         self.title = "#553 coder"
-        self.spec = "/goal Implement julianthant/hr-relay#553 and report a green SHA."
+        self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay", request="fixture-request")
+        self.claim_line = pick.claim_line("hr-relay", 553, self.claim["sha"])
+        self.spec = f"/goal Implement julianthant/hr-relay#553 and report a green SHA.\n{self.claim_line}"
         self.worktree = "repo::/wt"
         self.notes = []
         self.followups = []  # Tasks Orca created for mail to a settled Dispatch
@@ -2804,6 +2807,7 @@ class Fleet:
                 patch.object(tick, "command", self.git), \
                 patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
                 patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "read_claim", side_effect=lambda git, issue, remote: self.claim if issue == 553 else None), \
                 patch.object(pick, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
@@ -4163,7 +4167,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
             return full_start("start", "term")
         return {
             ("worktree", "create"): {"worktree": {"id": "wt", "path": str(root), "branch": planned["branch"]}},
-            ("orchestration", "task-create"): {"task": {"id": "task"}},
+            ("orchestration", "task-create"): {"task": {"id": "task", "spec": option(args, "--spec") if "--spec" in args else None}},
             ("account", "list"): {"claude": {"activeAccountId": "seat"}},
             ("orchestration", "dispatch-show"): {"dispatch": {"id": "start"}},
             ("orchestration", "worker-show"): {
@@ -4224,7 +4228,9 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
         if args[:2] == ("orchestration", "worker-show"):
             assert args == ("orchestration", "worker-show", "--dispatch", "ctx", "--full")
             return mirror
-        return {"task-create": {"task": {"id": "task"}}, "dispatch-show": {"dispatch": None}}[args[1]]
+        if args[:2] == ("orchestration", "task-create"):
+            return {"task": {"id": "task", "spec": option(args, "--spec")}}
+        return {"dispatch-show": {"dispatch": None}}[args[1]]
 
     def remote_rpc(target, *args):
         assert target == host

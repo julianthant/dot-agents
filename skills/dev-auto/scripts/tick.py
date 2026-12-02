@@ -3999,7 +3999,8 @@ def watch_pass(args, db, actions, errors, reads):
             continue
         review = task_review(ticket, number)
         named = {review.get("coder"), review.get("expected"), (review.get("reviewer") or {}).get("dispatch")}
-        if not live and unwatched and not (ticket and (ticket["stage"] in (*ACTIVE, "Merging") or dispatch in named)):
+        in_work = ticket and (ticket["stage"] in ACTIVE or ("lease" in ticket and ticket["stage"] == "Merging"))
+        if not live and unwatched and not (ticket and (in_work or dispatch in named)):
             continue  # Only a ticket still in work can have a current crash.
         candidates.append((w, task, number, ticket, state))
         if live:

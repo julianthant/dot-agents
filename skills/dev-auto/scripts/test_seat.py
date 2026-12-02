@@ -1,5 +1,6 @@
 import io
 import json
+import uuid
 import os
 import shlex
 import subprocess
@@ -440,6 +441,9 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
     assert calls == [("orchestration", "worker-start")]
     assert receipt["label"] == "first" and json.loads(pick.HOLDS.read_text())["term"]["account"] == "first"
 
+R1 = "00000001-0000-4000-8000-000000000000"
+CLAIMED = lambda issue, task: {"tasks": [{"id": task, "spec": f"brief\n\n{pick.claim_line('hr-relay', issue, 'c1')}\n"}]}
+
 # A manual restart can retry a settled Dispatch after Orca refuses to abandon it again.
 for status in ("failed", "dispatched"):
     with TemporaryDirectory() as temp:
@@ -455,6 +459,8 @@ for status in ("failed", "dispatched"):
             request = args[1:3]
             if request == ("account", "list"):
                 result = {"codex": {"activeAccountId": "fixture"}}
+            elif request == ("orchestration", "task-list"):
+                result = CLAIMED(56, "task")
             else:
                 requests.append(request[1])
                 if request == ("orchestration", "worker-abandon"):
@@ -473,7 +479,7 @@ for status in ("failed", "dispatched"):
               patch.object(pick.account_usage, "load_config", return_value=cfg),
               patch("tick.project_meta", return_value={"id": "project"}),
               patch.object(pick.subprocess, "run", side_effect=restart_orca), patch.object(pick, "checkout_git"),
-              patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": "r1"}),
+              patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
             code = pick.main(["start", "--role", "coder", "--issue", "56", "--claim", "c1", "--host", "local",
                               "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
@@ -541,6 +547,8 @@ for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
         def launch(*args, **kwargs):
             if args[:2] == ("account", "list"):
                 return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
+            if args[:2] == ("orchestration", "task-list"):
+                return CLAIMED(57, "coder")
             task = args[args.index("--task") + 1]
             assert args[args.index("--model") + 1] == ("gpt-6.2-astra" if task == "coder" else expected), args
             return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
@@ -550,7 +558,7 @@ for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
               patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
               patch.object(pick.account_usage, "load_config", return_value={}),
               patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
-              patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": "r1"}),
+              patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
             if manual_coder:
                 assert pick.main(["start", "--role", "coder", "--issue", "57", "--claim", "c1", "--host", "local",
@@ -573,30 +581,36 @@ with TemporaryDirectory() as temp:
         picker.assert_called_once()
         worker.assert_not_called()
 
-# Claims: a parentless commit pushed to refs/claims/<issue> without force. Two starters racing for one issue
-# against a real origin: exactly one push lands, the other is told the ticket is taken.
-def claim_origin(root, *names):
+# Claims: a parentless commit pushed to refs/claims/<issue> on the issue's repository without force. Two starters
+# racing for one issue against a real origin: exactly one push lands, the other is told the ticket is taken.
+def claim_origin(root, *names, repo="hr-relay"):
     git = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
-    git("init", "--quiet", "--bare", "origin.git")
+    for name in pick.REPOS:
+        if not (root / f"julianthant/{name}.git").exists():
+            git("init", "--quiet", "--bare", f"julianthant/{name}.git")
     for name in names:
-        git("clone", "--quiet", "origin.git", name)
+        git("clone", "--quiet", f"julianthant/{repo}.git", name)
     return [pick.repo_git(root / name) for name in names]
 
 
-from concurrent.futures import ThreadPoolExecutor
+OPEN = lambda repo: set(range(1, 100))
+take = lambda git, issue, repo="hr-relay", area=None, cap=10, open_issues=OPEN, **kw: pick.claim(
+    git, repo, issue, area=area, cap=cap, open_issues=open_issues, **kw)
+
 with TemporaryDirectory() as temp:
     first, second = claim_origin(Path(temp), "a", "b")
     with ThreadPoolExecutor(2) as pool:
-        racing = [pool.submit(pick.claim, git, 62, starter="tick") for git in (first, second)]
+        racing = [pool.submit(take, git, 62, starter="tick") for git in (first, second)]
     won = [r.result() for r in racing if not r.exception()]
     lost = [r.exception() for r in racing if r.exception()]
     assert len(won) == 1 and len(lost) == 1 and isinstance(lost[0], pick.ClaimTaken), lost
     held = won[0]
     assert held["issue"] == 62 and held["starter"] == "tick" and held["nonce"] and held["time"] and held["request"]
+    assert held["repo"] == "hr-relay" and held["area"] is None
     assert pick.read_claim(second, 62) == held and pick.read_claims(first) == {62: held["sha"]}
     # A later starter with no claim of its own is refused too, and a claim cannot be taken over.
     with TestCase().assertRaises(pick.ClaimTaken):
-        pick.claim(second, 62)
+        take(second, 62)
     with TestCase().assertRaises(pick.ClaimTaken):
         pick.owned_claim(second, 62, "0" * 40)
     assert pick.owned_claim(second, 62, held["sha"]) == held
@@ -605,26 +619,107 @@ with TemporaryDirectory() as temp:
         pick.release_claim(second, 62, "0" * 40)
     pick.release_claim(second, 62, held["sha"])
     assert pick.read_claim(first, 62) is None
-    assert pick.claim(second, 62)["sha"] != held["sha"]
+    assert take(second, 62)["sha"] != held["sha"]
 
+# Admission reads every live claim on both repositories: one live ticket per Area and a total cap, whichever
+# repository's checkout claims. A closed issue's claim no longer counts.
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    relay, = claim_origin(root, "relay")
+    dot, = claim_origin(root, "dot", repo="dot-agents")
+    assert pick.claim_remote(relay, "dot-agents") == pick.repo_git(root / "dot")("remote", "get-url", "origin").strip()
+    take(dot, 5, repo="dot-agents", area="fleet", starter="hand")
+    with TestCase().assertRaisesRegex(pick.ClaimRefused, r"Area fleet already has a live ticket \(dot-agents#5\)"):
+        take(relay, 7, area="fleet", starter="tick")
+    assert pick.read_claim(relay, 7) is None, "a refused claim pushes nothing"
+    take(relay, 6, area="roadmap", starter="tick")
+    with TestCase().assertRaisesRegex(pick.ClaimRefused, "total cap of 2 live tickets reached"):
+        take(relay, 8, area="ui", cap=2)
+    assert take(relay, 8, area="ui", cap=2, open_issues=lambda repo: set() if repo == "dot-agents" else {6, 8})
+    assert {(c["repo"], c["issue"], c["area"]) for c in pick.live_claims(relay, OPEN)} == {
+        ("dot-agents", 5, "fleet"), ("hr-relay", 6, "roadmap"), ("hr-relay", 8, "ui")}
 
-# `start --role coder` refuses without a claim it owns, before any Orca call.
+# Two starters claiming different tickets of one Area can both pass the first check. Each re-checks with its own
+# claim published: the one that sees the other yields and deletes its claim, so at most one keeps a claim.
+import threading
+for together in (False, True):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        a, b = claim_origin(root, "a", "b")
+        gate = threading.Barrier(2) if together else None
+        reads = {}
+        real_live = pick.live_claims
+
+        def live(git, open_issues):
+            reads[git] = reads.get(git, 0) + 1
+            if gate and reads[git] == 2:
+                gate.wait()  # both claims are pushed before either re-checks
+            found = real_live(git, open_issues)
+            if gate and reads[git] == 1:
+                gate.wait()  # both pass the first check before either pushes
+            elif not gate and git is a and reads[git] == 1:
+                results.append(take(b, 11, area="fleet"))  # b claims and re-checks between a's check and push
+            return found
+
+        results = []
+        with patch.object(pick, "live_claims", side_effect=live):
+            if together:
+                with ThreadPoolExecutor(2) as pool:
+                    racing = [pool.submit(take, git, n, area="fleet") for git, n in ((a, 10), (b, 11))]
+                errors = [r.exception() for r in racing]
+            else:
+                with TestCase().assertRaisesRegex(pick.ClaimRefused, "Area fleet already has a live ticket"):
+                    take(a, 10, area="fleet")
+        kept = pick.read_claims(a)
+        if together:
+            assert all(isinstance(e, pick.ClaimRefused) for e in errors) and kept == {}, (errors, kept)
+        else:
+            assert kept == {11: results[0]["sha"]}, kept
+
+# `start --role coder` refuses without a claim it owns, before any Orca call. A hand claim reads the card's Area.
 with TemporaryDirectory() as temp:
     root = Path(temp)
     git, = claim_origin(root, "relay")
-    held = pick.claim(git, 58, starter="hand")
-    with (patch.object(pick, "checkout_git", return_value=git), patch.object(pick, "start") as starter,
-          patch.object(pick.account_usage, "load_config", return_value={}), redirect_stdout(io.StringIO())):
-        for claimed in ([], ["--claim", "0" * 40]):
-            argv = ["start", "--role", "coder", "--issue", "58", "--host", "local", "--route", "codex/gpt-6.2-sol/high",
-                    *claimed]
+    take(git, 3, area="fleet", starter="tick")
+    card = {"data": {"repository": {"issue": {"projectItems": {"nodes": [
+        {"id": "card", "project": {"id": "project"}, "area": {"name": "fleet"}}]}}}}}
+    with (patch.object(pick, "checkout_git", return_value=git), patch.object(pick, "list_open_issues", OPEN),
+          patch("tick.command", side_effect=lambda *a: json.dumps(card)), patch("tick.project_meta", return_value={"id": "project"}),
+          patch.object(pick.account_usage, "load_config", return_value={}),
+          redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+        assert pick.main(["claim", "--issue", "58"]) == 1, (out.getvalue(), err.getvalue())
+        assert "Area fleet already has a live ticket (hr-relay#3)" in err.getvalue()
+        card["data"]["repository"]["issue"]["projectItems"]["nodes"][0]["area"] = {"name": "ui"}
+        assert pick.main(["claim", "--issue", "58"]) == 0
+    held = pick.read_claim(git, 58)
+    assert json.loads(out.getvalue()) == {"ref": "refs/claims/58", "sha": held["sha"], "request": held["request"]}
+    assert (held["starter"], held["area"], held["repo"]) == ("hand", "ui", "hr-relay")
+    line = pick.claim_line("hr-relay", 58, held["sha"])
+    tasks = {"tasks": [{"id": "old", "spec": "brief without a claim"}, {"id": "named", "spec": f"brief\n\n{line}\n"}]}
+    starts = []
+    with (patch.object(pick, "checkout_git", return_value=git),
+          patch.object(pick, "start", side_effect=lambda *a, **k: starts.append(k) or {
+              "label": "seat", "route": ("codex", "gpt-6.2-sol", "high"), "dispatch": "d", "terminal": "t"}),
+          patch("tick.runtime", return_value=tasks), patch("tick.project_meta", return_value={"id": "project"}),
+          patch("tick.command", side_effect=lambda *a: json.dumps(card) if a[:3] == ("gh", "api", "graphql") else "Tier: backend"),
+          patch.object(pick.account_usage, "load_config", return_value={}),
+          patch.object(pick, "STATE", root), redirect_stdout(io.StringIO())):
+        coder = ["start", "--role", "coder", "--issue", "58", "--host", "local", "--route", "codex/gpt-6.2-sol/high"]
+        for extra, refusal in (([], "is not the claim"), (["--claim", "0" * 40], "is not the claim"),
+                               (["--claim", held["sha"], "--retry-request", "other"], "is not claim"),
+                               (["--claim", held["sha"], "--task", "old"], "does not name " + line)):
             with redirect_stderr(io.StringIO()) as err:
-                assert pick.main(argv) == 1
-            assert "is not the claim" in err.getvalue()
-        starter.assert_not_called()
+                assert pick.main([*coder, *extra]) == 1
+            assert refusal in err.getvalue(), err.getvalue()
+        assert starts == []
+        # A named Task replays the claim's request; a replacement for an earlier Dispatch gets its own stable key.
+        assert pick.main([*coder, "--claim", held["sha"], "--task", "named"]) == 0
+        assert pick.main([*coder, "--claim", held["sha"], "--task", "named", "--retry-of", "old-dispatch"]) == 0
+    assert [k["request"] for k in starts[:2]] == [
+        held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch"))], starts
     # A checkout of another repository cannot claim for this one.
-    with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/hr-relay"):
-        pick.checkout_git(root / "relay", "hr-relay")
+    with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
+        pick.checkout_git(root / "relay", "dot-agents")
 
 
 # A coder start whose reply was lost is repeated from its claim's request: the repeat replays on the account and

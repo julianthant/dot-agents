@@ -505,8 +505,21 @@ class ClaimTaken(RuntimeError):
     pass
 
 
+class ClaimRefused(ClaimTaken):
+    """Admission refused the claim: its Area already has a live ticket, or the total cap is reached."""
+
+
+REPOS = ("hr-relay", "dot-agents")
+TOTAL_TICKETS = 10
+
+
 def claim_ref(issue):
     return f"refs/claims/{issue}"
+
+
+def claim_line(repo, issue, sha):
+    """The brief's last line; the worker reads the claim back from julianthant/<repo> before it starts."""
+    return f"Claim: julianthant/{repo} {claim_ref(issue)} {sha}"
 
 
 def repo_git(path):
@@ -523,55 +536,114 @@ def checkout_git(checkout, repo):
     return git
 
 
-def read_claims(git):
-    """Every claim on origin as {issue: sha}."""
+def claim_remote(git, repo):
+    """Claims live on the issue's repository: the checkout's origin URL with that repository's name."""
+    url = git("remote", "get-url", "origin").strip()
+    swapped, found = re.subn(r"(julianthant/)(?:hr-relay|dot-agents)((?:\.git)?/?)$", rf"\g<1>{repo}\g<2>", url)
+    if not found:
+        raise ValueError(f"origin {url} is not julianthant/hr-relay or julianthant/dot-agents")
+    return swapped
+
+
+def read_claims(git, remote="origin"):
+    """Every claim on the remote as {issue: sha}."""
     return {int(ref.rpartition("/")[2]): sha for sha, ref in
-            (line.split() for line in git("ls-remote", "origin", "refs/claims/*").splitlines())
+            (line.split() for line in git("ls-remote", remote, "refs/claims/*").splitlines())
             if ref.rpartition("/")[2].isdigit()}
 
 
-def read_claim(git, issue):
-    """The claim on origin as its message fields plus `sha`, or None when the ticket is unclaimed."""
-    listed = git("ls-remote", "origin", claim_ref(issue)).split()
-    if not listed:
-        return None
-    git("fetch", "--no-tags", "origin", claim_ref(issue))
-    message = git("cat-file", "commit", listed[0]).partition("\n\n")[2]
+def claim_fields(git, sha):
+    message = git("cat-file", "commit", sha).partition("\n\n")[2]
     try:
         fields = json.loads(message.partition("\n\n")[2])
     except ValueError:
         fields = None
-    return dict(fields if isinstance(fields, dict) else {}, sha=listed[0])
+    return dict(fields if isinstance(fields, dict) else {}, sha=sha)
 
 
-def claim(git, issue, **fields):
-    """Push a new parentless commit to the ticket's claim ref without force; return the claim only if it is ours.
+def read_claim(git, issue, remote="origin"):
+    """The claim on the remote as its message fields plus `sha`, or None when the ticket is unclaimed."""
+    listed = git("ls-remote", remote, claim_ref(issue)).split()
+    if not listed:
+        return None
+    git("fetch", "--no-tags", remote, claim_ref(issue))
+    return claim_fields(git, listed[0])
+
+
+def list_open_issues(repo):
+    # shortcut: the newest 1000 open issues, enough while either repository has fewer open.
+    found = subprocess.run(["gh", "issue", "list", "-R", f"julianthant/{repo}", "--state", "open", "--limit", "1000",
+                            "--json", "number"], check=True, capture_output=True, text=True, timeout=90).stdout
+    return {i["number"] for i in json.loads(found)}
+
+
+def live_claims(git, open_issues=None):
+    """Every claim on both repositories whose issue is still open, with its `repo` and message fields."""
+    live = []
+    for repo in REPOS:
+        remote = claim_remote(git, repo)
+        listed = read_claims(git, remote)
+        still = (open_issues or list_open_issues)(repo) if listed else set()
+        listed = {n: sha for n, sha in listed.items() if n in still}
+        if listed:
+            git("fetch", "--no-tags", remote, *map(claim_ref, listed))
+        live.extend(dict(claim_fields(git, sha), repo=repo, issue=n) for n, sha in listed.items())
+    return live
+
+
+def refusal(live, repo, issue, area, cap):
+    """Why admission refuses a claim for repo#issue, given the live claims; None admits it."""
+    others = [c for c in live if (c["repo"], c["issue"]) != (repo, issue)]
+    same = next((c for c in others if area and c.get("area") == area), None)
+    if same:
+        return f"Area {area} already has a live ticket ({same['repo']}#{same['issue']})"
+    if len(others) >= cap:
+        return f"total cap of {cap} live tickets reached"
+    return None
+
+
+def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
+    """The one admission point for a start: refuse when the ticket's Area already has a live claim or the total cap
+    is reached on either repository, else push a new parentless commit to the ticket's claim ref on its issue's
+    repository without force, and return the claim only if it is ours.
     The message's request id is the worker-start --retry-request, so a lost start replays instead of repeating."""
-    body = dict(fields, issue=issue, time=int(time.time()), nonce=uuid.uuid4().hex, request=str(uuid.uuid4()))
+    remote = claim_remote(git, repo)
+    if reason := refusal(live_claims(git, open_issues), repo, issue, area, cap):
+        raise ClaimRefused(reason)
+    body = dict(fields, repo=repo, issue=issue, area=area, time=int(time.time()), nonce=uuid.uuid4().hex,
+                request=str(uuid.uuid4()))
     tree = git("hash-object", "-t", "tree", "-w", "/dev/null").strip()
     sha = git("-c", "user.name=dev-auto", "-c", "user.email=dev-auto@localhost", "commit-tree", tree,
               "-m", f"claim #{issue}", "-m", json.dumps(body, sort_keys=True)).strip()
     try:
-        git("push", "--quiet", "origin", f"{sha}:{claim_ref(issue)}")
+        git("push", "--quiet", remote, f"{sha}:{claim_ref(issue)}")
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass  # rejected, or accepted with its reply lost: the read-back decides
-    held = read_claim(git, issue)
+    held = read_claim(git, issue, remote)
     if held is None:
         raise RuntimeError(f"#{issue}: claim push failed")
     if held["sha"] != sha:
         raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
+    # Starters claiming different tickets can pass the first check together; each re-checks with its own claim
+    # published, so at least one sees the other and yields.
+    if reason := refusal(live_claims(git, open_issues), repo, issue, area, cap):
+        try:
+            release_claim(git, issue, sha, remote)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            reason += f"; release {claim_ref(issue)} {sha} pending: {exc}"
+        raise ClaimRefused(reason)
     return held
 
 
-def owned_claim(git, issue, sha):
-    held = read_claim(git, issue)
+def owned_claim(git, issue, sha, remote="origin"):
+    held = read_claim(git, issue, remote)
     if not sha or not held or held["sha"] != sha or held.get("issue") != issue or not held.get("request"):
         raise ClaimTaken(f"#{issue}: {claim_ref(issue)} is not the claim {sha or '(none)'}")
     return held
 
 
-def release_claim(git, issue, sha):
-    git("push", "--quiet", f"--force-with-lease={claim_ref(issue)}:{sha}", "origin", ":" + claim_ref(issue))
+def release_claim(git, issue, sha, remote="origin"):
+    git("push", "--quiet", f"--force-with-lease={claim_ref(issue)}:{sha}", remote, ":" + claim_ref(issue))
 
 
 def record_hold(rec):
@@ -732,17 +804,51 @@ def main(argv=None):
         return 0 if ready and seat else 1
     if args.issue < 1:
         p.error("--issue needs a positive issue number")
+    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
+                      recorded_coder_models, remember_coder_models, review_route, runtime, section, ui_advisor_route)
+    run = partial(runtime, pin_local=False)
+    repo = f"{OWNER}/{args.repo}"
+    actor = ("--from", getattr(args, "from")) if getattr(args, "from", None) else ()
+    db_path = STATE / "starts.sqlite"
+
+    @cache
+    def agent_card():
+        meta = project_meta()
+        query = """query($owner:String!,$name:String!,$number:Int!) {
+          repository(owner:$owner,name:$name) { issue(number:$number) {
+            projectItems(first:100) { nodes { id project { id }
+              fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
+              area:fieldValueByName(name:"Area") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+            } }
+          } }
+        }"""
+        items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
+                                   "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
+                                   "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
+        item = next((i for i in items if i["project"]["id"] == meta["id"]), {})
+        return meta, item, (item.get("fieldValueByName") or {}).get("text")
+
     if args.command == "claim" or args.role == "coder":
         try:
             git = checkout_git(args.checkout, args.repo)
-            held = claim(git, args.issue, starter="hand") if args.command == "claim" else \
-                owned_claim(git, args.issue, args.claim)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            if args.command == "claim":
+                area = (agent_card()[1].get("area") or {}).get("name")
+                held = claim(git, args.repo, args.issue, area=area, cap=cfg.get("total_target_tickets", TOTAL_TICKETS),
+                             starter="hand")
+            else:
+                held = owned_claim(git, args.issue, args.claim)
+                if args.retry_request and args.retry_request != held["request"]:
+                    raise ValueError(f"--retry-request {args.retry_request} is not claim {held['sha']}'s request")
+                # A replacement is a new attempt on the same claim: its own key, so the first attempt's receipt is not reused.
+                request = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:" + args.retry_of)) if args.retry_of \
+                    else held["request"]
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             print(exc, file=sys.stderr)
             return 1
         if args.command == "claim":
             print(json.dumps({"ref": claim_ref(args.issue), "sha": held["sha"], "request": held["request"]}))
             return 0
+        line = claim_line(args.repo, args.issue, held["sha"])
     route = tuple(args.route.split("/"))
     if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", "antigravity", *SLOT_AGENTS):
         launch.error("--route needs agent/model/effort")
@@ -763,34 +869,11 @@ def main(argv=None):
                 at = worker_args.index("--spec-file")
                 del worker_args[at:at + 2]
                 spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
-            worker_args.extend(("--spec", spec.rstrip("\n") + f"\n\nClaim: {claim_ref(args.issue)} {held['sha']}\n"))
+            worker_args.extend(("--spec", spec.rstrip("\n") + f"\n\n{line}\n"))
         elif not args.spec_file:
             worker_args.extend(("--spec", spec))
     if args.keep_open:
         worker_args.append("--keep-open")
-    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
-                      recorded_coder_models, remember_coder_models, review_route, runtime, section, ui_advisor_route)
-    run = partial(runtime, pin_local=False)
-    repo = f"{OWNER}/{args.repo}"
-    actor = ("--from", getattr(args, "from")) if getattr(args, "from") else ()
-    db_path = STATE / "starts.sqlite"
-
-    @cache
-    def agent_card():
-        meta = project_meta()
-        query = """query($owner:String!,$name:String!,$number:Int!) {
-          repository(owner:$owner,name:$name) { issue(number:$number) {
-            projectItems(first:100) { nodes { id project { id }
-              fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
-            } }
-          } }
-        }"""
-        items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
-                                   "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
-                                   "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
-        item = next((i for i in items if i["project"]["id"] == meta["id"]), {})
-        return meta, item, (item.get("fieldValueByName") or {}).get("text")
-
     @cache
     def bound_run():
         return args.run or run("orchestration", "run-current", *actor).get("runId")
@@ -825,6 +908,11 @@ def main(argv=None):
                 raise
 
     try:
+        if args.role == "coder" and args.task:
+            # The worker checks the claim its brief names, so an existing Task must already name this one.
+            tasks = run("orchestration", "task-list", *(("--run", args.run) if args.run else actor), "--full")["tasks"]
+            if line not in next((t.get("spec") or "" for t in tasks if t["id"] == args.task), ""):
+                raise ValueError(f"Task {args.task}'s brief does not name {line}")
         body = ""
         if args.role != "research" and not args.retry_request:
             body = command("gh", "issue", "view", str(args.issue), "-R", repo, "--json", "body", "--jq", ".body")
@@ -843,7 +931,7 @@ def main(argv=None):
                 allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
-                        request=held["request"] if args.role == "coder" else None,
+                        request=request if args.role == "coder" else None,
                         tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)
     except NoSeat as exc:
         if args.role != "research":

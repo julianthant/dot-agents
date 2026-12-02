@@ -1686,10 +1686,11 @@ def record_fill_worker(db, number, rec, path):
         agent = card_agent(agent, False, rec["label"], rec["route"])
     state = dict(path=path, host=rec.get("host", "local"), holds=rec["holds"], model=model, agent=agent,
                  history=[], stage="Coding")
+    if rec.get("repo"):
+        state["repo"] = rec["repo"]
     assign_coder(state, rec["dispatch"], rec["terminal"])
-    with db:
-        remember_coder_models(db, rec.get("repo"), number, state, model)
-        save_review(db, run, number, state)
+    # The model is recorded once this coder reports or asks for review, not at its start (#89).
+    save_review(db, run, number, state)
 
 
 def grok_turn_observed(dispatch):
@@ -1976,9 +1977,9 @@ def latest_coder_report(state, number, mailbox, handled, *, after=-1):
         for dispatch, message in sorted(candidates, key=lambda row: row[1]["sequence"], reverse=True):
             if in_coder_chain(dispatch, state["coder"], mailbox.history.run, read=read):
                 launch = ((read(dispatch).get("worker") or {}).get("startOptions") or {}).get("launch") or {}
+                # Shown on the card; recorded for reviewer choice only when this coder reports green.
                 if model := (launch.get("effective") or {}).get("model"):
-                    with mailbox.history.db:
-                        remember_coder_models(mailbox.history.db, state.get("repo"), number, state, model)
+                    state["model"] = model
                 terminal = message.get("from_handle") or latest.get("from_handle") or state.get("coder_terminal")
                 assign_coder(state, dispatch, terminal)
                 return [message]
@@ -2059,18 +2060,16 @@ def save_review(db, run, number, state):
         db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(state)))
 
 
-def recorded_coder_models(db, repo, issue, state=None):
-    models = []
-    if repo and db.execute("SELECT 1 FROM sqlite_master WHERE name='review_coder_models'").fetchone():
-        models.extend(model for (model,) in db.execute(
-            "SELECT model FROM review_coder_models WHERE repo=? AND issue=? ORDER BY rowid", (repo, issue)))
-    if state:
-        models.extend((*state.get("coder_models", ()), state.get("model")))
-    return list(dict.fromkeys(model for model in models if model))
+def recorded_coder_models(db, repo, issue):
+    """The only source of coder models a reviewer must avoid: rows written when a coder reports green (#89)."""
+    if not repo or not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_coder_models'").fetchone():
+        return []
+    return list(dict.fromkeys(model for (model,) in db.execute(
+        "SELECT model FROM review_coder_models WHERE repo=? AND issue=? ORDER BY rowid", (repo, issue)) if model))
 
 
 def remember_coder_models(db, repo, issue, state, *observed):
-    models = recorded_coder_models(db, repo, issue, state)
+    models = recorded_coder_models(db, repo, issue)
     models = list(dict.fromkeys([*models, *(model for model in observed if model)]))
     if repo and models:
         db.execute("CREATE TABLE IF NOT EXISTS review_coder_models (repo TEXT, issue INTEGER, model TEXT,"
@@ -2085,14 +2084,8 @@ def remember_coder_models(db, repo, issue, state, *observed):
             state["model"] = observed[-1]
 
 
-def coder_models_for_review(db, ticket, state):
-    repo = f"{OWNER}/{ticket['repo']}" if ticket.get("repo") else None
-    models = recorded_coder_models(db, repo, ticket["number"], state)
-    if models:
-        return models
-    if model := card_coder_model(ticket.get("agent") or (state or {}).get("agent")):
-        return [model]
-    return [ticket["route"][1]] if ticket.get("route") else []
+def coder_models_for_review(db, ticket):
+    return recorded_coder_models(db, f"{OWNER}/{ticket['repo']}" if ticket.get("repo") else None, ticket["number"])
 
 
 def reviewer_spec(ticket, sha, same_model):
@@ -2218,7 +2211,7 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
     model = worker_receipt["startOptions"]["launch"]["effective"]["model"]
     if not model:
         raise OrcaError("coder model is unavailable")
-    models = [model, *coder_models_for_review(db, ticket, None)]
+    models = [model, *recorded_coder_models(db, checkout, number)]
 
     def reserve_request(row, selected, reason):
         path = Path(tree["path"])
@@ -2230,6 +2223,8 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
         with db:
             db.execute("INSERT INTO review_requests (run,issue,sha,request,coder) VALUES (?,?,?,?,?)",
                        (run, number, sha, request_id, coder))
+            # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
+            remember_coder_models(db, checkout, number, None, model)
         inventory.invalidate()
 
     try:
@@ -2556,7 +2551,9 @@ def review_step(db, run, actor, ticket, initial, messages, *, inventory=None):
                 if owed and route[0] == "codex":
                     log("review", {"issue": number, "waiting": f"coordinator restore still owed by {sorted(owed)}"})
                     return
-                coder_models = coder_models_for_review(db, ticket, state)
+                with db:
+                    remember_coder_models(db, f"{OWNER}/{ticket['repo']}", number, state, state.get("model"))
+                coder_models = coder_models_for_review(db, ticket)
                 candidates, allow_named = review_seat(ticket, route, coder_models, owed)
                 stage = "Reviewing"
             else:
@@ -2732,12 +2729,7 @@ def review_pass(args, db, *, worker_driven):
                 state = {"coder": dispatch, "expected": dispatch, "coder_terminal": show["dispatch"].get("assigneeHandle"),
                          "path": tree["path"], "host": "local", "model": model,
                          "agent": agent, "history": [], "stage": "Coding"}
-                with db:
-                    repo = f"{OWNER}/{ticket['repo']}"
-                    previous = card_coder_model(ticket.get("agent")) if not recorded_coder_models(db, repo, number) else None
-                    if previous:
-                        state["coder_models"] = [previous]
-                    remember_coder_models(db, repo, number, state, model)
+                state["repo"] = f"{OWNER}/{ticket['repo']}"
             elif "host" not in state and state["stage"] not in ("Merging", "Needs you"):
                 worker = next((w for w in pass_workers(run, inventory)
                                if w.get("runId", run) == run and w["dispatchId"] == state["coder"]), None)
@@ -3667,14 +3659,14 @@ def watch_pass(args, db, actions, errors, reads):
                 named = review_route(body) if re.search(r"(?i)\bReviewer:", body) else None
                 if named and (usage or named[:3] == route[:3]):
                     route = named
-                coder_models = coder_models_for_review(db, ticket, review)
+                coder_models = coder_models_for_review(db, ticket)
                 candidates, allow_named = review_seat(ticket, route, coder_models, False)
             elif usage or leased:
                 if leased or body:
                     route = tuple(ticket.get("route") or route)
                 candidates = fleet_seat.routes_for(role, route, section(body, "Tier"))
         elif role == "reviewer":
-            coder_models = recorded_coder_models(db, review.get("repo"), number, review)
+            coder_models = recorded_coder_models(db, review.get("repo"), number)
         source = state.get("account") if usage and current_route[0] != "grok" else None
         seats = dict(cfg, account=[r for r in cfg["account"] if r["id"] != source])
         owed = set(owed_restores(db)) - {f"watch:{run}:{terminal}"}

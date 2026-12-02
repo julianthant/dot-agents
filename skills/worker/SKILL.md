@@ -205,15 +205,24 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
 
    On an uncertain deletion, confirm the ref is absent with the same `git ls-remote` query
    before continuing. Ask the orchestrator if it is still present or the result is unconfirmed.
-4. Recheck the assigned branch, HEAD and clean tree immediately before removal. From the
-   repository's main checkout, run `git worktree remove <verified worktree path>`.
-   Git removes the checkout without closing your Orca pane, which still needs to send its report.
+4. Send one `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge commit.
+   Use your dispatched handle and IDs from the preamble. Send it before removing the worktree:
+   removing the checkout your pane runs in loses the report.
+5. Then, in the same turn, recheck the assigned branch, HEAD and clean tree, and remove the
+   worktree from outside it. Move to the repository's main checkout (the first entry of
+   `git worktree list --porcelain`) and remove the verified path:
+
+   ```sh
+   cd "$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+   git worktree remove <verified worktree path>
+   ```
+
    Check `git worktree list --porcelain` again. Once the checkout is gone and no worktree has the
    branch checked out, remove its local ref with
-   `git update-ref -d refs/heads/<task branch> <merged PR head SHA>`. Ask the orchestrator if
-   removal fails. Keep the saved progress file outside the removed worktree until mail is confirmed.
-5. Send one `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge commit,
-   then stop. Use your dispatched handle and IDs from the preamble.
+   `git update-ref -d refs/heads/<task branch> <merged PR head SHA>`. If removal fails, tell the
+   orchestrator with the path and error:
+   `orca orchestration send --from <your handle> --type escalation --subject "worktree removal failed" --body <text>`.
+   Then stop.
 
 ## Limits
 
@@ -236,6 +245,8 @@ with the ids from your task preamble. Send it once.
 
 For a choice the issue leaves open or a blocker named above, send the evidence and your
 recommendation to the orchestrator, then end your turn. Orca wakes you with the answer.
+An answer means continue: act on it and go on with your next step in that same turn, without
+waiting for more mail.
 
 ```sh
 orca orchestration ask --from <your handle> --question <text>

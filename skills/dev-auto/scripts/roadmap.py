@@ -277,7 +277,7 @@ def build(snap, state, live):
     areas = state.get("areas")
     if areas is None:
         areas = area_names(read_json(sweep.PROJECT_CACHE, {}))
-    last_sweep = read_json(sweep.SNAPSHOT.with_name("sweep.json"), None)
+    last_sweep = read_json(sweep.SNAPSHOT.with_name(sweep.SCHEDULE_STATUS), None)
     return {"generated": stamp(), "githubFetchedAt": state.get("githubFetchedAt"), "areas": areas,
             "milestones": state.get("milestones", []), "issues": rows, "pipeline": state["pipeline"], "tick": last_sweep}
 

@@ -135,6 +135,7 @@ ISSUES_QUERY = """query($endCursor:String,$states:IssueState!,$since:DateTime) {
 }
 """
 SNAPSHOT = Path.home() / ".local/state/dev-auto/issues.json"
+SCHEDULE_STATUS = "tick.json"
 CLOSED_FULL_SECONDS = 600
 CLOSED_KEPT = 400
 # The Project's id and its field and option ids are stable; field-list alone costs about 100 GraphQL points.
@@ -3291,7 +3292,7 @@ def scheduled_sweep(args):
             step("full-run", full_run_tick)
             step("retro", retro_tick, opts, args.repo_paths[0])
 
-        path = state / "tick.json"
+        path = state / SCHEDULE_STATUS
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(status))
         tmp.replace(path)

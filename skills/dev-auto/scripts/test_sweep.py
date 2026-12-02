@@ -3577,7 +3577,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert json.loads(args.holds.read_text())["research-pane"]["account"] == "grok-seat"
 
 class TicketRulesAcceptance(TestCase):
-    def fill_with_shared_paths(self, tmp, *, rival_live=False, ceiling=True):
+    def fill_with_shared_paths(self, tmp, *, rival_live=False, ceiling=True, inventory_delay=False):
         root = Path(tmp)
         args = SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json")
         first, second = [dict(base, number=n, branch=f"task/a/lane{n}", base="origin/main", agent=None)
@@ -3611,7 +3611,7 @@ class TicketRulesAcceptance(TestCase):
             raise AssertionError(argv)
 
         def scan(path, items, repo, emit, host, counts):
-            if rival_live or 51 in CLAIMS:
+            if rival_live or (51 in CLAIMS and not inventory_delay):
                 items[0].update(live=True, busy=True)
             return set()
 
@@ -3625,11 +3625,12 @@ class TicketRulesAcceptance(TestCase):
         return [call.args[1]["number"] for call in launch.call_args_list], decisions, operations
 
     def test_refresh_refuses_shared_over_ceiling_file_before_second_claim(self):
-        with TemporaryDirectory() as tmp:
-            starts, decisions, _ = self.fill_with_shared_paths(tmp)
-        self.assertEqual(starts, [51])
-        self.assertEqual(decisions[52], "live #51 owns over-ceiling src/a/long.ts")
-        self.assertEqual(set(CLAIMS), {51})
+        for inventory_delay in (False, True):
+            with self.subTest(inventory_delay=inventory_delay), TemporaryDirectory() as tmp:
+                starts, decisions, _ = self.fill_with_shared_paths(tmp, inventory_delay=inventory_delay)
+                self.assertEqual(starts, [51])
+                self.assertEqual(decisions[52], "live #51 owns over-ceiling src/a/long.ts")
+                self.assertEqual(set(CLAIMS), {51})
 
     def test_fetches_new_base_before_reading_size_guard(self):
         with TemporaryDirectory() as tmp:
@@ -3657,7 +3658,7 @@ class TicketRulesAcceptance(TestCase):
             sh("checkout", "-b", "different", cwd=root / "hr-relay")
             sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "local", cwd=root / "hr-relay")
             starts, open_areas = [], []
-            worker_state = {"dispatch": {"id": "ctx_audit", "status": "dispatched"},
+            worker_state = {"dispatch": {"id": "ctx_audit", "runId": "run_fleet", "status": "dispatched"},
                             "projection": {"liveness": {"verdict": "live"}}}
             stack.enter_context(patch.object(sweep, "inspect_worker", return_value=worker_state))
             stack.enter_context(patch.object(sweep, "AUDIT_STAMP", root / "state/deepening.json"))

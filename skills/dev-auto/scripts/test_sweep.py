@@ -936,6 +936,21 @@ with patch.object(sweep, "command", side_effect=lambda *a: issue_page(rows if "s
 check.assertEqual([row["branch"] for row in parsed], ["task/dashboard-frontend-speed/clock-tick-in-leaves",
                   "task/driver-reads/crm-sso-route-recovery", "task/tests/explicit"])
 
+review_base_row = issue_row(507, "tests / explicit target",
+                            "Branch: `task/tests/explicit` from feature/tests. PR into `development`.")
+review_base_ticket, = sweep.tickets(rows=[review_base_row])
+assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr-relay", review_base_ticket, "a" * 40, "coder")
+native_row = issue_row(508, "fleet / explicit target", "Branch: `task/fleet/explicit`. PR into main.")
+with patch.object(sweep, "github_state", return_value=[native_row]):
+    native_ticket, = sweep.agent_tickets()
+assert "against base origin/main." in sweep.reviewer_spec("julianthant/dot-agents", native_ticket, "a" * 40, "coder")
+legacy_ticket, = sweep.tickets(rows=[issue_row(509, "tests / legacy target")])
+legacy_prs = [dict(headRefOid="a" * 40, baseRefName="development", isCrossRepository=False),
+              dict(headRefOid="b" * 40, baseRefName="feature/tests", isCrossRepository=False),
+              dict(headRefOid="a" * 40, baseRefName="feature/tests", isCrossRepository=True)]
+with patch.object(sweep, "command", return_value=json.dumps(legacy_prs)):
+    assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr-relay", legacy_ticket, "a" * 40, "coder")
+
 research_body = ("Branch: none (read-only).\nReviewer: none (the orchestrator checks the report)\n"
                  "Coder: grok / grok-4.7 / xhigh\nOwned paths: none.\n")
 research_ticket, = sweep.tickets(rows=[issue_row(762, "dependencies / package review: research", research_body)])
@@ -1139,6 +1154,16 @@ with TemporaryDirectory() as tmp:
             sweep.command("gh", "project", "item-edit", "--id", "card")
     check.assertFalse(cache.exists())
 
+project_edit = ("gh", "project", "item-edit", "--id", "card", "--field-id", "agent", "--text", "coder")
+with patch.object(sweep, "write_through") as write, patch.object(sweep, "stale_snapshot") as stale, \
+        patch.object(sweep.subprocess, "run", return_value=subprocess.CompletedProcess(
+            project_edit, 1, "", "error: no changes to make\n")):
+    sweep.command(*project_edit)
+    write.assert_called_once_with(project_edit)
+    stale.assert_not_called()
+    with check.assertRaisesRegex(sweep.OrcaError, "no changes to make"):
+        sweep.command("gh", "project", "item-list")
+
 # The local roadmap survives an unavailable GitHub API and preserves the cached Area order.
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -1205,7 +1230,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
     # committing coder's model (gpt-6.2-sol) and recorded models may keep a reviewer model out.
-    ticket.update(body="Coder: claude / claude-opus-5-5 / medium\n"
+    ticket.update(body="Branch: `task/ui/header`. PR into development.\n"
+                       "Coder: claude / claude-opus-5-5 / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
                   agent="coder claude-opus-5-5 medium @seat", route=("claude", "claude-opus-5-5", "medium", None),
                   stage="Reviewing")
@@ -2179,6 +2205,76 @@ class LeaseWatchAcceptance(TestCase):
         self.fleet.ticket["lease"] = self.fleet.now
         self.start = ("orchestration", "worker-start")
 
+    def test_watch_skips_settled_closed_issue_before_worktree_lookup(self):
+        f = self.fleet
+        f.spec, f.closed, f.status = "Role: load the worker skill.", True, "failed"
+        with patch.object(sweep, "github_state", return_value=[]):
+            self.assertNotIn(("worktree", "show"), f.tick())
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
+
+    def test_watch_skips_settled_dispatch_when_task_has_a_newer_attempt(self):
+        f = self.fleet
+        f.checkpoint_failure()
+        f.ticket["stage"] = "Handed off"
+        f.task_status = "completed"
+        runtime = f.orca
+
+        def current_attempt(*args):
+            if args[:2] == ("orchestration", "dispatch-show"):
+                return {"dispatch": {"id": "ctx_newer", "status": "completed"}}
+            return runtime(*args)
+
+        with patch.object(f, "orca", current_attempt):
+            self.assertNotIn(self.start, f.tick())
+        self.assertFalse(f.sent())
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
+
+    def test_watch_checks_claim_before_skipping_missing_worktree(self):
+        f = self.fleet
+        f.screen = CODEX_AT_LIMIT
+        runtime = f.orca
+
+        def missing_tree(*args):
+            if args[:2] == ("worktree", "show"):
+                raise sweep.OrcaError('orca worktree failed: {"error":{"code":"selector_not_found"}}')
+            return runtime(*args)
+
+        with patch.object(f, "orca", missing_tree), patch.object(pick, "read_claims", return_value={}) as claims:
+            self.assertNotIn(self.start, f.tick())
+            self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
+            self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
+            claims.return_value = {553: "a" * 40}
+            with self.assertRaises(sweep.OrcaError):
+                f.tick()
+            self.assertIn("selector_not_found", f.lines[0])
+            claims.side_effect = sweep.OrcaError("claim lookup unavailable")
+            with self.assertRaises(sweep.OrcaError):
+                f.tick()
+            self.assertIn("claim lookup unavailable", f.lines[0])
+
+    def test_watch_clears_pending_restart_for_a_different_attempt(self):
+        f = self.fleet
+        pending_restart(f)
+        f.started_retry = False
+        self.assertNotIn(self.start, f.tick())
+        self.assertIn("cleared pending restart", f.lines[0])
+        self.assertNotIn(self.start, f.tick())
+        self.assertNotIn("cleared pending restart", f.lines[0])
+        self.assertFalse(f.sent())
+        self.assertIsNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
+
+    def test_hold_uses_the_coder_brief_when_the_title_asks_for_a_review_fix(self):
+        f = self.fleet
+        f.title = "#553: apply review feedback"
+        f.ticket["agent"] += " · reviewer codex/gpt-6.2-sol/medium @review-seat"
+        f.holds.write_text("{}")
+        f.cfg = {"account": [{"id": "jzaw", "label": "jzaw", "agent": "codex"},
+                             {"id": "other", "label": "review-seat", "agent": "codex"}]}
+        self.assertEqual(sweep.task_role({"task_title": f.title, "spec": f.spec}), "coder")
+        self.assertIsNone(sweep.task_role({"task_title": f.title}))
+        f.tick()
+        self.assertEqual(json.loads(f.holds.read_text())[f.terminal]["account"], "jzaw")
+
     def test_wsl_handoff_restarts_from_execution_host_evidence(self):
         f = self.fleet
         f.host = "WSL"
@@ -2571,7 +2667,7 @@ with TemporaryDirectory() as tmp:
                 raise sweep.OrcaError("private CLI error")
         return run
 
-    with patch.object(sweep, "SNAPSHOT", root / "issues.json"), \
+    with patch.dict(os.environ, {}, clear=True), patch.object(sweep, "SNAPSHOT", root / "issues.json"), \
             patch.object(sweep, "fleet_workers", return_value=iter([{"dispatchId": "ctx_existing"}])) as roster, \
             patch.object(sweep, "runtime", side_effect=lambda *a: (
                 {"run": {"id": args.run, "coordinator_handle": args.anchor}} if a[1] == "run-show"

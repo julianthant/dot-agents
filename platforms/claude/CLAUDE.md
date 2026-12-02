@@ -22,9 +22,9 @@
     - backend, hard: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium` (Astra runs only on the Pro Lite Codex account);
     - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
     - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
-    - non-UI reviewers are only these two (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
+    - non-UI reviewers, first choices (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-hydrogen-xhigh / xhigh`; which fallbacks are eligible, Claude Opus included, comes from the `hard_reviewer` and `reviewer` lists in `[chains]` of `~/.agents/skills/dev-auto/limits.toml`;
     - root cause or hard design: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium`;
-    - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude never reviews non-UI work;
+    - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude reviews non-UI work only as a `[chains]` fallback;
     - the Opus advisor is `{"advisorModel": "opus"}` in the worktree's `.claude/settings.local.json`;
     - when a route's seat is full, `seat.py` falls back along the `[chains]` lists in
       `~/.agents/skills/dev-auto/limits.toml`;

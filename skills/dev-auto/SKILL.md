@@ -26,9 +26,13 @@ spend your context on judgment. Sweep mechanics: [references/sweep.md](reference
   `Review request: <sha>` comment, restarts dead workers on every host, finishes a dead worker's
   cleanup, dispatches the development full run and starts the `signal` and `retro` workers.
 - **Workers** (`worker` skill) set their card, run FIX rounds from the reviewer's verdict, land
-  their PR and clean up. **Reviewers** (`reviewer` skill) send verdicts straight to the coder.
+  their PR and clean up. **Reviewers** (`reviewer` skill) post the verdict on the issue and send
+  it to the Run as their `worker_done`; the sweep relays it to the coder.
 - **The roadmap service** (`com.relay.roadmap-serve`) is the only GitHub poller. Read CI and
-  issues through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
+  issues through it, never by polling `gh`: `ci-wait` for CI, `ROADMAP_URL/issues?number=<n>`
+  for an hr-relay issue, and `ROADMAP_URL/agent-issues` for dot-agents tickets, filtered by
+  number: `curl -fsS "$ROADMAP_URL/agent-issues" | jq '.data[] | select(.number == <n>)'`.
+  Check that `stale` is false in either reply.
 
 ## Session start
 

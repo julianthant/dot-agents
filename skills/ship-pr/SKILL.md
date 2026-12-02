@@ -13,7 +13,8 @@ at every step. A ticket's coder runs steps 1-4, then merges into the feature bra
 `fix-ci` belong to the feature's pull request.
 
 1. `deslop`
-2. `review`; on a fleet ticket, the `reviewer` skill's verdict
+2. `review`; on a fleet ticket, the `reviewer` skill's verdict (none for `Reviewer: none`: a
+   green current SHA and the issue's gate clear it)
 3. Hard work only: `interrogate`
 4. `done-check`
 5. `pr`

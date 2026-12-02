@@ -17,6 +17,8 @@ ACCOUNT_SELECT = tuple("account select".split())
 _snapshot_dir = TemporaryDirectory()  # never read or write the live issue snapshot
 tick.SNAPSHOT = tick.Path(_snapshot_dir.name) / "issues.json"
 tick.PROJECT_CACHE = tick.Path(_snapshot_dir.name) / "project.json"
+tick.RETRO_STAMP = tick.Path(_snapshot_dir.name) / "retro.json"
+tick.RETRO_STAMP.write_text('{"at": 1e12}')  # the weekly retro never starts a worker here; test_retro covers it
 pick.STATE = tick.Path(_snapshot_dir.name)
 pick.HOLDS = pick.STATE / "holds.json"
 patch.object(pick, "live_handles", return_value=set()).start()
@@ -4222,7 +4224,7 @@ with TemporaryDirectory() as tmp:
         assert calls == [("watch", None), ("review", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"']
+            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"']
         calls.clear()
         bind.side_effect = tick.OrcaError("wrong Run")
         other_run = [{"truncated": False, "terminals": [{"handle": args.anchor}]},

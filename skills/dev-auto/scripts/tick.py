@@ -4122,6 +4122,55 @@ def signal_run(opts, checkout, stamp, entry):
     return True
 
 
+RETRO_SECONDS = 7 * 24 * 3600
+RETRO_STAMP = SNAPSHOT.with_name("retro.json")
+
+
+def retro_tick(opts, checkout, now=None):
+    """Start one retro worker a week on the loop_worker chain."""
+    now = time.time() if now is None else now
+    try:
+        saved = json.loads(RETRO_STAMP.read_text())
+    except (OSError, ValueError):
+        saved = {}
+    saved = saved if isinstance(saved, dict) else {}
+    last = saved.get("at", 0)
+    if now - last < RETRO_SECONDS:
+        log("retro", "skipped: started within 7 days")
+        return
+    date = time.strftime("%Y-%m-%d", time.gmtime(now))
+    route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    try:
+        cfg = fleet_seat.account_usage.load_config()
+    except SystemExit as e:  # load_config exits on a bad account row; keep it inside this phase
+        raise OrcaError(f"retro account config: {e}") from None
+    previous = saved.get("issue")
+    spec = (f"/goal Post the retro proposals issue for the week ending {date}. Load the retro skill and follow it. "
+            + (f"The previous retro issue is julianthant/dot-agents#{previous}. " if isinstance(previous, int)
+               else "There is no previous retro issue. ")
+            + f"Record the new issue's number in {RETRO_STAMP}. "
+            "Change no repository files; finish with worker_done naming the proposals issue and the tickets you filed.")
+    actor, _ = supervisor(opts)
+
+    def stamp(at):
+        RETRO_STAMP.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = RETRO_STAMP.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**saved, "at": at}))
+        tmp.replace(RETRO_STAMP)
+
+    # Stamped once a launch may happen: a start with no clean receipt waits a week rather than risk a second worker.
+    stamp(now)
+    try:
+        receipt = fleet_seat.start(
+            cfg, "research", None, "local", route, runtime=runtime,
+            candidates=fleet_seat.routes_for("loop_worker", route),
+            worker_args=[*actor, "--task-title", f"retro {date}", "--spec", spec, "--worktree", "path:" + str(checkout)])
+    except (StartNotApplied, fleet_seat.NoSeat):
+        stamp(last)  # nothing started: the next sweep may start afresh
+        raise
+    log("retro", {"dispatch": receipt["dispatch"], "route": receipt["route"]})
+
+
 def scheduled_supervisor(opts, path, checkout):
     saved = json.loads(path.read_text()) if path.exists() else {}
     if saved.get("run") != opts.run:
@@ -4219,6 +4268,7 @@ def scheduled_tick(args):
             step("state", advance)
             step("signal", signal_tick, opts, args.repo_paths[0])
             step("full-run", full_run_tick)
+            step("retro", retro_tick, opts, args.repo_paths[0])
 
         path = state / "tick.json"
         tmp = path.with_suffix(".tmp")

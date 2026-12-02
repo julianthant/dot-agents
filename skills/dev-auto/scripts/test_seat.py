@@ -117,15 +117,15 @@ with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     chosen, why = seat("gpt-6.2-astra")
     assert chosen is None and why == ["lite: limit reached (5-hour 0%, weekly 100%)", "ais: 5-hour 91%: under 10% left", "free: no weight for gpt-6.2-astra:medium in limits.toml"], why
     use["lite"] = (99, 50)  # Pro Lite has no 5-hour window to run out of
-    # Operator 2026-11-23: Astra goes to Pro Lite before any Plus seat; Sol keeps Plus first, Pro Lite last.
+    # Operator 2026-12-02: Pro Lite takes Astra and Sol first, before any Plus seat.
     assert seat("gpt-6.2-astra")[0]["id"] == "lite"
-    assert seat("gpt-6.2-sol")[0]["id"] == "free"
+    assert seat("gpt-6.2-sol")[0]["id"] == "lite"
     use["free"] = (95, 20)
     assert seat("gpt-6.2-sol")[0]["id"] == "lite"  # Pro Lite takes Sol coders once every Plus seat is full (operator 2026-12-02)
 
 # A failed handoff survives hold cleanup and overrides lagging usage until the affected window resets.
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
-    fleet = {"account": [dict(row, home="") for row in accounts["account"]]}
+    fleet = {"account": [dict(row, home="") for row in accounts["account"] if row["id"] != "lite"]}  # Plus-only: Pro Lite would take Sol first
     cfg_row = fleet["account"][0]
     route = ("codex", "gpt-6.2-sol", "medium", "local")
     readings = {("codex", "ais"): (990, [(10, 1200, "five_hour"), (20, 8000, "weekly")]),

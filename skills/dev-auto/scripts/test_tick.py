@@ -5,8 +5,9 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
+from unittest import TestLoader, TextTestRunner
 from unittest.mock import Mock, patch
 
 import tick
@@ -2793,6 +2794,7 @@ class Fleet:
         self.seat_routes = None
         self.head = "a" * 40
         self.next_start = ("ctx_restart", "term_restart")
+        self.fresh_spec = None
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
         self.title = "#553 coder"
         self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
@@ -2808,6 +2810,9 @@ class Fleet:
         self.tickets_error = None
         self.cfg = None  # accounts.toml rows, when a test needs labels
         self.closed = False  # the issue has left the Project's open tickets
+        self.host = "local"
+        self.paired_proxy = False
+        self.omit_show_handle = False
         self.receipts = {}  # Orca's recorded receipts by request id
         self.db = sqlite3.connect(":memory:")
 
@@ -2831,6 +2836,14 @@ class Fleet:
                        resource={"ownerDispatchId": "ctx_follow" if self.transferred else self.dispatch},
                        projection={"host": {"kind": "local"}, "workspace": {"id": self.worktree},
                                    "liveness": {"verdict": self.liveness}})
+            if self.host != "local":
+                if "--on" in args:
+                    assert args[args.index("--on") + 1] == self.host
+                else:
+                    assert "--include-remote" in args
+                    row = dict(row, server={"name": self.host}, projection=None, resource=None)
+                return {"workers": [row],
+                        "page": {"hasMore": False, "nextCursor": None}}
             manual, remote = [], []
             if self.replacement:
                 manual = [dict(row, dispatchId="ctx_manual", taskId="task_replacement", agentTerminalHandle="term_manual",
@@ -2875,7 +2888,7 @@ class Fleet:
             return {"worktree": {"id": "repo::/wt", "path": str(self.tmp), "branch": "task/test/work"}}
         if verb == ("orchestration", "dispatch-show") and args[3] == "task_follow":
             current = "ctx_follow_retry" if self.follow_retried else "ctx_follow"
-            return {"dispatch": {"id": current, "status": "dispatched", "taskId": None, "assigneeHandle": None}}
+            return {"dispatch": {"id": current, "status": self.follow_status, "taskId": None, "assigneeHandle": None}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_follow_retry":
             return {"dispatch": {"id": "ctx_follow_retry", "runId": "run", "taskId": "task_follow",
                                  "retryOfDispatchId": "ctx_follow", "followUpOf": None},
@@ -2903,7 +2916,7 @@ class Fleet:
             assert args[3] == self.dispatch, args
             retry = "ctx_coder" if self.dispatch == "ctx_restart" and self.started_retry is not False else None
             return {"dispatch": {"id": self.dispatch, "runId": "run", "taskId": "task_coder", "status": self.status,
-                                 "assigneeHandle": self.terminal, "lastFailure": self.failure,
+                                 "assigneeHandle": None if self.omit_show_handle else self.terminal, "lastFailure": self.failure,
                                  "retryOfDispatchId": retry, "followUpOf": self.follow_of},
                     "worker": {"state": self.state, "worktreeId": self.worktree, "dispatchId": self.dispatch,
                                "effects": [{"kind": "terminal", "role": "agent", "action": "created", "id": self.terminal}],
@@ -2918,13 +2931,21 @@ class Fleet:
             return {"terminal": {"handle": self.terminal, "tail": self.screen, "source": "screen"}}
         if verb == ("orchestration", "worker-stop") and args[3] == "ctx_follow":
             self.follow_status = "failed"
-            return {"dispatchId": "ctx_follow", "processAction": "closed_agent_terminal"}
-        if verb == ("orchestration", "worker-stop"):
+            return {"dispatchId": "ctx_follow", "state": "stopped", "alreadySettled": False,
+                    "processAction": "closed_agent_terminal"}
+        if verb in (("orchestration", "worker-stop"), ("orchestration", "worker-abandon")):
+            if verb[1] == "worker-stop" and self.liveness == "exited" and self.terminal not in getattr(
+                    self, "live_handles", {self.terminal}):
+                self.state = "stop_unknown"
+                return {"dispatchId": self.dispatch, "state": "stop_unknown", "alreadySettled": False,
+                        "processAction": "unknown", "lastError": "Its terminal closed, but the agent was not proven stopped."}
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
                 raise tick.OrcaError("timed out")
-            return {"dispatchId": self.dispatch, "processAction": "closed_agent_terminal"}
+            return {"dispatchId": self.dispatch, "state": "abandoned" if verb[1] == "worker-abandon" else "stopped",
+                    "alreadySettled": False, "stale": False,
+                    "processAction": "none" if verb[1] == "worker-abandon" else "closed_agent_terminal"}
         if verb == ACCOUNT_SELECT:
             if self.select_error and args[-1] == "coord":
                 raise self.select_error
@@ -2933,19 +2954,25 @@ class Fleet:
         if verb == ("account", "list"):
             return {agent: {"activeAccountId": self.active} for agent in (self.agent, "claude", "codex")}
         if verb == ("orchestration", "worker-start"):
+            if self.host != "local":
+                assert args[args.index("--on") + 1] == self.host
             if self.start_error:
                 raise self.start_error
-            if args[args.index("--task") + 1] == "task_follow":
+            if "--spec" in args:
+                self.fresh_spec = args[args.index("--spec") + 1]
+                assert "--retry-of" not in args and "--task" not in args, args
+                assert self.status in ("failed", "completed"), args
+            elif args[args.index("--task") + 1] == "task_follow":
                 # The follow-up Task retries in its own pane's worktree.
                 assert args[args.index("--retry-of") + 1] == "ctx_follow" and self.follow_status == "failed", args
                 self.follow_status, self.followups = "retried", []
                 return full_start("ctx_follow2", "term_follow2")
-            # The same Task retries: no second same-titled Task for review discovery to refuse.
-            assert args[args.index("--task") + 1] == "task_coder"
-            # Orca refuses --retry-of for a ready Task (task_not_startable).
-            assert ("--retry-of" not in args) if self.task_status == "ready" else args[args.index("--retry-of") + 1] == self.dispatch
+            else:
+                # The same Task retries unless Orca already made it ready.
+                assert args[args.index("--task") + 1] == "task_coder"
+                assert ("--retry-of" not in args) if self.task_status == "ready" else args[args.index("--retry-of") + 1] == self.dispatch
+                assert "--task-title" not in args and self.status == "failed", args
             self.started_retry = "--retry-of" in args
-            assert "--spec" not in args and "--task-title" not in args and self.status == "failed", args
             assert args[args.index("--worktree") + 1] == "id:repo::/wt"
             self.dispatch, self.terminal = self.next_start
             self.status, self.state, self.liveness, self.failure = "dispatched", "ready", "live", None
@@ -3009,15 +3036,40 @@ class Fleet:
             names = self.seats if self.seat_routes is None else self.seat_routes.get((agent, model, effort), [])
             return (next(({"id": s, "label": s} for s in names if s in [r["id"] for r in cfg["account"]]), None), ["full"])
         cfg = self.cfg or {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
+        def remote(host, *args):
+            assert host == self.host != "local", args
+            reply = self.orca(*args)
+            if args[:2] == ("orchestration", "worker-show"):
+                if self.paired_proxy:
+                    reply["dispatch"]["assigneeHandle"] = None
+                    reply.update(worker={"stage": "server_record", "worktreeId": None}, projection=None, terminal=None)
+                    return reply
+                reply["dispatch"]["runId"] = "remote-run"
+            return reply
+
+        def remote_output(host, path, args):
+            if args[:3] == ("orca", "orchestration", "worker-show"):
+                assert host == self.host and path == Path("/wt"), (host, path)
+                reply = self.orca(*args[1:])
+                reply["dispatch"]["runId"] = "remote-run"
+                return json.dumps({"ok": True, "result": reply})
+            return self.git(*args)
+
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
         out = io.StringIO()
         with patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", self.orca), \
                 patch.object(tick, "command", self.git), \
                 patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
-                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", side_effect=getattr(self, "due", None), return_value=[]), \
                 patch.object(pick, "read_claim", side_effect=lambda git, issue, remote: self.claim if issue == 553 else None), \
-                patch.object(pick, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
+                patch.object(pick, "live_handles", return_value=getattr(
+                    self, "live_handles", {self.terminal, "term_restart", "term_follow"})), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
+                patch.object(pick.account_usage, "host_orca", side_effect=remote), \
+                patch.object(pick.account_usage, "host_checkout", return_value="/wt"), \
+                (patch.object(pick.account_usage, "remote_account", side_effect=lambda host, *args: remote(host, "account", *args))
+                 if self.host != "local" else nullcontext()), \
+                patch.object(pick.account_usage, "remote_output", side_effect=remote_output), \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
                 patch.object(tick.time, "time", return_value=self.now), redirect_stdout(out):
             try:
@@ -3425,6 +3477,8 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("watch should report the failed start")
     except tick.OrcaError:
         assert "timed out" in f.lines[0]
+    pending = json.loads(f.db.execute("SELECT state FROM watch WHERE terminal='term_coder'").fetchone()[0])
+    assert f.status == "failed" and pending["pending"]["starting"], (f.events, f.lines, pending)
     f.start_error = None
     calls = f.tick(1)
     assert ("orchestration", "worker-start") not in calls and f.sent() == [("run:run", "#553: restart unconfirmed")]
@@ -4017,7 +4071,250 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") in f.tick()
     assert tick.review_state(f.db, "run", 553)["coder"] == "ctx_restart"
 
-# An unchanged screen for 20 minutes: nudge once, then report; a changing screen is never silent.
+class LeaseWatchAcceptance(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.fleet = Fleet(temp.name, screen=CLAUDE_WORKING)
+        self.fleet.ticket["lease"] = self.fleet.now
+        self.start = ("orchestration", "worker-start")
+
+    def test_wsl_handoff_restarts_from_execution_host_evidence(self):
+        f = self.fleet
+        f.host = "WSL"
+        f.holds.write_text(json.dumps({"term_coder": {"account": "jzaw", "label": "jzaw", "host": f.host}}))
+        f.paired_proxy = True
+        f.due = lambda cfg, host, now: [("jzaw", "term_coder", "usage handoff point")] if host == f.host else []
+        f.tick()
+        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: hand off now")])
+        f.checkpoint_failure()
+        self.assertIn(self.start, f.tick(1))
+        self.assertEqual(json.loads(f.holds.read_text())["term_restart"]["host"], f.host)
+
+    def test_reboot_without_a_show_handle_restarts_once(self):
+        f = self.fleet
+        f.omit_show_handle = True
+        f.liveness, f.live_handles = "unverifiable", set()
+        self.assertIn(self.start, f.tick(31))
+        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
+        self.assertNotIn(self.start, f.tick())
+
+    def test_current_pane_reappearing_on_the_same_dispatch_blocks_abandon(self):
+        for host in ("local", "WSL"):
+            with self.subTest(host=host), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.host, f.omit_show_handle = host, True
+                f.ticket["lease"] = f.now
+                f.liveness, f.live_handles = "unverifiable", {"term_reacquired"}
+                before = f.orca
+                owner_reads = 0
+
+                def pane_change(*args):
+                    nonlocal owner_reads
+                    response = before(*args)
+                    if args[:2] == ("orchestration", "dispatch-show"):
+                        owner_reads += 1
+                        if owner_reads == (2 if host == "local" else 4):
+                            f.terminal = "term_reacquired"
+                    return response
+
+                with patch.object(f, "orca", pane_change), self.assertRaises(tick.OrcaError):
+                    f.tick(31)
+                self.assertEqual(f.terminal, "term_reacquired")
+                listings = [event for event in f.events if event[:2] == ("orchestration", "worker-list")]
+                self.assertEqual(len(listings), 2, f.lines)
+                if host != "local":
+                    self.assertEqual(listings[-1][4:6], ("--on", host))
+                self.assertNotIn(("orchestration", "worker-abandon"), [event[:2] for event in f.events])
+                self.assertNotIn(self.start, [event[:2] for event in f.events])
+
+    def test_exited_dispatched_worker_is_abandoned_before_retry(self):
+        f = self.fleet
+        f.liveness, f.live_handles = "exited", set()
+        try:
+            f.tick(31)
+        except tick.OrcaError:
+            pass
+        calls = [event[:2] for event in f.events]
+        self.assertIn(self.start, calls, f.lines)
+        self.assertLess(calls.index(("orchestration", "worker-abandon")), calls.index(self.start))
+        self.assertNotIn(("orchestration", "worker-stop"), calls)
+
+    def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
+        f = self.fleet
+        f.tick()
+        f.screen = ["different output, same expired Lease"]
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: still working?")])
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        self.assertEqual(sum(subject.endswith("still working?") for _, subject in f.sent()), 0)
+
+    def test_stopped_successor_at_same_head_is_parked_once(self):
+        f = self.fleet
+        f.liveness, f.live_handles = "exited", set()
+        self.assertIn(self.start, f.tick(31))
+        f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual([stage for stage, _ in f.cards if stage == "Needs you"], ["Needs you"])
+        f.tick()
+        self.assertEqual(len(f.comments), 1)
+
+    def test_stopped_unreported_worker_is_restarted_from_coding(self):
+        f = self.fleet
+        f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
+        self.assertNotIn(self.start, f.tick(30))
+        self.assertIn(self.start, f.tick(1))
+        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
+
+    def test_inventory_handle_that_is_still_present_parks_without_restart(self):
+        f = self.fleet
+        f.omit_show_handle = True
+        f.liveness = "unverifiable"
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")])
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        f.tick()
+        self.assertFalse(f.sent())
+
+    def test_recovered_pending_crash_uses_current_liveness(self):
+        for verdict, recipient, subject in (("live", "dispatch:ctx_coder", "still working?"),
+                                             ("unverifiable", "run:run", "worker liveness unverifiable")):
+            with self.subTest(verdict=verdict), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.ticket["lease"] = f.now
+                f.liveness, f.seats = "exited", []
+                self.assertNotIn(self.start, f.tick(31))
+                self.assertIn("waiting for seat", f.lines[0])
+                f.liveness, f.seats = verdict, ["x2"]
+                self.assertNotIn(self.start, f.tick())
+                self.assertEqual(f.sent(), [(recipient, "#553: " + subject)])
+
+    def test_abandon_and_task_owner_must_both_confirm_the_fence(self):
+        for stale_receipt in (False, True):
+            with self.subTest(stale_receipt=stale_receipt), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.ticket["lease"] = f.now
+                f.liveness, f.live_handles = "unverifiable", set()
+                prior = f.orca
+                fenced = False
+
+                def race(*args):
+                    nonlocal fenced
+                    reply = prior(*args)
+                    if args[:2] == ("orchestration", "worker-abandon"):
+                        fenced = True
+                        if stale_receipt:
+                            return dict(reply, stale=True, alreadySettled=True)
+                    if fenced and args[:2] == ("orchestration", "dispatch-show"):
+                        return {"dispatch": {"id": "ctx_new_owner", "status": "dispatched"}}
+                    return reply
+
+                with patch.object(f, "orca", race), self.assertRaises(tick.OrcaError):
+                    f.tick(31)
+                self.assertTrue(fenced)
+                self.assertNotIn(self.start, [event[:2] for event in f.events])
+                self.assertFalse(f.cards)
+
+
+if not TextTestRunner(verbosity=2).run(TestLoader().loadTestsFromTestCase(LeaseWatchAcceptance)).wasSuccessful():
+    sys.exit(1)
+
+# An expired lease on a live worker gets one nudge even if its screen changes.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket["lease"] = f.now
+    f.tick(30)
+    assert f.sent() == []
+    f.screen = ["New output"]
+    assert ("orchestration", "worker-start") not in f.tick(1)
+    assert f.sent() == [("dispatch:ctx_coder", "#553: still working?")]
+    f.ticket["lease"] = f.now + 10 * 60
+    f.tick(40)
+    assert f.sent() == [] and f.cards == []
+    assert ("orchestration", "worker-start") not in f.tick(1)
+    assert f.cards[-1][0] == "Needs you"
+    f.tick(31)
+    assert not f.sent()
+
+# The Mac sees paired records and asks the worker on its execution host to hand off.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.host = "Juzzark-WSL"
+    f.ticket["lease"] = f.now
+    f.holds.write_text(json.dumps({"term_coder": {"account": "jzaw", "label": "jzaw", "host": f.host}}))
+    checked_hosts = []
+
+    def due(cfg, host, now):
+        checked_hosts.append(host)
+        return [("jzaw", "term_coder", "usage handoff point")] if host == f.host else []
+
+    f.due = due
+    f.tick()
+    assert set(checked_hosts) == {"local", f.host}
+    assert f.sent() == [("dispatch:ctx_coder", "#553: hand off now")]
+    f.checkpoint_failure()
+    assert ("orchestration", "worker-start") in f.tick(1)
+    assert f.usage_handoff.call_args.args[1] == f.host
+    assert json.loads(f.holds.read_text())["term_restart"]["host"] == f.host
+    assert f.cards[-1][0] == "Coding" and "newest handoff" in f.notes[0]
+
+# A reboot death is retried once per branch head, even across Dispatches.
+for progressed in (False, True):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        f.ticket["lease"] = f.now
+        f.liveness, f.live_handles = "unverifiable", set()
+        assert ("orchestration", "worker-start") not in f.tick(30)
+        assert ("orchestration", "worker-start") in f.tick(1)
+        assert "newest handoff" in f.notes[0] and ".work/progress-553.md" in f.notes[0]
+        f.next_start = ("ctx_restart2", "term_restart2")
+        f.liveness, f.live_handles = "unverifiable", set()
+        if progressed:
+            f.head = "b" * 40
+        start = ("orchestration", "worker-start")
+        assert start not in f.tick(30)  # The replacement has its own lease grace period.
+        assert (start in f.tick(1)) == progressed
+        assert len(f.comments) == (0 if progressed else 1)
+        if not progressed:
+            assert f.cards[-1][0] == "Needs you"
+            f.tick(31)
+            assert len(f.comments) == 1
+
+# A handoff can settle successfully. Orca cannot retry its completed Task.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket.update(lease=f.now, stage="Handed off")
+    f.status, f.state, f.liveness = "completed", "succeeded", "exited"
+    assert ("orchestration", "worker-start") in f.tick()
+    assert f.fresh_spec.startswith("/goal Implement julianthant/hr-relay#553")
+    assert f.fresh_spec.endswith(f.claim_line)
+    assert "newest handoff" in f.fresh_spec and ".work/progress-553.md" in f.fresh_spec
+    assert f.cards[-1][0] == "Coding" and not f.notes
+
+# A safe retry refusal gives the predecessor a fresh Task on the next pass.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket.update(lease=f.now)
+    f.status, f.state, f.liveness = "failed", "failed", "exited"
+    f.start_error = tick.StartNotApplied("Task is not startable with this retry")
+    with check.assertRaises(tick.OrcaError):
+        f.tick(31)
+    f.start_error = None
+    assert ("orchestration", "worker-start") in f.tick()
+    assert f.fresh_spec.endswith(f.claim_line) and ".work/progress-553.md" in f.fresh_spec
+
+for status in ("dispatched", "failed"):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        f.ticket["lease"] = f.now
+        f.status, f.liveness = status, "unverifiable"
+        assert ("orchestration", "worker-start") not in f.tick(31)
+        assert f.cards[-1][0] == "Needs you" and len(f.sent()) == 1 and f.sent()[0][0] == "run:run"
+        f.tick(31)
+        assert not f.sent()
+
+# An unchanged screen for 20 minutes retains the prior behavior for legacy cards.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
     f.tick()

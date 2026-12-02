@@ -8,7 +8,7 @@ import subprocess
 import sys
 from time import monotonic, sleep
 
-from github_poller import OWNER, REPOS, SHA, Unavailable, read, run_order, task_workflow, workflow_matches
+from github_poller import OWNER, REPOS, SHA, Unavailable, lease_writer, read, run_order, task_workflow, workflow_matches
 
 
 def repository():
@@ -25,14 +25,34 @@ def in_checkout(ref):
                               capture_output=True, timeout=5).returncode == 0 for name in (ref, f"origin/{ref}"))
 
 
-def wait(repo, target):
+def wait(repo, target, issue=None):
     start = monotonic()
     deadline = start + 90 * 60
     workflow, event = task_workflow(repo)
     sha = target.lower() if SHA.fullmatch(target) else None
     listed = False
     notified = False
+    renew = None
+    next_renewal = start
+
+    def heartbeat():
+        nonlocal renew, next_renewal
+        now = monotonic()
+        if issue is None or now < next_renewal:
+            return
+        try:
+            if renew is None:
+                renew = lease_writer(repo, issue)
+            renew()
+        except (Unavailable, OSError, subprocess.SubprocessError) as error:
+            print(f"ci-wait: Lease refresh for {repo}#{issue} failed: {error}", file=sys.stderr, flush=True)
+            renew = None
+            next_renewal = now + 60
+        else:
+            next_renewal = now + 10 * 60
+
     while monotonic() < deadline:
+        heartbeat()
         if sha is None:
             sha = read("heads")[repo].get(target)
             if sha:
@@ -47,6 +67,7 @@ def wait(repo, target):
                 if run["conclusion"] == "success":
                     return 0
                 while monotonic() < deadline:
+                    heartbeat()
                     jobs = read("jobs", repo=repo, id=run["id"], attempt=run["run_attempt"] or 1)
                     if jobs is not None:
                         for job in jobs["jobs"]:
@@ -66,13 +87,16 @@ def main():
     parser = ArgumentParser(description=__doc__, formatter_class=RawDescriptionHelpFormatter)
     parser.add_argument("ref", metavar="SHA_OR_BRANCH")
     parser.add_argument("--repo", choices=REPOS)
+    parser.add_argument("--issue", metavar="NUMBER", type=int, help="refresh this ticket's Project Lease while waiting")
     args = parser.parse_args()
+    if args.issue is not None and args.issue < 1:
+        parser.error("--issue must be positive")
     try:
         repo = args.repo or repository()
         # A ref from another repo never gets a run here; fail now instead of after 90 minutes.
         if not args.repo and not in_checkout(args.ref):
             raise Unavailable(f"{args.ref} is not in this {repo} checkout; run ci-wait from its checkout or pass --repo")
-        return wait(repo, args.ref)
+        return wait(repo, args.ref, args.issue)
     except (Unavailable, OSError, subprocess.SubprocessError) as e:
         print(f"ci-wait: {e}", file=sys.stderr)
         return 2

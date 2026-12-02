@@ -23,10 +23,44 @@ GRAPHQL_HOURLY_LIMIT = 2400
 SHA = re.compile(r"[a-f0-9]{40}", re.I)
 RUN_FIELDS = ("id", "name", "path", "head_sha", "head_branch", "event", "status", "conclusion",
               "created_at", "updated_at", "html_url", "run_attempt")
+LEASE_PROJECT = 5
+LEASE_QUERY = """query($repo:String!,$issue:Int!) {
+  repository(owner:"julianthant",name:$repo) { issue(number:$issue) {
+    projectItems(first:20) { totalCount nodes { id project { id number owner {
+      ... on User { login } ... on Organization { login }
+    } field(name:"Lease") { ... on ProjectV2Field { id dataType } } } } }
+  } }
+}"""
 
 
 class Unavailable(RuntimeError):
     pass
+
+
+def lease_writer(repo, issue):
+    """Look up the exact repository's card once for a stream of heartbeats."""
+    reply = subprocess.run(["gh", "api", "graphql", "-f", "query=" + LEASE_QUERY,
+                            "-f", "repo=" + repo, "-F", f"issue={issue}"],
+                           capture_output=True, text=True, timeout=30, check=True)
+    try:
+        items = json.loads(reply.stdout)["data"]["repository"]["issue"]["projectItems"]
+        cards = [row for row in items["nodes"] if row["project"]["number"] == LEASE_PROJECT
+                 and row["project"]["owner"]["login"] == OWNER]
+        card, = cards
+        project = card["project"]
+        field = project["field"]
+        if items["totalCount"] != len(items["nodes"]) or field["dataType"] != "NUMBER":
+            raise ValueError("incomplete Project information")
+        edit = ["gh", "project", "item-edit", "--project-id", project["id"],
+                "--id", card["id"], "--field-id", field["id"]]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Unavailable(f"{repo}#{issue}: cannot resolve its numeric Project {LEASE_PROJECT} Lease") from error
+
+    def renew():
+        subprocess.run([*edit, "--number", str(int(time.time()))], capture_output=True, text=True,
+                       timeout=30, check=True)
+
+    return renew
 
 
 def task_workflow(repo):
@@ -176,7 +210,7 @@ class Poller:
         self.clock = clock
         self.rest = rest or Rest(clock=clock)
         self.graphql = graphql or GraphQL(clock=clock)
-        self.samples = {name: Sample(None) for name in ("prs", "project", "issues", "heads", "pipeline")}
+        self.samples = {name: Sample(None) for name in ("prs", "project", "issues", "agent-issues", "heads", "pipeline")}
         self.pages = {repo: Sample(None) for repo in REPOS}
         self.history = {repo: () for repo in REPOS}
         self.cache = {}
@@ -266,7 +300,7 @@ class Poller:
         return {**self.rest.budget(), "graphql": self.graphql.budget(), "sources": ages}
 
     def read(self, source, query):
-        if source in ("issues", "heads", "prs", "project"):
+        if source in ("issues", "agent-issues", "heads", "prs", "project"):
             sample = self.samples[source]
         else:
             repo = query.get("repo")

@@ -1643,11 +1643,11 @@ def record_fill_worker(db, number, rec, path):
     save_review(db, run, number, state)
 
 
-def grok_turn_observed(dispatch):
+def grok_turn_observed(dispatch, host="local"):
     # Orca can mark a pasted prompt accepted. An exact transcript shows whether Grok responded.
     try:
-        read = runtime("orchestration", "worker-read", "--dispatch", dispatch,
-                       "--source", "transcript", "--limit", "20", "--full")
+        read = watch_host_call(host, "orchestration", "worker-read", "--dispatch", dispatch,
+                               "--source", "transcript", "--limit", "20", "--full")
     except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return (read.get("dispatchId") == dispatch and read.get("provider") == "grok"
@@ -3209,9 +3209,11 @@ def watch_show(w, repo="hr-relay"):
     if ((attempt["id"], attempt["taskId"], attempt["status"]) != (dispatch, w["taskId"], home["status"])
             or (execution.get("worker") or {}).get("stage") == "server_record" or not execution.get("projection")):
         raise OrcaError("paired Dispatch differs from its Run record")
+    # The execution host's report wins; a Run record it does not confirm may be a stale checkpoint.
+    if home.get("lastFailure") not in (None, attempt.get("lastFailure")):
+        raise OrcaError("paired Dispatch lastFailure differs from its Run record")
     watch_terminal(w, execution, home.get("assigneeHandle"))
-    return {**execution, "dispatch": {**attempt, "runId": home["runId"],
-                                     "lastFailure": home.get("lastFailure") or attempt.get("lastFailure")}}
+    return {**execution, "dispatch": {**attempt, "runId": home["runId"]}}
 
 
 def watch_terminal(w, show, home_handle=None):
@@ -3749,7 +3751,7 @@ def watch_pass(args, db, actions, errors, reads):
             errors.append({"seat restore pending": error})
         adopt(terminal, state, started["dispatch"], started["terminal"], turn_observed=started["turn_observed"])
 
-    def resume_start(terminal, state):
+    def resume_start(terminal, state, *, refreshed=False):
         """Adopt the retry Orca started for a lost worker-start response; otherwise ask the Run once."""
         p = state["pending"]
         task_id = p.get("task")
@@ -3778,6 +3780,11 @@ def watch_pass(args, db, actions, errors, reads):
                 if p.get("leased"):
                     raise OrcaError("current Task attempt does not match the pending restart")
         if state.get("escalated") != "start":
+            if p.get("fresh_title") and not refreshed:
+                # The fresh Task can be newer than this pass's Task list; look again right before parking.
+                tasks.update((t["id"], t) for t in runtime(
+                    "orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"])
+                return resume_start(terminal, state, refreshed=True)
             if p.get("task"):
                 original = {"dispatchId": p["dispatch"], "host": p.get("host", "local"), "runId": run, "taskId": p["task"]}
                 observed = watch_show(original, p.get("repo") or "hr-relay")
@@ -3796,18 +3803,23 @@ def watch_pass(args, db, actions, errors, reads):
             edit.pop(terminal, None)
             edit.setdefault(handle, dict(account=p["account"], label=p["label"], agent=route[0], model=route[1],
                                          effort=route[2], host=p.get("host", "local"), at=int(now)))
-        if route[0] == "grok" and not turn_observed and not grok_turn_observed(new):
+        host = p.get("host", "local")
+        if route[0] == "grok" and not turn_observed and not grok_turn_observed(new, host):
             grok_starting.add(p["task"])
-            if state.get("escalated") != "turn":
-                attempt = inspect_worker(new)["dispatch"]
-                successor = {"dispatchId": new, "host": p.get("host", "local"), "runId": run, "taskId": attempt["taskId"]}
-                observed = watch_show(successor, p.get("repo") or "hr-relay")
-                require_task_owner(successor, (observed["dispatch"]["status"],))
+            if state.get("escalated") == "turn":
+                return
+            attempt = inspect_worker(new)["dispatch"]
+            successor = {"dispatchId": new, "host": host, "runId": run, "taskId": attempt["taskId"]}
+            observed = watch_show(successor, p.get("repo") or "hr-relay")
+            require_task_owner(successor, (observed["dispatch"]["status"],))
+            # A turn that arrived after the first transcript read confirms the start.
+            if not grok_turn_observed(new, host):
                 escalate(number, "Grok restart unconfirmed", f"Orca has no observed turn for Dispatch {new}.")
                 stage(ticket, "Needs you")
                 state["escalated"] = "turn"
                 save(terminal, state)
-            return
+                return
+            grok_starting.discard(p["task"])
         review = task_review(ticket, number)
         if review and review.get("coder") == p["dispatch"]:
             assign_coder(review, new, handle)

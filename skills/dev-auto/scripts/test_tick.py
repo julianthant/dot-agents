@@ -3527,6 +3527,73 @@ with TemporaryDirectory() as tmp:
     f.tick(1)
     assert len(f.notes) == 1 and f.cards[-1][0] == "Coding"
 
+# #92: a Run record whose lastFailure the execution host does not report is deferred, never acted on.
+for home_failure, host_failure in (("stopped", None), ("stopped", '{"outcome": "failed"}'), (None, "stopped"), ("stopped", "stopped")):
+    w = {"dispatchId": "ctx", "runId": "run", "taskId": "task", "host": "wsl"}
+    home = {"dispatch": {"id": "ctx", "runId": "run", "taskId": "task", "status": "failed", "lastFailure": home_failure}}
+    execution = {"dispatch": {"id": "ctx", "runId": "remote-run", "taskId": "task", "status": "failed",
+                              "lastFailure": host_failure}, "worker": {}, "projection": {"liveness": {"verdict": "exited"}}}
+    with patch.object(tick, "runtime", return_value=home), \
+            patch.object(pick.account_usage, "host_orca", return_value=execution):
+        if home_failure in (None, host_failure):
+            assert tick.watch_show(w)["dispatch"]["lastFailure"] == host_failure
+        else:
+            with check.assertRaisesRegex(tick.OrcaError, "lastFailure"):
+                tick.watch_show(w)
+
+
+def pending_restart(f, **fields):
+    """A watch row whose worker-start reply was lost, as prepare() saves it."""
+    f.db.execute("CREATE TABLE IF NOT EXISTS watch (run TEXT, terminal TEXT, state TEXT, PRIMARY KEY(run,terminal))")
+    pending = dict(starting=True, dispatch="ctx_coder", task="task_coder", number=553, title="#553 coder",
+                   worktree="repo::/wt", route=["codex", "gpt-6.2-astra", "medium", None], account="x2", label="x2",
+                   note="resume", retry=True, role="coder", host="local", repo="hr-relay", why="usage limit", crash=False)
+    f.db.execute("INSERT INTO watch VALUES ('run','term_coder',?)", (json.dumps({"pending": {**pending, **fields}}),))
+    f.dispatch, f.terminal, f.screen = "ctx_restart", "term_restart", CLAUDE_WORKING
+
+
+# #92: a fresh restart Task listed only after the pass's Task snapshot is adopted, never parked.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.title, f.spec, f.started_retry = "#553 coder restart of ctx_coder", "restart brief", False
+    pending_restart(f, task="task_old", retry=False, leased=True, fresh_title=f.title, fresh_spec=f.spec)
+    fleet_orca, task_lists = f.orca, []
+
+    def late_task(*args):
+        if args[:2] == ("orchestration", "dispatch-show") and args[3] == "task_old":
+            return {"dispatch": {"id": "ctx_coder", "status": "failed", "taskId": None, "assigneeHandle": None}}
+        if args[:2] == ("orchestration", "worker-show") and args[3] == "ctx_coder":
+            return {"dispatch": {"id": "ctx_coder", "runId": "run", "taskId": "task_old", "status": "failed",
+                                 "assigneeHandle": "term_coder", "lastFailure": "stopped"}, "worker": {}}
+        reply = fleet_orca(*args)
+        if args[:2] == ("orchestration", "task-list"):
+            task_lists.append(args)
+            if len(task_lists) == 1:
+                reply = {"tasks": [t for t in reply["tasks"] if t["id"] != "task_coder"]}
+        return reply
+    f.orca = late_task
+    f.tick()
+    rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+    assert f.sent() == [] and "term_coder" not in rows and "term_restart" in rows, (f.sent(), rows, f.lines)
+
+# #92: a Grok successor whose turn appears while its ownership is checked is adopted, never escalated.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    pending_restart(f, route=["grok", "grok-4.7", "xhigh", None])
+    fleet_orca, turn_reads = f.orca, []
+
+    def late_turn(*args):
+        if args[:2] == ("orchestration", "worker-read"):
+            turn_reads.append(args)
+            messages = [{"role": "assistant", "blocks": [{"text": "on it"}]}] if len(turn_reads) > 1 else []
+            return {"dispatchId": "ctx_restart", "provider": "grok", "source": "transcript", "sourceExact": True,
+                    "transcript": {"messages": messages}}
+        return fleet_orca(*args)
+    f.orca = late_turn
+    f.tick()
+    rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+    assert f.sent() == [] and "term_restart" in rows and len(turn_reads) == 2, (f.sent(), rows, f.lines)
+
 
 # The replacement settles while its resume note cannot be sent: the note and card target outlive the worker scan.
 # The note then starts a follow-up Dispatch, which review expects from the same transaction that clears the note.

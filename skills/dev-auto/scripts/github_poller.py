@@ -94,7 +94,6 @@ class Quota:
         self.reset = None
         self.retry = 0
         self.lock = Lock()
-        self.request_lock = Lock()
 
     def budget(self):
         with self.lock:
@@ -167,8 +166,7 @@ class Rest(Quota):
 
     def poll(self, endpoint, etag=None):
         args = [*(["-H", f"If-None-Match: {etag}"] if etag else []), endpoint]
-        with self.request_lock:
-            code, headers, body = self.request(args)
+        code, headers, body = self.request(args)
         return code, headers.get("etag", etag), body
 
 
@@ -180,8 +178,8 @@ class GraphQL(Quota):
     def query(self, query, *variables, required=False):
         fields, close, trailing = query.rpartition("}")
         query = fields + "rateLimit { cost }" + close + trailing
-        with self.request_lock:
-            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], required)
+        # No lock spans the network call, so a slow optional read never holds a required one; self.lock guards accounting.
+        code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], required)
         if code != 200 or body.get("errors"):
             raise ValueError(f"GitHub GraphQL query failed (HTTP {code})")
         return body["data"]

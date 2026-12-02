@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -667,6 +667,41 @@ class Roadmap(unittest.TestCase):
         self.assertNotIn("closed_delta", snap)
         self.assertEqual(rebuild[:4], [None, "37", "74", "74"])
         self.assertEqual(self.poller.samples["agent-issues"].data, agents)
+
+    def test_project_read_is_not_held_behind_a_timed_out_pr_read(self):
+        waiting, release, failures = Event(), Event(), []
+
+        def upstream(argv, **_):
+            if "pullRequests(" in next(arg for arg in argv if arg.startswith("query=")):
+                waiting.set()
+                release.wait(5)
+                self.now += 10
+                raise subprocess.TimeoutExpired(argv, 10)
+            data = {"user": {"projectV2": {"id": "proj", "fields": {"nodes": list(FIELDS.values())}}},
+                    "rateLimit": {"cost": 1}}
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps({"data": data}), "")
+
+        def prs():
+            try:
+                REAL_PULL_REQUESTS(self.poller.graphql.query)
+            except subprocess.TimeoutExpired as e:
+                failures.append(e)
+
+        self.poller.graphql = github_poller.GraphQL(clock=lambda: self.now, run=upstream)
+        self.poller.samples["project"] = github_poller.Sample({"id": "proj", "fields": FIELDS}, self.now - 44)
+        reading = Thread(target=prs)
+        reading.start()
+        try:
+            self.assertTrue(waiting.wait(5))
+            # The Project read comes due while the PR read is still waiting on GitHub, and publishes at once.
+            roadmap.poll_project(self.poller)
+            self.assertEqual(self.poller.status()["sources"]["project"]["ageSeconds"], 0)
+        finally:
+            release.set()
+            reading.join(5)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(self.poller.status()["sources"]["project"]["ageSeconds"], 10)
+        self.assertEqual(self.poller.graphql.budget()["callsLastHour"], 2)
 
     def test_issue_refresh_publishes_before_the_optional_rebuild(self):
         published = self.now

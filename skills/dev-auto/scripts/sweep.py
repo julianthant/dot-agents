@@ -2086,6 +2086,7 @@ def watch_show(w, repo="hr-relay"):
     if (home["id"], home["runId"], home["taskId"]) != (dispatch, w["runId"], w["taskId"]):
         raise OrcaError("Dispatch identity changed")
     host = worker_host(w)
+    home_owner = terminal_owner(show)
     if host == "local":
         if (show.get("worker") or {}).get("stage") == "server_record":
             raise OrcaError("worker-show returned a server record without execution evidence")
@@ -2101,6 +2102,9 @@ def watch_show(w, repo="hr-relay"):
     # The execution host's report wins; a Run record it does not confirm may be a stale checkpoint.
     if home.get("lastFailure") not in (None, attempt.get("lastFailure")):
         raise OrcaError("paired Dispatch lastFailure differs from its Run record")
+    execution_owner = terminal_owner(execution)
+    if home_owner and execution_owner and home_owner != execution_owner:
+        raise OrcaError("terminal owner differs between the Run and execution host")
     watch_terminal(w, execution, home.get("assigneeHandle"))
     return {**execution, "dispatch": {**attempt, "runId": home["runId"]}}
 
@@ -2380,7 +2384,6 @@ def watch_pass(args, db, actions, errors, reads):
                     raise OrcaError("worker no longer has a confirmed usage limit")
             return fresh
 
-
         restart_evidence()
         if usage and state.get("account") and state.get("usage_handoff") != dispatch:
             fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
@@ -2407,6 +2410,8 @@ def watch_pass(args, db, actions, errors, reads):
         branch = tree["branch"].removeprefix("refs/heads/")
         if tree["id"] != worktree or (ticket.get("branch") and ticket["branch"] != branch):
             raise OrcaError("worker worktree or branch changed")
+        if checkout_name(host, Path(tree["path"])) != ticket["repo"]:
+            raise OrcaError("Task repository conflicts with the worker checkout")
         git = ("git", "-C", tree["path"], "rev-parse", "--verify", "refs/heads/" + branch)
         head = (command(*git) if host == "local" else
                 fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
@@ -2572,11 +2577,13 @@ def watch_pass(args, db, actions, errors, reads):
         task_id = p.get("task")
         if p.get("fresh_title"):
             latest = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
-            matches = [task["id"] for task in latest if task.get("task_title") == p["fresh_title"]
-                       and task.get("spec") == p["fresh_spec"]]
+            matches = [task for task in latest if task.get("task_title") == p["fresh_title"]]
             if len(matches) > 1:
                 raise OrcaError(f"{len(matches)} Tasks match the pending restart of {p['dispatch']}")
-            task_id = next(iter(matches), None)
+            task = next(iter(matches), None)
+            if task and task.get("spec") != p["fresh_spec"]:
+                raise OrcaError("pending restart Task brief changed")
+            task_id = task["id"] if task else None
         if task_id:
             host = p.get("host", "local")
             new = (task_attempt(task_id, host) or {}).get("id")
@@ -2770,9 +2777,14 @@ def watch_pass(args, db, actions, errors, reads):
     for terminal, raw in list(saved.items()):
         state = json.loads(raw)
         try:
-            if (state.get("pending") or {}).get("starting"):
+            pending = state.get("pending") or {}
+            card = state.get("card") or {}
+            work = pending if pending.get("starting") else card
+            if work.get("repo") and not card_for(work["number"], work["repo"]):
+                save(terminal, None)
+            elif pending.get("starting"):
                 resume_start(terminal, state)
-            elif state.get("note") or state.get("card"):
+            elif state.get("note") or card:
                 send_note(terminal, state)
         except (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
             errors.append({"terminal": terminal, "error": str(e)})
@@ -2812,7 +2824,11 @@ def watch_pass(args, db, actions, errors, reads):
         except (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
             errors.append({"dispatch": dispatch, "error": str(e)})
             continue
-        if not ticket or "lease" not in ticket or ticket.get("research"):
+        if not ticket:
+            if repo and state:
+                save(terminal, None)
+            continue
+        if "lease" not in ticket or ticket.get("research"):
             continue
         if not (ticket["stage"] in ACTIVE or ticket["stage"] in ("Merging", "Needs you")):
             continue

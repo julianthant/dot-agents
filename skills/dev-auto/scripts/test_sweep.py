@@ -2040,8 +2040,9 @@ with TemporaryDirectory() as tmp:
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
     f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
+    f.ticket["stage"] = "Handed off"
     f.add_replacement("#553: resume", follow_of="ctx_coder")
-    calls = f.tick(31)
+    calls = f.tick()
     assert ("orchestration", "worker-start") not in calls and f.sent() == [], (calls, f.lines)
     assert "superseded by" in f.lines[0], f.lines
     assert ("orchestration", "worker-start") not in f.tick(1)

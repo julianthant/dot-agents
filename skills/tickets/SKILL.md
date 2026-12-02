@@ -91,8 +91,9 @@ picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-qu
 `run-queue-projection.ts` stays under the ceiling (T3).
 
 For each ticket also choose the skills its worker needs, the coder and reviewer routes, and the
-tier. Owned paths of tickets that can run at the same time must not overlap. Group tickets into
-waves based on their blockers and assign each wave Start and Target dates.
+tier. Tickets that can run at the same time may share files at or below their size ceilings.
+Give each over-ceiling file to one ticket (T3). Group tickets into waves based on their blockers
+and assign each wave Start and Target dates.
 
 ### 5. Quiz the user
 
@@ -102,7 +103,7 @@ Present the proposed breakdown as a numbered list. For each ticket, show:
 - **Blocked by**: which other tickets (if any) must complete first
 - **What it delivers**: the end-to-end behaviour this ticket makes work
 - **Skills, coder, reviewer, tier**
-- **Area and wave**: the Project Area for roadmap grouping and the wave’s Start and Target dates
+- **Area and wave**: the Project Area for roadmap grouping and the wave's Start and Target dates
 
 Ask the user:
 

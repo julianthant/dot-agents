@@ -4,7 +4,7 @@
   seat.py start --role coder --issue N --claim SHA --host local --route codex/gpt-6.2-sol/high --spec-file PATH
   seat.py due [--host H]
 
-`claim` publishes the ticket's claim ref and prints its admitted SHA after checking live tickets.
+`claim` publishes the ticket's claim ref and prints its admitted SHA after confirming the issue is open.
 `start --role coder` starts only on an admitted claim, named by --claim, read from --checkout's origin.
 
 `due` lists live workers on accounts past their handoff point and exits 0 only when there is one,

@@ -598,14 +598,10 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         CLAIMS.clear()
         root = Path(tmp)
         real_origins(root)
-        card = {"data": {"repository": {"issue": {"projectItems": {"nodes": [
-            {"id": "card", "project": {"id": "project"}, "area": {"name": "fleet"}}]}}}}}
         writes = []
         def other_command(*argv):
             if argv[0] == "git" and "--show-current" in argv:
                 return ticket["branch"]
-            if argv[:3] == ("gh", "api", "graphql"):
-                return json.dumps(card)
             if argv[:3] == ("gh", "issue", "view"):
                 return "Tier: backend"
             if argv[0] != "git":
@@ -660,7 +656,6 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         stack.enter_context(patch.object(sweep, "worker_settings"))
         card_write = stack.enter_context(patch.object(sweep, "review_card"))
         stack.enter_context(patch.object(sweep, "command", claim_router(root, other_command)))
-        stack.enter_context(patch.object(sweep, "project_meta", return_value={"id": "project"}))
         stack.enter_context(patch.object(sweep, "runtime", side_effect=orca))
         stack.enter_context(patch.object(sweep, "confirm_start"))
         stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None, area="fleet")]))

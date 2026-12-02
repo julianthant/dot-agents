@@ -741,8 +741,7 @@ with TemporaryDirectory() as temp:
     with (patch.object(pick, "checkout_git", return_value=git),
           patch.object(pick, "start", side_effect=lambda *a, **k: starts.append(k) or {
               "label": "seat", "route": ("codex", "gpt-6.2-sol", "high"), "dispatch": "d", "terminal": "t"}),
-          patch("sweep.runtime", return_value=tasks), patch("sweep.project_meta", return_value={"id": "project"}),
-          patch("sweep.command", side_effect=lambda *a: json.dumps(card) if a[:3] == ("gh", "api", "graphql") else "Tier: backend"),
+          patch("sweep.runtime", return_value=tasks), patch("sweep.command", return_value="Tier: backend"),
           patch.object(pick.account_usage, "load_config", return_value={}),
           patch.object(pick, "STATE", root), redirect_stdout(io.StringIO())):
         coder = ["start", "--role", "coder", "--issue", "58", "--host", "local", "--route", "codex/gpt-6.2-sol/high"]

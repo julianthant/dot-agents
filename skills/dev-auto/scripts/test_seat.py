@@ -742,6 +742,34 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
     assert lost_receipts == [held["sha"]]
     assert pick.owned_claim(reader, 62, held["sha"]) == held
 
+# A released ref can disappear after enumeration but before the batched fetch.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
+    writer, reader = claim_origin(Path(temp), "writer", "reader")
+    vanished = take(writer, 61)
+    kept = take(writer, 62)
+    deleted = []
+
+    def racing_fetch(*args):
+        if args[0] == "fetch" and pick.claim_ref(61) in args and not deleted:
+            pick.release_claim(writer, 61, vanished["sha"])
+            deleted.append(61)
+        return reader(*args)
+
+    assert [claim["sha"] for claim in pick.live_claims(racing_fetch, OPEN)] == [kept["sha"]]
+    assert deleted == [61]
+
+# A rejected publication reports its Git diagnostic when no ref lands.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
+    writer, = claim_origin(Path(temp), "writer")
+
+    def rejected_push(*args):
+        if args[0] == "push":
+            raise subprocess.CalledProcessError(1, args, stderr="pre-push hook refused this claim")
+        return writer(*args)
+
+    with TestCase().assertRaisesRegex(RuntimeError, "pre-push hook refused this claim"):
+        take(rejected_push, 62)
+
 # `start --role coder` refuses without a claim it owns, before any Orca call. A hand claim reads the card's Area.
 with TemporaryDirectory() as temp:
     root = Path(temp)

@@ -800,13 +800,23 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         real_claims(stack)
         tick_claim, real_live = pick.claim, pick.live_claims
         published = threading.Barrier(2) if simultaneous else None
+        refused_released = threading.Event()
         armed = []
         def race_claim(git_, repo, issue, **fields):
             if published is not None:
                 def publish(*a):
+                    if a[:2] == ("push", "--quiet") and a[-1] == f":refs/claims/{hand_issue}":
+                        try:
+                            with check.assertRaises(BlockingIOError), pick.host_lock("claim-admission", blocking=False):
+                                pass
+                            return git_(*a)
+                        finally:
+                            refused_released.set()
                     out = git_(*a)
                     if a[:2] == ("push", "--quiet") and a[-1].endswith(f":refs/claims/{issue}") and not a[2].startswith("--force-with-lease="):
                         published.wait(5)
+                        if issue == 51:
+                            check.assertTrue(refused_released.wait(5), "the refused ref was never released")
                     return out
 
                 return tick_claim(publish, repo, issue, **fields)
@@ -924,7 +934,7 @@ for refresh_area in (False, True):
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     CLAIMS.clear()
     root = Path(tmp)
-    fake_claim(None, "hr-relay", 51, starter="tick", run="own")["admitted"] = False
+    fake_claim(None, "hr-relay", 51, starter="tick", run="own").update(admitted=False, time=int(tick.time.time()))
     stack.enter_context(patch.object(tick, "command", git))
     stack.enter_context(patch.object(tick, "tickets", return_value=[dict(ticket, agent=None)]))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
@@ -934,6 +944,48 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                    emit=lambda *_: None)
     start.assert_not_called()
     CLAIMS.clear()
+
+# A stale provisional ref is released only after a complete inventory finds no worker holding the ticket.
+for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dry run", "legacy"):
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
+        root = Path(tmp)
+        CLAIMS.clear()
+        held = fake_claim(None, "hr-relay", 51, starter="hand", area="fleet")
+        held.update(admitted=False, time=9 if state == "fresh" else 0)
+        if state == "legacy":
+            del held["admitted"]
+
+        def scan_claim(path, items, repo, emit, host, counts):
+            if host == "Juzzark-WSL" and state == "remote unavailable":
+                raise OSError("offline")
+            for t in items:
+                if (state, host) in (("live", "local"), ("remote live", "Juzzark-WSL")):
+                    t["live"] = True
+            return set()
+
+        stack.enter_context(patch.object(tick.time, "time", return_value=600))
+        stack.enter_context(patch.object(tick, "command", git))
+        stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None)]))
+        stack.enter_context(patch.object(tick, "inventory", side_effect=scan_claim))
+        stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
+        stack.enter_context(patch.object(pick.account_usage, "host_checkout", return_value=str(root)))
+        stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={
+            "hosts": {"Juzzark-WSL": {"target_tickets": 0}}} if state.startswith("remote") else {}))
+        stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
+        start = stack.enter_context(patch.object(tick, "launch"))
+        release = stack.enter_context(patch.object(pick, "release_claim", side_effect=lambda _, issue, *_: CLAIMS.pop(issue)))
+        args = SimpleNamespace(repo_path=root, dry_run=state == "dry run", issue=None, holds=root / "holds.json")
+        decisions = tick.fill_tick(args, None, emit=lambda *_: None)
+        if state == "stale":
+            check.assertEqual(decisions, {51: None})
+            check.assertEqual(release.call_args.args[1:], (51, held["sha"], "hr-relay"))
+            start.assert_called_once()
+            check.assertTrue(start.call_args.args[-1]["admitted"])
+        else:
+            check.assertEqual(decisions, {51: "claimed"})
+            release.assert_not_called()
+            start.assert_not_called()
+        CLAIMS.clear()
 
 # Release deletes only the named ticket's claim and starts nothing.
 with TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)), patch.object(tick, "fill_tick") as fill:

@@ -66,7 +66,9 @@ hr-relay a file is over its ceiling when the size guard lists it in
   file names the line ranges it changes and the one internal module it extracts.
 - **T3, no shared oversized file.** Two open tickets never own the same file over its size
   ceiling: give it to one ticket and let the others own what it extracts. The sweep refuses to
-  start a ticket while a live ticket owns such a file with it.
+  start a ticket while a live ticket owns such a file with it. Ready tickets can run in parallel
+  within host targets and available account capacity. When a smaller shared file causes a conflict,
+  the coder whose PR merges second resolves it.
 - **T4, operator picks the shape.** A deepening of a file over 1,500 lines carries the interface
   the operator picked, written into the ticket; the coder does not choose the shape.
 
@@ -89,8 +91,9 @@ picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-qu
 `run-queue-projection.ts` stays under the ceiling (T3).
 
 For each ticket also choose the skills its worker needs, the coder and reviewer routes, and the
-tier. Owned paths of tickets that can run at the same time must not overlap. Group tickets into
-waves based on their blockers and assign each wave Start and Target dates.
+tier. Tickets that can run at the same time may share files at or below their size ceilings.
+Give each over-ceiling file to one ticket (T3). Group tickets into waves based on their blockers
+and assign each wave Start and Target dates.
 
 ### 5. Quiz the user
 
@@ -100,7 +103,7 @@ Present the proposed breakdown as a numbered list. For each ticket, show:
 - **Blocked by**: which other tickets (if any) must complete first
 - **What it delivers**: the end-to-end behaviour this ticket makes work
 - **Skills, coder, reviewer, tier**
-- **Area and wave**: the Project Area and the wave's Start and Target dates
+- **Area and wave**: the Project Area for roadmap grouping and the wave's Start and Target dates
 
 Ask the user:
 

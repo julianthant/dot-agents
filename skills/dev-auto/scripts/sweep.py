@@ -431,7 +431,7 @@ def over_ceiling(repo_path, ref, paths, *, host="local"):
 
 
 def fill_plan(tickets, seat, issue=None):
-    """Readiness and a seat per ticket. The Area rule and total cap are admission, which `seat.claim` alone decides."""
+    """Plan a seat for each eligible ticket in priority order."""
     held = []
     branches = set()
     for t in sorted(tickets, key=lambda t: (-t["score"], t["number"])):
@@ -664,7 +664,6 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()
-    cap = cfg.get("total_target_tickets", fleet_seat.TOTAL_TICKETS)
     wsl = "Juzzark-WSL"
     targets = {"local": cfg.get("local_target_tickets", float("inf"))}
     paths = {"local": repo_path}
@@ -762,7 +761,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
     admitted = {}
 
     def ceiling_conflicts(ticket, items, host="local", sha=None):
-        rivals = admitted | {t["number"]: t for t in items if t.get("live")}
+        rivals = admitted | {t["number"]: t for t in items if t.get("live") or t["number"] in pending}
         rivals = [t for n, t in rivals.items() if n != ticket["number"] and overlap(t["paths"], ticket["paths"])]
         if not rivals:
             return []
@@ -858,8 +857,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 emit("skip", {"issue": n, "reason": conflicts[0]})
                 continue
             try:
-                held = fleet_seat.claim(claim_git, "hr-relay", n, area=candidate[0].get("area"), cap=cap,
-                                        starter="tick", run=run, host=host)
+                held = fleet_seat.claim(claim_git, "hr-relay", n, starter="tick", run=run, host=host)
             except fleet_seat.ClaimTaken as e:
                 # Another starter holds the ticket, or admission refused it: start nothing, write nothing, send nothing.
                 decisions[n] = str(e) if isinstance(e, fleet_seat.ClaimRefused) else "claimed"

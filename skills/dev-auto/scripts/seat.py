@@ -4,7 +4,7 @@
   seat.py start --role coder --issue N --claim SHA --host local --route codex/gpt-6.2-sol/high --spec-file PATH
   seat.py due [--host H]
 
-`claim` publishes the ticket's claim ref and prints its admitted SHA after checking live tickets.
+`claim` publishes the ticket's claim ref and prints its admitted SHA after confirming the issue is open.
 `start --role coder` starts only on an admitted claim, named by --claim, read from --checkout's origin.
 
 `due` lists live workers on accounts past their handoff point and exits 0 only when there is one,
@@ -504,11 +504,10 @@ class ClaimTaken(RuntimeError):
 
 
 class ClaimRefused(ClaimTaken):
-    """Admission refused the claim: its Area already has a live ticket, or the total cap is reached."""
+    """Admission refused because the ticket is no longer open."""
 
 
 REPOS = ("hr-relay", "dot-agents")
-TOTAL_TICKETS = 10
 PROVISIONAL_CLAIM_TTL = 10 * 60
 
 
@@ -579,45 +578,10 @@ def list_open_issues(repo):
     return {i["number"] for i in json.loads(found)}
 
 
-def live_claims(git, open_issues=None):
-    """Every claim on both repositories whose issue is still open, with its `repo` and message fields."""
-    live = []
-    for repo in REPOS:
-        remote = claim_remote(git, repo)
-        listed = read_claims(git, remote)
-        still = (open_issues or list_open_issues)(repo) if listed else set()
-        listed = {n: sha for n, sha in listed.items() if n in still}
-        while listed:
-            try:
-                git("fetch", "--no-tags", remote, *map(claim_ref, listed))
-                break
-            except (OSError, RuntimeError, subprocess.SubprocessError):
-                current = {n: sha for n, sha in read_claims(git, remote).items() if n in still}
-                if current == listed:
-                    raise
-                listed = current
-        live.extend(dict(claim_fields(git, sha), repo=repo, issue=n) for n, sha in listed.items())
-    return live
-
-
-def refusal(live, repo, issue, area, cap):
-    """Why admission refuses a claim for repo#issue, given the live claims; None admits it."""
-    others = [c for c in live if (c["repo"], c["issue"]) != (repo, issue)]
-    same = next((c for c in others if area and c.get("area") == area), None)
-    if same:
-        return f"Area {area} already has a live ticket ({same['repo']}#{same['issue']})"
-    if len(others) >= cap:
-        return f"total cap of {cap} live tickets reached"
-    return None
-
-
-def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
-    """Publish a provisional claim, then advance its ref to an admission commit after the fresh scan."""
+def claim(git, repo, issue, *, open_issues=None, **fields):
+    """Publish a provisional claim, then advance its ref after confirming the issue is open."""
     remote = claim_remote(git, repo)
-    live = live_claims(git, open_issues)
-    if reason := refusal([c for c in live if c.get("admitted") is not False], repo, issue, area, cap):
-        raise ClaimRefused(reason)
-    body = dict(fields, repo=repo, issue=issue, area=area, time=int(time.time()), nonce=uuid.uuid4().hex, admitted=False,
+    body = dict(fields, repo=repo, issue=issue, time=int(time.time()), nonce=uuid.uuid4().hex, admitted=False,
                 request=str(uuid.uuid4()))
     tree = git("hash-object", "-t", "tree", "-w", "/dev/null").strip()
 
@@ -644,19 +608,7 @@ def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
             if held["sha"] != sha:
                 cleanup = False
                 raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
-            live = live_claims(git, open_issues)
-            admitted = [c for c in live if c.get("admitted") is not False]
-            provisional = sorted((c for c in live if c.get("admitted") is False),
-                                 key=lambda c: (c["time"], c["repo"], c["issue"], c["sha"]))
-            for contender in provisional:
-                reason = refusal(admitted, contender["repo"], contender["issue"], contender.get("area"), cap)
-                if contender["sha"] == sha:
-                    if reason:
-                        raise ClaimRefused(reason)
-                    break
-                if not reason:
-                    admitted.append(contender)
-            else:
+            if issue not in (open_issues or list_open_issues)(repo):
                 raise ClaimRefused(f"#{issue}: published claim is no longer live")
             record = dict(body, admitted=True)
             accepted = commit(record, "-p", sha)
@@ -906,7 +858,6 @@ def main(argv=None):
           repository(owner:$owner,name:$name) { issue(number:$number) {
             projectItems(first:100) { nodes { id project { id }
               fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
-              area:fieldValueByName(name:"Area") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
             } }
           } }
         }"""
@@ -920,9 +871,7 @@ def main(argv=None):
         try:
             git = checkout_git(args.checkout, args.repo)
             if args.command == "claim":
-                area = (agent_card()[1].get("area") or {}).get("name")
-                held = claim(git, args.repo, args.issue, area=area, cap=cfg.get("total_target_tickets", TOTAL_TICKETS),
-                             starter="hand")
+                held = claim(git, args.repo, args.issue, starter="hand")
             else:
                 held = owned_claim(git, args.issue, args.claim, repo=args.repo)
                 if args.retry_of and args.retry_request:

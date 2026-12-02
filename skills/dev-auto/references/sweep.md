@@ -5,8 +5,10 @@ It uses the existing Orca Run and its coordinator. If the coordinator is absent,
 a plain shell anchor holds the Run until the orchestrator binds it again.
 
 - **Start.** Read ticket readiness and occupied worktrees, claim a ready ticket,
-  and start its coder through `seat.py`. Claims enforce the Area and total ticket
-  limits. A lost launch receipt is reconciled against the same claim and request.
+  and start its coder through `seat.py`. A lost launch receipt is reconciled
+  against the same claim and request. Fleet spec story 18 allows ready tickets
+  to run in parallel up to each host's target and available account capacity.
+  The Project Area groups tickets on the roadmap.
   A ticket that owns an over-ceiling file with a live ticket is skipped, with a
   reason naming the live issue and the file. The over-ceiling files are those
   `source-size-ceilings.json` lists on the ticket's base ref.

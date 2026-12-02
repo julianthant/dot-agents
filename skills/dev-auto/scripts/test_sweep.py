@@ -2212,6 +2212,23 @@ class LeaseWatchAcceptance(TestCase):
             self.assertNotIn(("worktree", "show"), f.tick())
         self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
 
+    def test_watch_skips_settled_dispatch_when_task_has_a_newer_attempt(self):
+        f = self.fleet
+        f.checkpoint_failure()
+        f.ticket["stage"] = "Handed off"
+        f.task_status = "completed"
+        runtime = f.orca
+
+        def current_attempt(*args):
+            if args[:2] == ("orchestration", "dispatch-show"):
+                return {"dispatch": {"id": "ctx_newer", "status": "completed"}}
+            return runtime(*args)
+
+        with patch.object(f, "orca", current_attempt):
+            self.assertNotIn(self.start, f.tick())
+        self.assertFalse(f.sent())
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
+
     def test_watch_checks_claim_before_skipping_missing_worktree(self):
         f = self.fleet
         f.screen = CODEX_AT_LIMIT

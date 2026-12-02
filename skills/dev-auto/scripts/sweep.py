@@ -1525,7 +1525,7 @@ REVIEW_VERDICT = re.compile(r"REVIEW VERDICT: (PUSH|FIX) ([0-9a-f]{40})")
 def reviewer_spec(repo, ticket, sha, coder):
     base = ticket["base"]
     if ticket["repo"] == "hr-relay" and not section(ticket["body"], "Branch"):
-        # Signal bugs predating Branch declarations may open PRs directly into development.
+        # Signal bugs without a Branch declaration may open PRs directly into development.
         prs = json.loads(command("gh", "pr", "list", "--repo", repo, "--head", ticket["branch"], "--state", "open",
                                  "--json", "baseRefName,headRefOid,isCrossRepository"))
         bases = {pr["baseRefName"] for pr in prs if pr["headRefOid"] == sha and not pr["isCrossRepository"]}
@@ -2443,11 +2443,15 @@ def watch_pass(args, db, actions, errors, reads):
             pending.setdefault("number", number)
             resume_start(terminal, state)
             return
-        if show["dispatch"]["status"] != "dispatched" and (successor := live_successor(dispatch, host)):
-            # A follow-up or retry in the same Task chain is the worker now; this settled attempt is history.
-            save(terminal, None)
-            actions.append({"issue": number, "dispatch": dispatch, "superseded by": successor})
-            return
+        if show["dispatch"]["status"] != "dispatched":
+            current = task_attempt(task_id, host)
+            if current and current["id"] != dispatch:
+                save(terminal, None)
+                return
+            if successor := live_successor(dispatch, host):
+                save(terminal, None)
+                actions.append({"issue": number, "dispatch": dispatch, "superseded by": successor})
+                return
         usage = not crash and why != CHECKPOINT_HANDOFF
 
         def restart_evidence():

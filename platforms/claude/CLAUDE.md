@@ -8,10 +8,11 @@
   - UI and mock work: use `scout` only; make every edit yourself;
   - planner and orchestrator: use `scout` for every repo fact and keep only its `file:line` answer; write no code, so use neither `mechanic` nor `builder`.
 - Never fork a session into a subagent. A subagent's report is a claim: read the diff or re-run the command before relying on it.
-- Worker roles; the coordinator starts each with `orca orchestration worker-start --agent <a>
-  --model <m> --effort <e>` in the issue's worktree, on the account `seat.py start` chooses:
-  - coordinator = the Subaru bot (Codex) in Orca: starts issues from the GitHub Project, pairs
-    coder and reviewer, handles failures, handoffs and operator questions; writes no code;
+- Worker roles; the sweep and the orchestrator start each with `seat.py start` in the issue's
+  worktree, which picks the account. A coder's prompt loads the `worker` skill and a reviewer's
+  the `reviewer` skill:
+  - orchestrator = the dedicated session bound to the Run; it loads the `dev-auto` skill, answers
+    worker mail (questions, stuck workers, third FIX rulings, gates) and writes no code;
   - planner = `claude / claude-fable-5-2 / medium`; it works with the operator, runs `/expose`,
     then `brainstorm`, `grill`, `spec` and `tickets`, and writes issues titled `feature / lane`;
     it starts nothing and writes no code;
@@ -21,10 +22,12 @@
     - backend, hard: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium` (Astra runs only on the Pro Lite Codex account);
     - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
     - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
-    - non-UI reviewers are only these two (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
+    - non-UI reviewers, first choices (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-hydrogen-xhigh / xhigh`; which fallbacks are eligible, Claude Opus included, comes from the `hard_reviewer` and `reviewer` lists in `[chains]` of `~/.agents/skills/dev-auto/limits.toml`;
     - root cause or hard design: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium`;
-    - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude never reviews non-UI work;
+    - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude reviews non-UI work only as a `[chains]` fallback;
     - the Opus advisor is `{"advisorModel": "opus"}` in the worktree's `.claude/settings.local.json`;
+    - when a route's seat is full, `seat.py` falls back along the `[chains]` lists in
+      `~/.agents/skills/dev-auto/limits.toml`;
   - takeover = `claude / claude-fable-5-2 / low`, only for a hard issue whose coder still fails
     after one or two fix rounds: it replaces that coder and finishes from its handoff;
   - explorer, investigator, auditor and researcher = `grok / grok-4.7 / xhigh`, or
@@ -39,7 +42,7 @@
     - live docs and API research, library comparisons and spec drafts before implementation;
   - scouts = agent type `scout`, for single lookups and one-command checks inside a session.
 - Every issue except simple UI has a coder and a reviewer on the same machine and worktree; the
-  reviewer starts when the coder reports a pushed SHA with green task CI.
+  sweep starts the reviewer when the coder posts `Review request: <sha>` on a green task SHA.
 - Accounts: `~/.agents/skills/dev-auto/limits.toml` holds the operator's per-plan limits and
   `seat.py` applies them; accounts change only through `/handoff` and a fresh session. Message a
   worker only when it must act; broadcast nothing.

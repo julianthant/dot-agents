@@ -4,8 +4,8 @@
 
 - A ticket titled `<feature> / <lane>` works on branch `task/<feature>/<lane>`, created from
   `feature/<feature>`. No pull request is opened for a ticket.
-- A ticket with a reviewer merges only the SHA its latest `REVIEW VERDICT: PUSH <sha>` cleared
-  (`duo`). A merge or fix after that needs a new verdict.
+- A ticket with a reviewer merges only the SHA its latest `REVIEW VERDICT: PUSH <sha>` cleared.
+  A merge or fix after that needs a new verdict.
 - On that verdict the coder merges the SHA into `feature/<feature>` with `git merge --no-ff`,
   records the merge SHA on the ticket and closes it.
 - A ticket with `Reviewer: none` runs its focused checks, typecheck and lint, then merges its branch

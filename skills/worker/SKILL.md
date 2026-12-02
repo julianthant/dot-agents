@@ -1,11 +1,10 @@
 ---
 name: worker
 description: >-
-  Use this skill when you are the coder on a ticket whose body carries `Drive: worker`: it drives
-  that one ticket from start to auto-merge yourself, through the progress file, the Project card,
-  green task CI, a review request, FIX rounds, the merge gate and the PR. Not for reviewing a
-  ticket (reviewer), coordinating the fleet (dev-auto) or a ticket without the `Drive: worker`
-  line (roles/coder.md).
+  Use this skill when you are the coder on a fleet ticket: it drives that one ticket from start
+  to auto-merge yourself, through the progress file, the Project card, green task CI, a review
+  request, FIX rounds, the merge gate and the PR. Not for reviewing a ticket (reviewer) or
+  coordinating the fleet (dev-auto).
 ---
 
 # worker
@@ -101,6 +100,9 @@ inline. Fix what it finds, then push and wait for green again.
 
 ## Review request
 
+A ticket whose `Reviewer:` line is `none` (simple UI) gets no reviewer: skip this section and
+the FIX rounds, and go to Land with your green current head as the reviewed SHA.
+
 On a green SHA, set the card to **Reviewing** and post a comment containing only
 `Review request: <full sha>`. Record the SHA and comment URL in the progress file. If the
 comment result is ambiguous, read the issue comments to recover the URL. If you still
@@ -140,7 +142,8 @@ On FIX:
 
 ## Land
 
-On `REVIEW VERDICT: PUSH <sha>` for your current head:
+On `REVIEW VERDICT: PUSH <sha>` for your current head, or on a green current head when the
+ticket has `Reviewer: none`:
 1. If the issue's `Gate:` line names a gate, ask the orchestrator (see Questions) with what you
    would show for the copy proof, live dry run or operator preview. Wait for the reply and
    follow it before continuing.
@@ -158,7 +161,8 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
    - On a conflict (`mergeStateStatus` `DIRTY`), first turn auto-merge off with
      `gh pr merge <pr> --disable-auto`, then merge the base, push, wait for green and post a new
      `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
-     for that new SHA, through this section again.
+     for that new SHA, through this section again. With `Reviewer: none`, post no request: come
+     back through this section on the new green head.
    - Read required checks with
      `gh pr checks <pr> --required --json bucket,name,link`. If a required check fails,
      or the merge is still pending after 30 minutes, ask the orchestrator (see Questions)

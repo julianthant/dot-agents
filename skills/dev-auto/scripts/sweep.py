@@ -416,20 +416,15 @@ def overlap(left, right):
                for a in map(root, left) for b in map(root, right))
 
 
-CEILING = 1500  # lines per file; two live tickets never share a longer one (tickets skill, T3)
+CEILINGS = "tests/architecture/tooling/helpers/source-size-ceilings.json"
 
 
 def over_ceiling(repo_path, ref, paths):
-    """Files under the owned paths at ref with more than CEILING lines."""
-    found = subprocess.run(["git", "-C", str(repo_path), "grep", "-I", "-c", "", ref, "--", *paths],
-                           capture_output=True, text=True, timeout=90) if paths else None
-    if not found or found.returncode == 1:  # 1: no text file under the paths
+    """Owned files the repository's size guard lists at ref: the files over their ceiling (tickets skill, T3)."""
+    git = lambda *a: command("git", "-C", str(repo_path), *a)
+    if not paths or not git("ls-tree", "--name-only", ref, "--", CEILINGS).strip():
         return set()
-    if found.returncode:
-        raise OrcaError(f"git grep {ref} failed: {found.stderr.strip()[:300]}")
-    # Each line is `<ref>:<path>:<count>`; the empty pattern matches every line.
-    return {line[len(ref) + 1:].rpartition(":")[0] for line in found.stdout.splitlines()
-            if int(line.rpartition(":")[2]) > CEILING}
+    return {f for f in json.loads(git("show", f"{ref}:{CEILINGS}"))["files"] if overlap([f], paths)}
 
 
 def fill_plan(tickets, seat, issue=None):
@@ -3264,13 +3259,18 @@ def audit_tick(opts, checkouts, now=None):
     if not any(t["area"] == CLEANUP_AREA for t in tickets()):
         log("audit", f"skipped: no open issue in {CLEANUP_AREA}")
         return
-    checkout = next((c for c in checkouts if re.search(r"julianthant/hr-relay(?:\.git)?$", command(
-        "git", "-C", str(c), "remote", "get-url", "origin").strip())), None)
+    def origin(path):
+        try:
+            return command("git", "-C", str(path), "remote", "get-url", "origin").strip()
+        except OrcaError:
+            return ""
+    checkout = next((c for c in checkouts if re.search(r"julianthant/hr-relay(?:\.git)?$", origin(c))), None)
     if not checkout:
         raise OrcaError("audit needs an hr-relay checkout")
     command("git", "-C", str(checkout), "fetch", "--no-tags", "origin",
             "refs/heads/development:refs/remotes/origin/development")
-    areas = command("git", "-C", str(checkout), "ls-tree", "-d", "--name-only", "origin/development", "src/").split()
+    areas = [a.removeprefix("src/") for a in command(
+        "git", "-C", str(checkout), "ls-tree", "-d", "--name-only", "origin/development", "src/").split()]
     if not areas:
         raise OrcaError("audit found no directory under src/ on origin/development")
     date = time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -3282,8 +3282,8 @@ def audit_tick(opts, checkouts, now=None):
     except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
         raise OrcaError(f"audit account config: {e}") from None
     spec = (f"/goal Write deepening candidates for each area of hr-relay at origin/development. Load the codebase-design "
-            "skill and use its vocabulary (module, interface, depth, seam, adapter). For each area below, read it and "
-            f"write {out}/<area>.md, where <area> is the directory name, listing deepening candidates, largest files "
+            "skill and use its vocabulary (module, interface, depth, seam, adapter). For each area below, read src/<area> and "
+            f"write {out}/<area>.md, listing deepening candidates, largest files "
             f"first, each with its file and line count and the interface you would propose. Areas: {', '.join(areas)}. "
             "Change no repository files and open no issues or tickets: the operator picks from the files. "
             "Finish with worker_done naming the files you wrote.")

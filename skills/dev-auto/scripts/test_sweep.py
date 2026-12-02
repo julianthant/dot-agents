@@ -544,17 +544,22 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     check.assertIn('"issue": 41, "reason": "live #40 owns over-ceiling src/occupied/file"', output.getvalue())
     check.assertNotIn('"issue": 41, "repo"', output.getvalue())  # no "would start" line for it
 
-# The ceiling counts every line at the base ref, globs included; no file under the paths is no file over it.
+# The over-ceiling files are those the size guard lists at the base ref and the ticket owns, globs included.
 with TemporaryDirectory() as tmp:
     sh = lambda *a: subprocess.run(["git", *a], cwd=tmp, check=True, capture_output=True)
     sh("init", "--quiet")
-    for name, lines in (("src/a/long.ts", 1501), ("src/a/edge.ts", 1500), ("src/b/long.ts", 1501)):
-        (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
-        (Path(tmp) / name).write_text("\n" * lines)
+    (Path(tmp) / "README.md").write_text("x\n")
     sh("add", ".")
-    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "files")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "no guard")
+    check.assertEqual(sweep.over_ceiling(tmp, "HEAD", ["src/a/**"]), set())  # no size guard: nothing listed
+    guard = Path(tmp) / sweep.CEILINGS
+    guard.parent.mkdir(parents=True)
+    guard.write_text(json.dumps({"files": {"src/a/long.ts": 2338, "src/b/long.ts": 900}, "functions": {}}))
+    sh("add", ".")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "guard")
     check.assertEqual(sweep.over_ceiling(tmp, "HEAD", ["src/a/**"]), {"src/a/long.ts"})
     check.assertEqual(sweep.over_ceiling(tmp, "HEAD", ["src/c"]), set())
+    check.assertEqual(sweep.over_ceiling(tmp, "HEAD~1", ["src/a/**"]), set())
     with check.assertRaises(sweep.OrcaError):
         sweep.over_ceiling(tmp, "origin/missing", ["src"])
 
@@ -3346,7 +3351,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=lambda cfg, role, issue, host, route, **kw: (
         starts.append(dict(role=role, issue=issue, **kw)) or dict(dispatch="ctx_audit", route=route))))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
-    checkouts = [root / "dot-agents", root / "hr-relay"]
+    (root / "no-origin").mkdir()
+    sh("init", "--quiet", "no-origin")
+    checkouts = [root / "no-origin", root / "dot-agents", root / "hr-relay"]
     open_areas[:] = ["Foundation"]
     sweep.audit_tick(None, checkouts, NOW := 1_800_000_000)
     check.assertEqual(starts, [])
@@ -3359,7 +3366,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     out = root / "state/deepening/2027-01-15"
     check.assertTrue(out.is_dir())
     check.assertIn(f"write {out}/<area>.md", spec)
-    check.assertIn("Areas: src/backend, src/frontend.", spec)
+    check.assertIn("Areas: backend, frontend.", spec)
+    check.assertIn(f"read src/<area> and write {out}/<area>.md", spec)
     check.assertIn("open no issues or tickets", spec)
     check.assertEqual(worker[worker.index("--worktree") + 1], f"path:{root / 'hr-relay'}")
     sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600 - 1)

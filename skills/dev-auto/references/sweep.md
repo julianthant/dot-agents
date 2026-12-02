@@ -1,0 +1,41 @@
+# Fleet sweep
+
+The Mac LaunchAgent `com.relay.dev-auto` runs `sweep.py scheduled` every 180 seconds.
+It uses the existing Orca Run and its coordinator. If the coordinator is absent,
+a plain shell anchor holds the Run until the orchestrator binds it again.
+
+- **Start.** Read ticket readiness and occupied worktrees, claim a ready ticket,
+  and start its coder through `seat.py`. Claims enforce the Area and total ticket
+  limits. A lost launch receipt is reconciled against the same claim and request.
+- **Review.** Read the Reviewing card and the issue's `Review request: <sha>`.
+  Check task CI for the current branch head and start a reviewer in the coder's
+  worktree on a different model. The reviewer publishes and delivers the verdict.
+- **Watch.** Use Project Lease and execution-host evidence to restart a dead worker
+  in its worktree or nudge a live worker once. A second stop at the same branch
+  head goes to Needs you. A settled Handed off worker can resume from its
+  handoff and progress file.
+- **Cleanup.** Finish cleanup after a worker has exited when the closed issue,
+  merged PR, checkout, branch head and claim agree. Clear the card after cleanup
+  finishes.
+- **Full run and follow-ups.** Dispatch the development full workflow on its
+  existing schedule. Start a signal worker for a red full run the sweep
+  dispatched and start the retro worker once a week.
+
+The sweep retains one SQLite database, `starts.sqlite`, for pending review
+starts, coder models observed at green review requests, lease restart receipts
+and partial cleanup. The roadmap shows workers from Project Agent, Agent state
+and Lease. The scheduler keeps its existing lock, log and roadmap status paths.
+
+## Reinstall after merge
+
+On the Mac, the orchestrator unloads the existing LaunchAgent and reinstalls it
+from the merged checkout. Keep its Run, anchor, checkout arguments and account
+configuration. Use the same label and interval.
+
+```sh
+python3 skills/dev-auto/scripts/install_sweep.py --run <run> --anchor <anchor> \
+  --repo-path <first-checkout> --repo-path <second-checkout>
+```
+
+Look for the first `sweep end` line with an empty `errors` array in the existing
+`tick.log` and post that line on the cutover issue.

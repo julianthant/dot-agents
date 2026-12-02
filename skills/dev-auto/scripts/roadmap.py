@@ -1,7 +1,6 @@
 """Serve the roadmap and the shared GitHub snapshot."""
 from argparse import ArgumentParser, Namespace
 import datetime
-from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address, ip_network
@@ -9,17 +8,15 @@ import fcntl
 import json
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 import sys
 from threading import Event, Thread
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import github_poller
-import tick
+import sweep
 
 REPO = "julianthant/hr-relay"
-RUN = "run_c95eee175345"
 PR_FIELDS = """
   nodes {
     number title headRefName headRefOid autoMergeRequest { enabledAt } isDraft updatedAt
@@ -69,7 +66,7 @@ def github_query(query):
 
 
 def row(n):
-    it = next((i for i in n["projectItems"]["nodes"] if i["project"]["number"] == tick.PROJECT), {})
+    it = next((i for i in n["projectItems"]["nodes"] if i["project"]["number"] == sweep.PROJECT), {})
     v = lambda k: (it.get(k) or {}).get("name")
     s = n["subIssuesSummary"] or {}
     return dict(n=n["number"], t=n["title"], type=(n["issueType"] or {}).get("name"), open=n["state"] == "OPEN",
@@ -109,10 +106,10 @@ def pull_requests(query=None):
             "agentPrs": [pr(p) for p in data["agents"]["task"]["nodes"] if p["headRefName"].startswith("task/")]}
 
 
-REFUSED = (tick.OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired)
+REFUSED = (sweep.OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired)
 
 
-STATE = tick.SNAPSHOT.with_name("roadmap.json")
+STATE = sweep.SNAPSHOT.with_name("roadmap.json")
 
 
 def read_json(path, default):
@@ -135,7 +132,7 @@ def render(directory=None, *, state=None):
         refreshed = state is not None
         state = state if refreshed else read_json(STATE, {})
         state = {"pipeline": {}, **state}
-        snap = read_json(tick.SNAPSHOT, {"open": [], "closed": []})
+        snap = read_json(sweep.SNAPSHOT, {"open": [], "closed": []})
         data = build(snap, state, now_rows(snap, state))
         if refreshed:
             write_json(STATE, state)
@@ -145,7 +142,7 @@ def render(directory=None, *, state=None):
 
 
 def readiness(snap, heads):
-    tickets = tick.tickets(rows=snap["open"])
+    tickets = sweep.tickets(rows=snap["open"])
     decisions = {}
     home = Path.home()
     for name, checkout in (("hr-relay", home / "Projects/hr-relay"), ("dot-agents", home / ".agents")):
@@ -153,115 +150,23 @@ def readiness(snap, heads):
             continue
         args = Namespace(repo_path=checkout, dry_run=True, holds=None, issue=None)
         try:
-            decisions.update(tick.fill(args, issues=tickets, heads=heads, emit=lambda *_: None))
-        except (*REFUSED, sqlite3.Error) as e:
+            decisions.update(sweep.fill(args, issues=tickets, heads=heads, emit=lambda *_: None))
+        except REFUSED as e:
             print(f"roadmap {name} readiness: {e}", file=sys.stderr)
     return decisions
 
 
-def live_workers(numbers):
-    path = tick.SNAPSHOT.with_name("starts.sqlite")
-    if not path.is_file():
-        return {}, {}
-    reviews = {}
-    try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='reviews'").fetchone():
-                reviews = {n: json.loads(s) for n, s in db.execute("SELECT issue,state FROM reviews WHERE run=?", (RUN,))
-                           if n in numbers}
-    except (sqlite3.Error, ValueError) as e:
-        print(f"roadmap reviews: {e}", file=sys.stderr)
-
-    # Run-scoped reads work from launchd without a terminal or supervisor anchor.
-    try:
-        workers = {w["dispatchId"]: w for w in tick.fleet_workers(RUN)}
-        tasks = {t["id"]: t for t in tick.runtime("orchestration", "task-list", "--run", RUN, "--full")["tasks"]}
-    except REFUSED as e:
-        raise tick.OrcaError(f"roadmap worker inventory for {RUN}: {e}") from e
-
-    # Fleet summaries identify paired workers but omit the activity and attention projection.
-    for host in {tick.worker_host(w) for w in workers.values() if w.get("dispatchStatus") == "dispatched"
-                 and not w.get("projection")} - {"local"}:
-        try:
-            remote = tick.runtime("orchestration", "worker-list", "--run", RUN, "--on", host, "--full", "--limit", "100")
-            for w in remote["workers"]:
-                if w["dispatchId"] in workers:
-                    workers[w["dispatchId"]]["projection"] = w.get("projection")
-        except REFUSED as e:
-            print(f"roadmap paired workers: {e}", file=sys.stderr)
-
-    current = {}
-    for w in workers.values():
-        t = tasks.get(w.get("taskId"))
-        if not t:
+def card_workers(agent):
+    workers = []
+    for person in (agent or "").split(" · "):
+        body, _, seat = person.rpartition(" @")
+        role, _, route = (body or person).partition(" ")
+        if not role:
             continue
-        if w.get("dispatchStatus") != "dispatched" and worker_status(w) != "stopped":
-            continue
-        title = t.get("task_title") or ""
-        match = re.search(r"#(\d+)", title) or re.search(r"hr-relay ?#(\d+)", t.get("spec") or "")
-        if match and (n := int(match[1])) in numbers:
-            role = "reviewer" if re.match(r"^#\d+ reviewer\b", title) else "coder"
-            old = current.get((n, role))
-            if old is None or (old.get("dispatchStatus") != "dispatched" and w.get("dispatchStatus") == "dispatched"):
-                current[n, role] = w
-
-    for n, s in reviews.items():
-        for role, dispatch in (("coder", s.get("coder")), ("reviewer", (s.get("reviewer") or {}).get("dispatch"))):
-            w = workers.get(dispatch)
-            if w and (w.get("dispatchStatus") == "dispatched" or (n, role) not in current):
-                current[n, role] = w
-
-    active = {f"dispatch:{w['dispatchId']}": w for w in current.values() if w.get("dispatchStatus") == "dispatched"}
-    if active:
-        try:
-            mail = tick.runtime("orchestration", "inbox", "--run", RUN, "--limit", "500", "--full")["messages"]
-        except REFUSED as e:
-            print(f"roadmap worker questions: {e}", file=sys.stderr)
-            mail = []
-        replies = {(m["thread_id"], m.get("to_handle")) for m in mail if m["type"] == "status" and m.get("thread_id")}
-        questions = {}
-        for m in mail:
-            sender = m.get("from_handle")
-            thread = m.get("thread_id") or m.get("id")
-            if m["type"] == "question" and sender in active and (thread, sender) not in replies:
-                questions.setdefault(sender, set()).add(thread)
-        for sender, threads in questions.items():
-            worker = active[sender]
-            # Only consult mail when the question could change the projected status.
-            if worker_status(worker) not in ("worker state unavailable", "idle"):
-                continue
-            try:
-                inbox = tick.runtime("orchestration", "inbox", "--terminal", sender, "--limit", "500", "--full")["messages"]
-                threads.difference_update(m["thread_id"] for m in inbox if m["type"] == "status"
-                                          and m.get("to_handle") == sender and m.get("thread_id"))
-            except REFUSED as e:
-                print(f"roadmap worker question replies: {e}", file=sys.stderr)
-            if threads:
-                worker["operatorQuestion"] = True
-    return reviews, current
-
-
-def worker_status(worker):
-    projection = worker.get("projection") or {}
-    if worker.get("workerState") in ("failed", "stopped", "abandoned") or worker.get("dispatchStatus") == "failed":
-        return "stopped"
-    if worker.get("dispatchStatus") == "completed":
-        return "finished"
-    if (projection.get("liveness") or {}).get("verdict") == "exited":
-        return "stopped"
-    attention = (projection.get("attention") or {}).get("categories", [])
-    activity = (projection.get("stage") or {}).get("activity")
-    if {"input", "approval"}.intersection(attention) or activity == "waiting" or worker.get("operatorQuestion"):
-        return "needs you"
-    if activity == "working":
-        return "working"
-    # A live pane whose turn ended (also how a worker resumed after an Orca restart reads) waits for the tick.
-    if activity == "done" and (projection.get("liveness") or {}).get("verdict") == "live":
-        return "idle"
-    return "worker state unavailable"
-
-
-QUIET = ("finished", "no worker", "idle")  # the ticket, not the worker, says what happens next
+        parts = route.split()[0].split("/") if route.split() else []
+        model = parts[1] if len(parts) > 1 else next(iter(parts), None)
+        workers.append(dict(role=role, model=model, host=f"seat {seat}" if seat else "host unknown"))
+    return workers
 
 
 def branch_heads():
@@ -273,77 +178,75 @@ def branch_heads():
             heads[name] = {ref.removeprefix("refs/heads/"): sha
                            for sha, ref in (line.split() for line in refs.splitlines())}
         except (OSError, ValueError, subprocess.SubprocessError) as e:
-            raise tick.OrcaError(f"roadmap {name} task heads: {e}") from e
+            raise sweep.OrcaError(f"roadmap {name} task heads: {e}") from e
     return heads
 
 
 def now_rows(snap, state):
-    tickets = [t for t in tick.tickets(rows=snap["open"]) if t["kind"] in ("Task", "Bug")]
-    reviews, workers = live_workers({t["number"] for t in tickets})
+    tickets = [t for t in sweep.tickets(rows=snap["open"]) if t["kind"] in ("Task", "Bug")]
     heads = state.get("heads", {})
     pipeline = state["pipeline"]
     pr_groups = {"hr-relay": pipeline.get("devPrs", []), "dot-agents": pipeline.get("agentPrs", [])}
     rows = {}
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     for t in tickets:
-        n, repo, branch = t["number"], t["repo"], t["branch"]
-        review = reviews.get(n, {})
-        reviewed, phase = review.get("sha"), review.get("stage")
+        n, repo, branch, phase = t["number"], t["repo"], t["branch"], t["stage"]
         pr = next((p for p in pr_groups[repo] if n in p["issues"] or p["head"] == branch), None)
-        coder, reviewer = workers.get((n, "coder")), workers.get((n, "reviewer"))
         head = heads.get(repo, {}).get(branch)
-        if not (pr or review or coder or reviewer or head):
+        who = card_workers(t["agent"])
+        if phase != "Reviewing":
+            who = [worker for worker in who if worker["role"] != "reviewer"]
+        if not (pr or who or head or phase not in (None, "Queued")):
             continue
 
-        active = lambda w: w and w.get("dispatchStatus") == "dispatched"
-        named = ("reviewer", "coder") if phase == "Reviewing" else ("coder", "reviewer")
-        candidates = [(role, workers[n, role]) for role in named if (n, role) in workers]
-        current = [pair for pair in candidates if active(pair[1])] or candidates[:1]
-        who = []
-        for role, worker in current:
-            projection = worker.get("projection") or {}
-            host = tick.worker_host(worker)
-            who.append(dict(role=role, host={"local": "Mac", "Juzzark-WSL": "WSL"}.get(host, host),
-                            model=(projection.get("provider") or {}).get("model") or (review.get("model") if role == "coder" else None)))
-        statuses = [worker_status(worker) for _, worker in current]
-        status = "needs you" if phase == "Needs you" or "needs you" in statuses else next(iter(statuses), "no worker")
-        warning = status in ("stopped", "worker state unavailable")
+        lease = t.get("lease")
+        expired = lease is not None and now - lease > sweep.LEASE_SECONDS
+        warning = expired and bool(who)
+        if phase == "Needs you":
+            status = "needs you"
+        elif phase == "Handed off":
+            status = "handed off"
+        elif warning:
+            status = "lease expired"
+        elif who and lease is not None:
+            status = "working"
+        elif who:
+            status = "awaiting lease"
+        else:
+            status = "no worker"
+        quiet = status in ("working", "awaiting lease", "no worker")
 
         run = state.get("task_runs", {}).get(repo, {}).get(branch)
         run = run if head and run and run["head_sha"] == head else None
         ci_complete = run is not None and run["status"] == "completed"
         ci_failed = ci_complete and run["conclusion"] != "success"
         pr_failed = pr is not None and pr["checks"] == "failing"
-        if pr:
+        if pr or phase == "Merging":
             stage = 3
             if pr_failed:
                 warning = True
-                status = "PR checks failing" if status in QUIET else status + " · PR checks failing"
-            elif status in QUIET:
-                status = "PR checks running" if pr["checks"] == "running" else "PR checks green"
-        elif head and head == reviewed and phase == "Merging":
-            stage = 3
-            if status in QUIET:
-                status = "waiting for PR"
+                status = "PR checks failing" if quiet else status + " · PR checks failing"
+            elif quiet:
+                status = ("PR checks " + pr["checks"]) if pr else "waiting for PR"
         elif phase == "Needs you":
-            # The row is held for the operator after its push: the card stays at Review whatever task CI shows.
             stage = 2
             if ci_failed:
                 warning = True
                 status += " · CI failed"
         elif ci_complete and not ci_failed:
             stage = 0 if phase == "Fixing" else 2
-            if stage == 2 and status in QUIET:
+            if stage == 2 and quiet and not any(w["role"] == "reviewer" for w in who):
                 status = "waiting for review"
-        elif head and not (phase == "Fixing" and reviewed == head and (status == "working" or not ci_failed)):
+        elif head or phase == "CI running":
             stage = 1
             if ci_failed:
                 warning = True
-                status = "CI failed" if status in QUIET else status + " · CI failed"
-            elif status in QUIET:
+                status = "CI failed" if quiet else status + " · CI failed"
+            elif quiet:
                 status = "CI running" if run else "waiting for CI"
         else:
-            stage = 0
-        if t["blockers"] and all(worker_status(worker) in ("stopped", "finished", "idle") for _, worker in candidates):
+            stage = 2 if phase == "Reviewing" else 0
+        if t["blockers"] and status != "needs you" and (phase in ("Merging", "Handed off") or not who or expired):
             status = "parked on " + ", ".join(f"#{blocker}" for blocker in t["blockers"])
             warning = ci_failed or pr_failed
             if ci_failed:
@@ -363,7 +266,7 @@ def stamp():
 
 
 def build(snap, state, live):
-    issues = sorted(snap["open"], key=lambda n: n["updatedAt"], reverse=True) + snap["closed"][:tick.CLOSED_KEPT]
+    issues = sorted(snap["open"], key=lambda n: n["updatedAt"], reverse=True) + snap["closed"][:sweep.CLOSED_KEPT]
     rows = [row(n) for n in issues]
     decisions = state.get("readiness", {})
     for r in rows:
@@ -373,10 +276,10 @@ def build(snap, state, live):
             r.update(ready=reason is None, holdReason=reason)
     areas = state.get("areas")
     if areas is None:
-        areas = area_names(read_json(tick.PROJECT_CACHE, {}))
-    last_tick = read_json(tick.SNAPSHOT.with_name("tick.json"), None)
+        areas = area_names(read_json(sweep.PROJECT_CACHE, {}))
+    last_sweep = read_json(sweep.SNAPSHOT.with_name("sweep.json"), None)
     return {"generated": stamp(), "githubFetchedAt": state.get("githubFetchedAt"), "areas": areas,
-            "milestones": state.get("milestones", []), "issues": rows, "pipeline": state["pipeline"], "tick": last_tick}
+            "milestones": state.get("milestones", []), "issues": rows, "pipeline": state["pipeline"], "tick": last_sweep}
 
 
 def pipeline(poller):
@@ -406,15 +309,15 @@ def project(query):
 
 def poll_project(poller):
     meta = project(poller.graphql.query)
-    tick.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    write_json(tick.PROJECT_CACHE, meta)
+    sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    write_json(sweep.PROJECT_CACHE, meta)
     poller.set("project", meta)
 
 
 def poll_issues(poller):
-    snap = tick.refresh_snapshot(poller.graphql.query)
+    snap = sweep.refresh_snapshot(poller.graphql.query)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
-    agents = tick.issue_nodes("OPEN", query=lambda query, *args:
+    agents = sweep.issue_nodes("OPEN", query=lambda query, *args:
                               poller.graphql.query(query.replace('name:"hr-relay"', 'name:"dot-agents"', 1), *args))
     poller.set("agent-issues", agents)
 
@@ -427,8 +330,8 @@ def executed_full_run(poller):
     root = f"repos/{github_poller.OWNER}/hr-relay/actions"
     pending = 0
     try:
-        listing = poller.demand_sample(f"{root}/workflows/{tick.FULL_RUN_WORKFLOW}/runs?"
-                                       f"branch={tick.FULL_RUN_BRANCH}&per_page=100").data
+        listing = poller.demand_sample(f"{root}/workflows/{sweep.FULL_RUN_WORKFLOW}/runs?"
+                                       f"branch={sweep.FULL_RUN_BRANCH}&per_page=100").data
         for run in sorted(github_poller.runs(listing) if listing else (), key=github_poller.run_order, reverse=True):
             if run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed":
                 continue
@@ -451,7 +354,7 @@ def executed_full_run(poller):
 
 
 def publish_board(poller, directory):
-    snap = read_json(tick.SNAPSHOT, {"open": [], "closed": []})
+    snap = read_json(sweep.SNAPSHOT, {"open": [], "closed": []})
     samples = poller.samples.copy()
     pages = poller.pages.copy()
     now = poller.clock()
@@ -521,7 +424,7 @@ def make_server(directory, bind, port, poller=None):
                 return self.send_json(poller.status())
             if source == "run":
                 try:
-                    return self.send_json(github_poller.read_run(tick.SNAPSHOT.with_name("run.json")))
+                    return self.send_json(github_poller.read_run(sweep.SNAPSHOT.with_name("run.json")))
                 except github_poller.Unavailable as e:
                     return self.send_json({"error": str(e)}, 503)
             if source == "data.json":
@@ -530,7 +433,7 @@ def make_server(directory, bind, port, poller=None):
                     data = {"issues": [], "githubFetchedAt": None}
                 return self.send_json({**data, "githubStatus": poller.status()})
             if source == "issues":
-                snap = read_json(tick.SNAPSHOT, None)
+                snap = read_json(sweep.SNAPSHOT, None)
                 if snap is not None:
                     data = snap
                     if number := query.get("number"):

@@ -898,7 +898,7 @@ def main(argv=None):
         return 0 if ready and seat else 1
     if args.issue < 1:
         p.error("--issue needs a positive issue number")
-    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, project_meta,
+    from sweep import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, project_meta,
                       recorded_coder_models, review_route, runtime, section, ui_advisor_route)
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
@@ -960,7 +960,8 @@ def main(argv=None):
             worker_args.extend(("--" + flag, value))
     if not args.task:
         worker_args.extend(("--task-title", f"#{args.issue} {args.role}"))
-        spec = f"Work as the {args.role} for issue #{args.issue}. Read the issue and follow its brief."
+        role_line = {"coder": "Role: load the worker skill.\n", "reviewer": "Role: load the reviewer skill.\n"}
+        spec = role_line.get(args.role, "") + f"Work as the {args.role} for issue {repo}#{args.issue}. Read the issue and follow its brief."
         if args.role == "coder":
             # The worker checks the claim its brief names before it starts.
             if args.spec_file:

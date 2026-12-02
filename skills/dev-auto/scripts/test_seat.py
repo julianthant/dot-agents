@@ -91,8 +91,8 @@ with TemporaryDirectory() as temp:
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
-          patch("tick.project_meta", return_value={"id": "project"}),
-          patch("tick.ORCA", "orca"), patch.dict(os.environ, caller),
+          patch("sweep.project_meta", return_value={"id": "project"}),
+          patch("sweep.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
         rate_file.write_text(json.dumps({"saved_at": 2, "rate_limits": {"five_hour": {"used_percentage": 5}}}))
@@ -189,7 +189,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
 import fcntl
 import threading
 from concurrent.futures import ThreadPoolExecutor
-import tick
+import sweep
 
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
     pick.HOLDS.write_text('{"dead":{"host":"local"},"remote":{"host":"other"}}')
@@ -210,7 +210,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
                     pass
             fleet = pool.submit(pick.record_hold, dict(terminal="fleet", account="a", label="a",
                                 route=("codex", M, "medium"), time=0, holds=pick.HOLDS))
-            fill = pool.submit(tick.record_hold, dict(terminal="fill", account="a", label="a",
+            fill = pool.submit(sweep.record_hold, dict(terminal="fill", account="a", label="a",
                                route=("codex", M, "medium", None), time=0, holds=str(pick.HOLDS)))
         finally:
             resume.set()
@@ -324,7 +324,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
         with (patch.object(pick.account_usage, "load_config", return_value=cfg),
               patch.object(pick, "STATE", Path(temp)),
               patch.object(pick, "live_handles", return_value=set()),
-              patch("tick.runtime", return_value={"dispatchId": "ctx", "effects": [
+              patch("sweep.runtime", return_value={"dispatchId": "ctx", "effects": [
                   {"kind": "terminal", "role": "agent", "id": "cursor-worker"}]}) as orca,
               redirect_stdout(io.StringIO()) as out):
             assert pick.main(["start", "--role", "research", "--issue", "42", "--host", "local",
@@ -417,7 +417,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
     route = ("codex", "gpt-6.2-astra", "medium")
     selected = "previous"
     calls = []
-    lost = tick.OrcaError("start receipt lost")
+    lost = sweep.OrcaError("start receipt lost")
     lost.request_id = "request"
 
     def replay_runtime(*args):
@@ -435,7 +435,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
         return {"dispatchId": "ctx", "effects": [{"kind": "terminal", "role": "agent", "id": "term"}]}
 
     worker_args = ("--task", "retry-task")
-    with TestCase().assertRaisesRegex(tick.OrcaError, "start receipt lost"):
+    with TestCase().assertRaisesRegex(sweep.OrcaError, "start receipt lost"):
         pick.start({"account": [dict(cfg["account"][0], host="local")]}, "reviewer", 3, "local", route,
                          runtime=replay_runtime, worker_args=worker_args)
     calls.clear()
@@ -481,7 +481,7 @@ for status in ("failed", "dispatched"):
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch.object(pick, "windows", return_value=(0, 0)),
               patch.object(pick.account_usage, "load_config", return_value=cfg),
-              patch("tick.project_meta", return_value={"id": "project"}),
+              patch("sweep.project_meta", return_value={"id": "project"}),
               patch.object(pick.subprocess, "run", side_effect=restart_orca), patch.object(pick, "checkout_git"),
               patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
@@ -536,23 +536,17 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
         if live:
             assert "3 of 3 sessions" in receipt["fallback"], receipt
 
-# #89: a manual reviewer avoids only models recorded at a coder's green report. A fill start's review row,
-# a hand `start --role coder`, the card's Agent text and the Coder: line all name Opus here, yet none excludes it.
+# #89: only a model observed at a green review request is excluded by a manual reviewer start.
 import sqlite3
-import tick
 for recorded in (False, True):
     with TemporaryDirectory() as temp:
         root = Path(temp)
         body = "Coder: claude / claude-opus-5-5 / medium\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
         item = {"id": "card", "project": {"id": "project"},
                 "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
-        with sqlite3.connect(root / "starts.sqlite") as db, patch.object(tick, "record_hold"):
-            tick.record_fill_worker(db, 57, {"run": "run", "dispatch": "ctx", "terminal": "pane", "label": "seat",
-                                             "holds": "holds.json", "repo": "julianthant/hr-relay",
-                                             "route": ("claude", "claude-opus-5-5", "medium", None)}, "/tree")
+        with sqlite3.connect(root / "starts.sqlite") as db:
             if recorded:
-                with db:
-                    tick.remember_coder_models(db, "julianthant/hr-relay", 57, None, "claude-opus-5-5")
+                sweep.remember_coder_models(db, "julianthant/hr-relay", 57, "claude-opus-5-5")
         expected = ("codex", "gpt-6.2-astra", "medium") if recorded else ("claude", "claude-opus-5-5", "medium")
         edits = []
         def gh(*args):
@@ -575,8 +569,8 @@ for recorded in (False, True):
             return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
 
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
-              patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
-              patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
+              patch.object(pick, "live_handles", return_value=set()), patch("sweep.runtime", side_effect=launch),
+              patch("sweep.command", side_effect=gh), patch("sweep.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
               patch.object(pick.account_usage, "load_config", return_value={}),
               patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
               patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
@@ -793,7 +787,7 @@ with TemporaryDirectory() as temp:
     card = {"data": {"repository": {"issue": {"projectItems": {"nodes": [
         {"id": "card", "project": {"id": "project"}, "area": {"name": "fleet"}}]}}}}}
     with (patch.object(pick, "checkout_git", return_value=git), patch.object(pick, "list_open_issues", OPEN),
-          patch("tick.command", side_effect=lambda *a: json.dumps(card)), patch("tick.project_meta", return_value={"id": "project"}),
+          patch("sweep.command", side_effect=lambda *a: json.dumps(card)), patch("sweep.project_meta", return_value={"id": "project"}),
           patch.object(pick.account_usage, "load_config", return_value={}),
           redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
         assert pick.main(["claim", "--issue", "58"]) == 1, (out.getvalue(), err.getvalue())
@@ -811,8 +805,8 @@ with TemporaryDirectory() as temp:
     with (patch.object(pick, "checkout_git", return_value=git),
           patch.object(pick, "start", side_effect=lambda *a, **k: starts.append(k) or {
               "label": "seat", "route": ("codex", "gpt-6.2-sol", "high"), "dispatch": "d", "terminal": "t"}),
-          patch("tick.runtime", return_value=tasks), patch("tick.project_meta", return_value={"id": "project"}),
-          patch("tick.command", side_effect=lambda *a: json.dumps(card) if a[:3] == ("gh", "api", "graphql") else "Tier: backend"),
+          patch("sweep.runtime", return_value=tasks), patch("sweep.project_meta", return_value={"id": "project"}),
+          patch("sweep.command", side_effect=lambda *a: json.dumps(card) if a[:3] == ("gh", "api", "graphql") else "Tier: backend"),
           patch.object(pick.account_usage, "load_config", return_value={}),
           patch.object(pick, "STATE", root), redirect_stdout(io.StringIO())):
         coder = ["start", "--role", "coder", "--issue", "58", "--host", "local", "--route", "codex/gpt-6.2-sol/high"]

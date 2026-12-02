@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, TextTestRunner, defaultTestLoader
 from unittest.mock import Mock, patch
 
-import tick
+import sweep
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "retro" / "scripts"))
 import retro  # noqa: E402
@@ -35,14 +35,14 @@ class WeeklyRetro(TestCase):
             return dict(label="Seat", route=route, dispatch="ctx_retro", terminal="term_retro")
 
         opts = argparse.Namespace(anchor="term_anchor", run="run_fleet")
-        with (patch.object(tick, "RETRO_STAMP", self.root / "retro.json"),
-              patch.object(tick, "supervisor", self.supervisor),
-              patch.object(tick.fleet_seat, "start", side_effect=start),
-              patch.object(tick.fleet_seat.account_usage, "load_config", side_effect=self.load_config),
+        with (patch.object(sweep, "RETRO_STAMP", self.root / "retro.json"),
+              patch.object(sweep, "supervisor", self.supervisor),
+              patch.object(sweep.fleet_seat, "start", side_effect=start),
+              patch.object(sweep.fleet_seat.account_usage, "load_config", side_effect=self.load_config),
               redirect_stdout(io.StringIO())):
             try:
-                tick.retro_tick(opts, self.root / "hr-relay", now)
-            except (tick.OrcaError, tick.fleet_seat.NoSeat) as e:
+                sweep.retro_tick(opts, self.root / "hr-relay", now)
+            except (sweep.OrcaError, sweep.fleet_seat.NoSeat) as e:
                 self.caught = e  # scheduled_tick logs a failed step and runs the next one
 
     def load_config(self):
@@ -59,7 +59,7 @@ class WeeklyRetro(TestCase):
         self.assertEqual(len(self.starts), 1)
         start = self.starts[0]
         self.assertEqual((start["role"], start["issue"], start["host"]), ("research", None, "local"))
-        self.assertEqual(start["route"], tuple(tick.fleet_seat.LIM["chains"]["loop_worker"][0].split("/")))
+        self.assertEqual(start["route"], tuple(sweep.fleet_seat.LIM["chains"]["loop_worker"][0].split("/")))
         args = start["worker_args"]
         self.assertIn("retro skill", args[args.index("--spec") + 1])
         self.assertTrue(args[args.index("--task-title") + 1].startswith("retro "))
@@ -70,7 +70,7 @@ class WeeklyRetro(TestCase):
         self.assertEqual(len(self.starts), 2)
 
     def test_refused_start_retries_next_sweep(self):
-        for error in (tick.fleet_seat.NoSeat(["busy"]), tick.StartNotApplied("refused")):
+        for error in (sweep.fleet_seat.NoSeat(["busy"]), sweep.StartNotApplied("refused")):
             self.fail = error
             self.tick(NOW)
         self.tick(NOW + 180)
@@ -97,11 +97,11 @@ class WeeklyRetro(TestCase):
         self.assertEqual(len(self.starts), 1)
 
     def test_supervisor_failure_keeps_the_week(self):
-        with (patch.object(tick, "RETRO_STAMP", self.root / "retro.json"),
-              patch.object(tick, "supervisor", side_effect=tick.OrcaError("no anchor")),
-              patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
-              redirect_stdout(io.StringIO()), self.assertRaises(tick.OrcaError)):
-            tick.retro_tick(argparse.Namespace(), self.root, NOW)
+        with (patch.object(sweep, "RETRO_STAMP", self.root / "retro.json"),
+              patch.object(sweep, "supervisor", side_effect=sweep.OrcaError("no anchor")),
+              patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}),
+              redirect_stdout(io.StringIO()), self.assertRaises(sweep.OrcaError)):
+            sweep.retro_tick(argparse.Namespace(), self.root, NOW)
         self.tick(NOW + 180)
         self.assertEqual(len(self.starts), 1)
 

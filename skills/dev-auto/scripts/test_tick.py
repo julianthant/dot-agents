@@ -2357,11 +2357,16 @@ with sqlite3.connect(":memory:") as db:
 def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncertain=False, remote_race=False,
                   released_projection=False, release_race=False,
                   release_unknown=False, ticks=1, card_fails=False, send_lost=False, rewritten=False, pre_upgrade=None,
-                  rollback=False, remote_worker=False, request_ids=False):
+                  rollback=False, remote_worker=False, request_ids=False, pilot_liveness=None,
+                  claim_failure=None, comment_lost=False, legacy_claim=False, worker_revived=False, pilot_settled=False):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
     ref = "refs/heads/" + branch
+    claim_ref, claim_sha = "refs/claims/41", "b" * 40
+    origin = "https://github.com/julianthant/dot-agents.git"
+    issue_repo = "dot-agents" if pilot_liveness else "hr-relay"
+    claim_remote = f"https://github.com/julianthant/{issue_repo}.git"
     worktree = "repo::" + path
     holds = root / "holds.json"
     handles = {"term_coder", "term_reviewer"}
@@ -2374,12 +2379,19 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
     issue = dict(issue_row(41, "dev-auto / example", f"Branch: dot-agents `{branch}`"), state="CLOSED",
                  projectItems={"totalCount": 1, "nodes": [card]},
                  closedByPullRequestsReferences={"totalCount": int(merged), "nodes": [pr] if merged else []})
+    if pilot_liveness:
+        issue["body"] += "\nDrive: worker"
     # Projected fields from the #551 worker-list and worker-show receipts.
     workers = [dict(dispatchId=dispatch, runId="run", taskId=dispatch + "-task", agentTerminalHandle=terminal if owns else None,
                     dispatchStatus="completed", projection={"workspace": {"id": worktree}, "host": {"kind": "local"}})
                for dispatch, terminal, owns in (("ctx_merge", "term_coder", True),
                                                 ("ctx_review", "term_reviewer", True),
                                                 ("ctx_initial", "term_coder", False))]
+    if pilot_liveness:
+        if pilot_liveness == "exited" and not pilot_settled:
+            workers[0]["dispatchStatus"] = "dispatched"
+        workers[0]["projection"]["liveness"] = {"verdict": pilot_liveness}
+        workers[1]["terminalState"] = "released"
     if released_projection:
         workers[1]["terminalState"] = "released"
     if remote_worker:
@@ -2401,29 +2413,59 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
     applied = {}  # Orca's recorded send results by request id
     local_ref = sha
     remote_present = remote_race
+    claim_tip = claim_sha if pilot_liveness or legacy_claim else None
+    claim_pushes = 0
+    comments = []
     pending = "held\nOriginal body:\nkept" if pre_upgrade == "original" else None  # a reason with the wrapper's line
 
     def cli(*args):
-        nonlocal local_ref, remote_present
+        nonlocal local_ref, remote_present, claim_tip, claim_pushes
         events.append(args)
         if args[:2] == ("gh", "api"):
+            if args[2] == "--paginate":
+                assert args[3:] == ("--slurp", "repos/julianthant/dot-agents/issues/41/comments")
+                return json.dumps([comments])
+            if args[-1] == "states=CLOSED":
+                assert 'name:"dot-agents"' in args[4]
+                return issue_page([issue] if pilot_liveness else [])
             assert args[-2:] == ("-F", "number=41"), args
+            assert args[-3] == f"repo={issue_repo}"
             return json.dumps({"data": {"repository": {"issue": issue}}})
+        if args[:3] == ("gh", "issue", "comment"):
+            assert args[3:] == ("41", "-R", "julianthant/dot-agents", "--body", "Close finished by sweep")
+            comments.append({"body": args[-1]})
+            if comment_lost:
+                raise tick.OrcaError("comment reply lost")
+            return ""
         if args[0] == "gh":
             assert args[1:3] == ("project", "item-edit")
             if card_fails and sum(e[:3] == ("gh", "project", "item-edit") for e in events) == 1:
                 raise tick.OrcaError("Project unavailable")
             return ""
         if args[3:5] == ("remote", "get-url"):
-            return "https://github.com/julianthant/dot-agents.git\n"
+            return origin + "\n"
         if args[3:5] == ("worktree", "list"):
             return f"worktree {root}\0HEAD {sha}\0branch refs/heads/main\0\0" + (
                 f"worktree {path}\0HEAD {sha}\0branch {ref}\0\0" if present else "")
         if args[3] == "status":
             return "?? notes.txt\n" if dirty else ""
         if args[3] == "ls-remote":
+            if args[-1] == claim_ref:
+                assert args[4] == claim_remote
+                return f"{claim_tip}\t{claim_ref}\n" if claim_tip else ""
             return f"{sha}\t{ref}\n" if remote_present else ""
         if args[3] == "push":
+            if args[-1] == ":" + claim_ref:
+                assert not present and claim_tip == claim_sha
+                assert args[4:] == ("--quiet", f"--force-with-lease={claim_ref}:{claim_sha}", claim_remote, ":" + claim_ref)
+                claim_pushes += 1
+                if claim_failure == "retry" and claim_pushes == 1:
+                    raise tick.OrcaError("claim push unavailable")
+                if claim_failure == "race":
+                    claim_tip = "c" * 40
+                    raise tick.OrcaError("stale claim lease")
+                claim_tip = None
+                return ""
             assert remote_race and not present
             assert args[4:] == (f"--force-with-lease={ref}:{sha}", "origin", ":" + ref)
             remote_present = False  # GitHub deletes the branch between lookup and deletion.
@@ -2448,18 +2490,28 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         if args[:2] == ("worktree", "list"):
             return {"truncated": False, "worktrees": [tree] if present else []}
         if args[:2] == ("orchestration", "worker-list"):
+            if pilot_liveness and not present:
+                return {"workers": [], "page": {"hasMore": False, "nextCursor": None}}
             if "--cursor" in args:
                 return {"workers": workers[2:], "page": {"hasMore": False, "nextCursor": None}}
             return {"workers": workers[:2], "page": {"hasMore": True, "nextCursor": "recorded-cursor"}}
+        if args[:2] == ("orchestration", "task-list"):
+            return {"tasks": [{"id": "ctx_merge-task", "spec":
+                    f"Claim: julianthant/{issue_repo} {claim_ref} {claim_sha}"}] if claim_tip else []}
         if args[:2] == ("orchestration", "worker-show"):
             worker = next(w for w in workers if w["dispatchId"] == args[3])
             terminal = worker["agentTerminalHandle"] or "term_coder"
             status = "dispatched" if release_race and args[3] == "ctx_review" else worker["dispatchStatus"]
             return {"dispatch": {"id": args[3], "runId": "run", "taskId": worker["taskId"],
                                  "assigneeHandle": terminal, "status": status},
+                    "projection": {"liveness": {"verdict": "live" if worker_revived else pilot_liveness}},
                     "worker": {"dispatchId": args[3], "worktreeId": worktree, "effects": [
                         {"kind": "terminal", "role": "agent", "action": "reused", "id": terminal}]}}
+        if args[:2] == ("orchestration", "worker-stop"):
+            assert args[3] == "ctx_merge" and pilot_liveness == "exited" and not worker_revived
+            return {"dispatchId": args[3], "processAction": "closed_agent_terminal"}
         if args[:2] == ("orchestration", "worker-release"):
+            assert not (pilot_liveness and not pilot_settled and args[3] == "ctx_merge")
             if release_uncertain and args[3] == "ctx_review":
                 # Orca stamps every refused call with a fresh request id (#1066: 156 notices for one state).
                 return {"state": "release_pending",
@@ -2498,10 +2550,11 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
 
     actor = ["--from", "term_anchor", "--run", "run"] if ticks > 1 else []
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
+            patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(tick, "supervisor", return_value=(actor, "run")), \
             patch.object(tick, "project_fields", return_value=("project", [("status", "progress"),
                          ("stage", "coding"), ("agent", None)], ("stage", "needs"))), \
-            patch.object(tick.github_poller, "read", return_value={"closed": [issue]}), \
+            patch.object(tick.github_poller, "read", return_value={"closed": [] if pilot_liveness else [issue]}), \
             patch.object(tick, "runtime", side_effect=orca), patch.object(tick, "command", side_effect=cli), \
             redirect_stdout(io.StringIO()) as output:
         if pre_upgrade:
@@ -2540,6 +2593,28 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
             tick.close_tick(args, db)
         notice = db.execute("SELECT sent,carded,request FROM close_notice LEFT JOIN close_request USING (run,issue,reason)"
                             " WHERE run='run' AND issue=41").fetchone()
+    if pilot_liveness in ("live", "unverifiable") or worker_revived:
+        assert not any(e[:2] in (REL, RM, ("orchestration", "worker-stop"))
+                       or e[:3] == ("gh", "project", "item-edit") for e in events)
+        assert present and local_ref == sha and claim_tip == claim_sha and not mailbox and not comments
+        return
+    if pilot_liveness:
+        assert not present and not local_ref
+        assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == (
+            [] if pilot_settled else ["ctx_merge"])
+        assert [event[3] for event in events if event[:2] == REL] == (
+            ["ctx_merge", "ctx_initial"] if pilot_settled else ["ctx_initial"])
+        edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
+        blocked = [("stage", "--single-select-option-id", "needs")]
+        if claim_failure == "race":
+            assert claim_tip == "c" * 40 and claim_pushes == 1 and not comments
+            assert edits == blocked * ticks
+        else:
+            assert claim_tip is None and claim_pushes == (2 if claim_failure == "retry" else 1)
+            assert comments == [{"body": "Close finished by sweep"}]
+            assert edits == (blocked if claim_failure or comment_lost else []) + [
+                ("--field-id", "agent", "--clear"), ("--field-id", "stage", "--clear")]
+        return
     expected_releases = ["ctx_merge", "ctx_initial"] if released_projection or release_race else [
         "ctx_merge", "ctx_review", "ctx_initial"]
     assert [event[3] for event in events if event[:2] == REL] == expected_releases * (ticks + rollback)
@@ -2551,7 +2626,9 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
     if merged and not dirty and not refused and not release_uncertain and not release_race:
         assert not present and not local_ref
         assert edits == [("--field-id", "agent", "--clear"), ("--field-id", "stage", "--clear")]
-        assert any(event[0] == "git" and event[3] == "push" for event in events) == remote_race
+        assert any(event[0] == "git" and event[3] == "push" and event[-1] == ":" + ref
+                   for event in events) == remote_race
+        assert claim_tip is None and claim_pushes == int(legacy_claim) and not comments
     else:
         assert present and local_ref == sha
         assert edits == [("stage", "--single-select-option-id", "needs")] * (2 if card_fails or rollback else 1)
@@ -2584,7 +2661,14 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         assert any(event[:2] == RM for event in events) == refused
 
 
-for scenario in ({}, {"remote_worker": True}, {"merged": False}, {"dirty": True}, {"refused": True},
+for scenario in ({"pilot_liveness": "live"}, {"pilot_liveness": "unverifiable"}, {"pilot_liveness": "exited"},
+                 {"pilot_liveness": "exited", "worker_revived": True},
+                 {"pilot_liveness": "exited", "pilot_settled": True},
+                 {"pilot_liveness": "exited", "pilot_settled": True, "worker_revived": True},
+                 {"pilot_liveness": "exited", "claim_failure": "retry", "ticks": 2},
+                 {"pilot_liveness": "exited", "claim_failure": "race", "ticks": 2},
+                 {"pilot_liveness": "exited", "comment_lost": True, "ticks": 2},
+                 {}, {"legacy_claim": True}, {"remote_worker": True}, {"merged": False}, {"dirty": True}, {"refused": True},
                  {"released_projection": True}, {"release_race": True},
                  {"release_uncertain": True}, {"remote_race": True}, {"release_unknown": True},
                  {"release_uncertain": True, "ticks": 2}, {"release_uncertain": True, "ticks": 3, "card_fails": True},

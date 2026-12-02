@@ -234,9 +234,24 @@ handoff). It logs an unconfirmed review reservation as **Needs you** for that
 ticket and continues with the rest. A newer coder report can supersede an old
 reservation when its Dispatch traces back to the coder and no matching
 reviewer Task exists. A PUSH whose branch head moved or whose task CI is not green
-goes back to the coder with that reason. Close-tick and third-FIX mail goes to the
-Run as `status`. A blocked close logs its reason and a retry command once per
-blocked state.
+goes back to the coder with that reason. Third-FIX mail goes to the Run as `status`.
+
+### Close
+
+For `Drive: worker` tickets, the worker keeps its claim through merge and owns cleanup.
+The local sweep starts cleanup only for a closed ticket with a verified task worktree whose workers
+have exited or already relinquished their terminals. A live worker or incomplete liveness evidence
+leaves the worktree, branch, claim and card alone. The sweep can retry a cleanup it recorded before
+worktree removal.
+
+Both paths check that the worktree HEAD is the merged PR head, the worktree is clean and any
+remaining remote task branch points to that same SHA. Branch and claim deletions use Git leases
+pinned to the verified PR head and the claim SHA in the worker brief, respectively. The sweep
+records `Close finished by sweep` once for a recovered worker-driven close. It clears Agent and
+Agent state once cleanup succeeds. Legacy tickets still use tick-driven close.
+
+A blocked close sends `status` to the Run and logs its reason and retry command once per blocked
+state.
 
 ## launchd cutover
 

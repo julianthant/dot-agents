@@ -5086,6 +5086,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
 
 # launchd can recover a closed anchor and uses the saved replacement on the next invocation.
 def check_anchor(scenario):
+    import fcntl
+
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp).resolve()
         args = SimpleNamespace(anchor="term_old", run="run_live", repo_paths=[root])
@@ -5100,10 +5102,24 @@ def check_anchor(scenario):
             (root / "anchor.json").write_text(json.dumps({"run": args.run, "anchor": args.anchor}))
         new = "term_old" if scenario == "stale-owner" else "term_new"
         calls, watched = [], []
-        fail_bind = scenario.startswith("bind-")
+        fail_bind = scenario in ("bind-interrupted", "bind-receipt-lost")
+        operator_waiting = False
+
+        def operator_can_bind():
+            with (root / "run-bind.lock").open("a+") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+        def take_over():
+            nonlocal owner
+            owner = "term_other"
+            terminals.add(owner)
 
         def rpc(*args):
-            nonlocal owner, fail_bind
+            nonlocal owner, fail_bind, operator_waiting
             verb = args[:2]
             calls.append(args)
             if verb == ("orchestration", "run-show"):
@@ -5114,11 +5130,22 @@ def check_anchor(scenario):
                 assert args[2:4] == ("--worktree", f"path:{root}")
                 terminals.add("term_new")
                 if scenario == "owner-raced":
-                    owner = "term_other"
-                    terminals.add(owner)
+                    take_over()
                 return {"terminal": {"handle": "term_new"}}
             if verb == ("orchestration", "run-use"):
+                if args[2:] == ("--id", "run_live"):
+                    assert not operator_can_bind(), "operator did not hold the lock through run-use"
+                    take_over()
+                    return {"runId": "run_live"}
                 assert args[2:] == ("--id", "run_live", "--from", new)
+                if scenario == "bind-operator":
+                    # The operator arrives after the fallback's final read and before Orca writes.
+                    operator_waiting = not operator_can_bind()
+                    if not operator_waiting:
+                        take_over()
+                if scenario == "bind-refused-takeover":
+                    take_over()
+                    raise tick.OrcaError("fallback bind refused")
                 if fail_bind:
                     fail_bind = False
                     if scenario == "bind-receipt-lost":
@@ -5135,7 +5162,20 @@ def check_anchor(scenario):
         for phase in ("review_tick", "close_tick", "fill_tick", "signal_tick", "full_run_tick"):
             stack.enter_context(patch.object(tick, phase))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
-        if scenario in ("other-owner", "owner-raced"):
+        if scenario == "bind-operator":
+            assert tick.scheduled_tick(args) == 0, output.getvalue()
+            if operator_waiting:
+                assert tick.main(["bind-run", "--run", args.run]) == 0
+            assert owner == "term_other", "fallback overwrote the operator at the bind boundary"
+            assert watched == ["term_new"]
+            assert tick.scheduled_tick(args) == 0, output.getvalue()
+            assert watched == ["term_new", "term_other"]
+            assert sum(call[:2] == ("orchestration", "run-use") for call in calls) == 2
+        elif scenario == "bind-refused-takeover":
+            assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 0, output.getvalue()
+            assert watched == ["term_other", "term_other"]
+            assert sum(call[:2] == ("orchestration", "run-use") for call in calls) == 1
+        elif scenario in ("other-owner", "owner-raced"):
             assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 0, output.getvalue()
             assert watched == ["term_other", "term_other"]
             assert not any(call[:2] == ("orchestration", "run-use") for call in calls)
@@ -5151,8 +5191,8 @@ def check_anchor(scenario):
 
 
 # stale-*: the Run still names a terminal missing from the live inventory.
-for scenario in ("closed", "other-owner", "owner-raced", "bind-interrupted", "bind-receipt-lost", "live-unbound",
-                 "stale-pane", "stale-owner"):
+for scenario in ("closed", "other-owner", "owner-raced", "bind-operator", "bind-refused-takeover",
+                 "bind-interrupted", "bind-receipt-lost", "live-unbound", "stale-pane", "stale-owner"):
     check_anchor(scenario)
 
 with TemporaryDirectory() as tmp:

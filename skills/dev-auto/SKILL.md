@@ -38,9 +38,11 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 2. Load the Orca guide with `orca skills get orchestration`. Look up the Run id with
    `curl -fsS "${ROADMAP_URL:-http://127.0.0.1:8790}/run"`. Use the Mac roadmap's tailnet URL
    in `ROADMAP_URL` when you are outside the Mac.
-3. Bind the Run from your orchestrator terminal with `orca orchestration run-use --id <run>`.
-   Orca delivers Run mail to this session. To replace it, bind the same Run from the new
-   orchestrator terminal. Workers keep using the same Run address.
+3. On the scheduler's Mac, bind the Run from your orchestrator terminal with
+   `python3 ~/.agents/skills/dev-auto/scripts/tick.py bind-run --run <run>`. Use the same command
+   from the replacement terminal. Orca delivers Run mail to the bound session and workers keep
+   using the same Run address. Raw `orca orchestration run-use` bypasses the scheduler's bind
+   lock and can race fallback adoption.
 4. Catch up with `orca orchestration inbox --terminal run:<run> --limit 20`. Use
    `orca orchestration` directly from the bound session. The anchor helpers below are for
    fallback operation.

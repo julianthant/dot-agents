@@ -277,8 +277,10 @@ both its loopback and tailnet listeners. Sessions outside the Run address mail t
 `run:<id>`. The tick uses the live coordinator named by the Run for its Orca
 actions and reads the coordinator's inbox without consuming mail. If the Run has
 no live coordinator, the tick binds its saved fallback pane or opens one in the
-first configured checkout. A dedicated orchestrator can take over by running
-`orca orchestration run-use --id <run>` from its own terminal.
+first configured checkout. A dedicated orchestrator takes over from its own terminal on the
+scheduler host with `python3 ~/.agents/skills/dev-auto/scripts/tick.py bind-run --run <run>`.
+The command and fallback recovery share a lock around the bind. The tick rechecks for a live
+coordinator under that lock before binding. Raw `orca orchestration run-use` bypasses the lock.
 
 The full-run step adds the run id `gh workflow run` prints to the stamp's
 `pending` list. A `signal` step before it reads attempt 1 of each pending run

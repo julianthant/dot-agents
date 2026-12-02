@@ -5130,7 +5130,8 @@ def check_anchor(scenario):
                 assert args[2:4] == ("--worktree", f"path:{root}")
                 terminals.add("term_new")
                 if scenario == "owner-raced":
-                    take_over()
+                    assert operator_can_bind(), "fallback held the bind lock during terminal preparation"
+                    assert tick.main(["bind-run", "--run", "run_live"]) == 0
                 return {"terminal": {"handle": "term_new"}}
             if verb == ("orchestration", "run-use"):
                 if args[2:] == ("--id", "run_live"):
@@ -5178,7 +5179,8 @@ def check_anchor(scenario):
         elif scenario in ("other-owner", "owner-raced"):
             assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 0, output.getvalue()
             assert watched == ["term_other", "term_other"]
-            assert not any(call[:2] == ("orchestration", "run-use") for call in calls)
+            assert [call for call in calls if call[:2] == ("orchestration", "run-use")] == (
+                [("orchestration", "run-use", "--id", "run_live")] if scenario == "owner-raced" else [])
             assert sum(call[:2] == ("terminal", "create") for call in calls) == (scenario == "owner-raced")
         else:
             if scenario.startswith("bind-"):

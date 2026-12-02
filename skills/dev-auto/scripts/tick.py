@@ -1,6 +1,7 @@
 """Headless Orca coordinator for dev-auto, run by launchd.
 
   tick.py scheduled --run <run> [--anchor <initial-pane>] --repo-path <checkout> [--repo-path <checkout>]
+  tick.py bind-run --run <run>                      bind from the orchestrator terminal
   tick.py review [--issue N]                         advance reports from the owning Run mailbox
   tick.py close --repo-path <checkout> [--issue N]   release workers and clean up closed tickets
   tick.py watch                                      hand off, relaunch, nudge or report live workers
@@ -17,7 +18,7 @@ coordinator is live. The Run's mailbox is run:<id>, so mail outlives either pane
 from pathlib import Path
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 import datetime
 from functools import cached_property
@@ -4600,6 +4601,22 @@ def retro_tick(opts, checkout, now=None):
     log("retro", {"dispatch": receipt["dispatch"], "route": receipt["route"]})
 
 
+@contextmanager
+def run_bind_lock(state):
+    import fcntl
+
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state / "run-bind.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def bind_run(run):
+    with run_bind_lock(SNAPSHOT.parent):
+        runtime("orchestration", "run-use", "--id", run)
+    log("bound Run", run)
+
+
 def scheduled_supervisor(opts, path, checkout):
     require_pane_less(opts.run)
     saved = json.loads(path.read_text()) if path.exists() else {}
@@ -4622,17 +4639,26 @@ def scheduled_supervisor(opts, path, checkout):
                              "--title", "dev-auto supervisor")
             fallback = result["terminal"]["handle"]
             store(pending=True)
-        observed = run_coordinator(opts.run)
-        if observed == owner:
-            runtime("orchestration", "run-use", "--id", opts.run, "--from", fallback)
-            owner = run_coordinator(opts.run)
-            log("adopt", {"run": opts.run, "anchor": fallback})
-            if owner != fallback and owner not in supervisor_terminals():
-                raise OrcaError("no live coordinator after supervisor recovery")
-        elif observed in supervisor_terminals():
-            owner = observed
-        else:
-            raise OrcaError("configured Run changed coordinator during supervisor recovery")
+        # Orca's run-use is unconditional. Serialize the last owner check and bind with bind-run.
+        with run_bind_lock(path.parent):
+            observed = run_coordinator(opts.run)
+            if observed in supervisor_terminals():
+                owner = observed
+            elif observed != owner:
+                raise OrcaError("configured Run changed coordinator during supervisor recovery")
+            else:
+                try:
+                    runtime("orchestration", "run-use", "--id", opts.run, "--from", fallback)
+                except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired):
+                    owner = run_coordinator(opts.run)
+                    if owner == fallback or owner not in supervisor_terminals():
+                        raise
+                else:
+                    owner = run_coordinator(opts.run)
+                    if owner == fallback:
+                        log("adopt", {"run": opts.run, "anchor": fallback})
+                    elif owner not in supervisor_terminals():
+                        raise OrcaError("no live coordinator after supervisor recovery")
     opts.anchor = owner
     if owner == fallback and (saved.get("anchor") != fallback or saved.get("pending")):
         store()
@@ -4704,6 +4730,8 @@ def main(argv=None):
     scheduled.add_argument("--anchor", help="initial anchor for an existing launchd configuration")
     scheduled.add_argument("--run", required=True)
     scheduled.add_argument("--repo-path", dest="repo_paths", type=Path, action="append", required=True)
+    bind = sub.add_parser("bind-run", help="bind the Run from this orchestrator terminal")
+    bind.add_argument("--run", required=True)
     s = sub.add_parser("start")
     s.add_argument("--repo", required=True)
     s.add_argument("--state", required=True)
@@ -4737,6 +4765,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "scheduled":
         return scheduled_tick(args)
+    if args.cmd == "bind-run":
+        try:
+            bind_run(args.run)
+        except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            ap.exit(1, f"bind-run: {e}\n")
+        return 0
     if args.cmd == "watch":
         try:
             return watch_workers(args)

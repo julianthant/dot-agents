@@ -35,12 +35,10 @@ REAL_CLAIM, REAL_READ_CLAIMS, REAL_READ_CLAIM = pick.claim, pick.read_claims, pi
 REAL_CLAIM_REMOTE, REAL_RELEASE_CLAIM = pick.claim_remote, pick.release_claim
 
 
-def fake_claim(git, repo, issue, *, area=None, cap=10, open_issues=None, **fields):
+def fake_claim(git, repo, issue, **fields):
     if issue in CLAIMS:
         raise pick.ClaimTaken(f"#{issue} is already claimed by {CLAIMS[issue]['sha']}")
-    if reason := pick.refusal(list(CLAIMS.values()), repo, issue, area, cap):
-        raise pick.ClaimRefused(reason)
-    CLAIMS[issue] = dict(fields, repo=repo, issue=issue, area=area, time=1, nonce="n", admitted=True,
+    CLAIMS[issue] = dict(fields, repo=repo, issue=issue, time=1, nonce="n", admitted=True,
                          request=f"{issue:08d}-0000-4000-8000-000000000000", sha=f"claim-{issue}")
     return CLAIMS[issue]
 
@@ -564,7 +562,7 @@ with TemporaryDirectory() as tmp:
         sweep.over_ceiling(tmp, "origin/missing", ["src"])
 
 # Two production starters race against real origins: fill (sweep) and a hand `seat.py claim` + `seat.py start`. Every
-# claim goes through Git. Orca sees one worker-start even when both same-Area refs appear before admission.
+# claim goes through Git. One issue gets one worker, and distinct issues can both start.
 def real_origins(root):
     sh = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True)
     for repo in pick.REPOS:
@@ -639,37 +637,24 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
                 start_hand(issue, json.loads(out.getvalue())["sha"])
 
         real_claims(stack)
-        tick_claim, real_live = pick.claim, pick.live_claims
         published = threading.Barrier(2) if simultaneous else None
-        refused_released = threading.Event()
-        armed = []
-        def race_claim(git_, repo, issue, **fields):
-            if published is not None:
-                def publish(*a):
-                    if a[:2] == ("push", "--quiet") and a[-1] == f":refs/claims/{hand_issue}":
-                        try:
-                            with check.assertRaises(BlockingIOError), pick.host_lock("claim-admission", blocking=False):
-                                pass
-                            return git_(*a)
-                        finally:
-                            refused_released.set()
-                    out = git_(*a)
-                    if a[:2] == ("push", "--quiet") and a[-1].endswith(f":refs/claims/{issue}") and not a[2].startswith("--force-with-lease="):
-                        published.wait(5)
-                        if issue == 51:
-                            check.assertTrue(refused_released.wait(5), "the refused ref was never released")
-                    return out
 
-                return tick_claim(publish, repo, issue, **fields)
-            armed[:] = [fields.get("starter") == "tick"]
-            return tick_claim(git_, repo, issue, **fields)
-        def live(git_, open_issues=None):
-            found = real_live(git_, open_issues)
-            if armed.pop() if armed else False:
-                hand_start(hand_issue)  # the hand start lands between the tick's admission check and its push
-            return found
+        def publishing(git_):
+            def publish(*a):
+                out = git_(*a)
+                if a[:2] == ("push", "--quiet") and not a[2].startswith("--force-with-lease="):
+                    published.wait(5)
+                return out
+            return publish
+
+        def race_claim(git_, repo, issue, **fields):
+            if published:
+                git_ = publishing(git_)
+            elif fields.get("starter") == "tick":
+                hand_start(hand_issue)
+            return REAL_CLAIM(git_, repo, issue, **fields)
+
         stack.enter_context(patch.object(pick, "claim", side_effect=race_claim))
-        stack.enter_context(patch.object(pick, "live_claims", side_effect=live))
         stack.enter_context(patch.object(pick, "STATE", root))
         stack.enter_context(patch.object(pick, "HOLDS", root / "holds.json"))
         stack.enter_context(patch.object(sweep, "worker_settings"))
@@ -690,87 +675,57 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
         if simultaneous:
-            def contend():
-                try:
-                    claim = pick.claim(pick.repo_git(hand), "hr-relay", hand_issue, area="fleet", cap=10, starter="hand")
-                except pick.ClaimRefused as e:
-                    return str(e)
-                start_hand(hand_issue, claim["sha"])
-                return None
-
-            with patch.object(pick.time, "time", return_value=1_795_389_500), ThreadPoolExecutor(1) as pool:
-                contender = pool.submit(contend)
+            with ThreadPoolExecutor(1) as pool:
+                contender = pool.submit(hand_start, hand_issue)
                 decisions = sweep.fill_tick(args)
-                check.assertEqual(contender.result(), "Area fleet already has a live ticket (hr-relay#51)")
+                contender.result()
         else:
             decisions = sweep.fill_tick(args)
+        expected = [51] if hand_issue == 51 else [51, 52]
         claims = REAL_READ_CLAIMS(pick.repo_git(root / "tick"))
-        check.assertEqual(len(workers), 1, workers)
-        winner = 51 if simultaneous else hand_issue
-        check.assertEqual(list(claims), [winner])
-        check.assertEqual(workers[0], (winner, REAL_READ_CLAIM(pick.repo_git(root / "tick"), winner)["request"]))
-        if simultaneous:
-            check.assertEqual(decisions, {51: None})
-        elif hand_issue == 51:
-            check.assertEqual(decisions, {51: "claimed"})
-        else:
-            check.assertEqual(decisions, {51: "Area fleet already has a live ticket (hr-relay#52)"})
+        check.assertEqual(sorted(claims), expected)
+        check.assertEqual(sorted(workers), [
+            (n, REAL_READ_CLAIM(pick.repo_git(root / "tick"), n)["request"]) for n in expected])
+        check.assertEqual(decisions, {51: "claimed" if hand_issue == 51 else None})
         check.assertEqual(writes, [])
-        # Once the tick holds the ticket, a hand start is refused at its claim and starts nothing.
-        stack.enter_context(patch.object(pick, "claim", tick_claim))
-        pick.release_claim(pick.repo_git(hand), winner, claims[winner])
-        workers.clear()
-        sweep.fill_tick(args)
-        hand_start(hand_issue)
-        check.assertEqual([issue for issue, _ in workers], [51])
+        # A later hand start of the sweep's ticket still cannot launch a duplicate.
+        stack.enter_context(patch.object(pick, "claim", REAL_CLAIM))
+        hand_start(51)
+        check.assertEqual(sorted(n for n, _ in workers), expected)
 
-# Admission in a real fill reads production claim state on both repositories: a dot-agents claim holds its Area
-# against hr-relay tickets and counts toward the total cap from accounts.toml.
-with TemporaryDirectory() as tmp, ExitStack() as stack:
-    CLAIMS.clear()
-    root = Path(tmp)
-    real_origins(root)
-    real_claims(stack)
-    REAL_CLAIM(pick.repo_git(root / "dot"), "dot-agents", 9, area="fleet", cap=10, starter="hand")
-    stack.enter_context(patch.object(sweep, "command", claim_router(root, git)))
-    stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda fresh=False: [
-        dict(ticket, agent=None, number=n, branch=f"task/a/{n}", paths=[f"src/{n}"], area=area)
-        for n, area in ((70, "fleet"), (71, "roadmap"), (72, "ui"))]))
-    stack.enter_context(patch.object(sweep, "inventory", return_value=set()))
-    stack.enter_context(patch.object(sweep, "supervisor", return_value=([], "own")))
-    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={"total_target_tickets": 2}))
-    stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
-    start = stack.enter_context(patch.object(sweep, "launch"))
-    output = stack.enter_context(redirect_stdout(io.StringIO()))
-    decisions = sweep.fill_tick(SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json"))
-    check.assertEqual(decisions, {70: "Area fleet already has a live ticket (dot-agents#9)", 71: None,
-                                  72: "total cap of 2 live tickets reached"})
-    check.assertEqual([c.args[1]["number"] for c in start.call_args_list], [71])
-    check.assertEqual(sorted(REAL_READ_CLAIMS(pick.repo_git(root / "tick"))), [71])
-
-# A refreshed Area and an issue reopened between the first scan and read-back both affect admission.
-for refresh_area in (False, True):
+# All tickets share a Project Area. Host capacity admits eleven disjoint claims while a fresh T3
+# conflict blocks the second owner of an oversized file, including a conflict created in this fill.
+for shared in (False, True):
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         real_origins(root)
         real_claims(stack)
-        stack.enter_context(patch.object(pick, "STATE", root))
-        REAL_CLAIM(pick.repo_git(root / "dot"), "dot-agents", 9, area="fleet", cap=10, starter="hand")
-        opened = iter(({9}, {9}) if refresh_area else (set(), {9}))
-        stack.enter_context(patch.object(pick, "list_open_issues", side_effect=lambda repo: (
-            next(opened) if repo == "dot-agents" else {51})))
         stack.enter_context(patch.object(sweep, "command", claim_router(root, git)))
-        stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda fresh=False: [dict(
-            ticket, agent=None, area="fleet" if fresh or not refresh_area else "old-area")]))
-        stack.enter_context(patch.object(sweep, "inventory", return_value=set()))
+        numbers = range(70, 82) if not shared else range(70, 73)
+        paths = lambda n: ["src/70"] if shared and n == 71 else [f"src/{n}"]
+        stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda fresh=False: [
+            dict(ticket, agent=None, number=n, branch=f"task/a/{n}", paths=paths(n), area="fleet")
+            for n in numbers]))
+        starts = []
+        def inventory(path, items, repo, emit, host, counts):
+            counts[host] = len(starts)
+            for t in items:
+                if t["number"] in starts:
+                    t["live"] = True
+            return set()
+        stack.enter_context(patch.object(sweep, "inventory", side_effect=inventory))
+        stack.enter_context(patch.object(sweep, "over_ceiling", return_value={"src/70"}))
         stack.enter_context(patch.object(sweep, "supervisor", return_value=([], "own")))
+        stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={"local_target_tickets": 11}))
         stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
-        start = stack.enter_context(patch.object(sweep, "launch"))
+        stack.enter_context(patch.object(sweep, "launch", side_effect=lambda path, t, *a, **kw: starts.append(t["number"])))
         args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
         decisions = sweep.fill_tick(args, emit=lambda *_: None)
-        check.assertEqual(decisions, {51: "Area fleet already has a live ticket (dot-agents#9)"})
-        start.assert_not_called()
-        check.assertEqual(REAL_READ_CLAIMS(pick.repo_git(root / "tick")), {})
+        expected = [70, 72] if shared else list(range(70, 81))
+        refused = {71: "live #70 owns over-ceiling src/70"} if shared else {81: "ticket target reached"}
+        check.assertEqual(decisions, dict.fromkeys(expected) | refused)
+        check.assertEqual(starts, expected)
+        check.assertEqual(sorted(REAL_READ_CLAIMS(pick.repo_git(root / "tick"))), expected)
 
 # Recovery must never launch from a claim that the original fill did not admit.
 with TemporaryDirectory() as tmp, ExitStack() as stack:

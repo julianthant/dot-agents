@@ -611,8 +611,8 @@ def claim_origin(root, *names, repo="hr-relay"):
 
 
 OPEN = lambda repo: set(range(1, 100))
-take = lambda git, issue, repo="hr-relay", area=None, cap=10, open_issues=OPEN, **kw: pick.claim(
-    git, repo, issue, area=area, cap=cap, open_issues=open_issues, **kw)
+take = lambda git, issue, repo="hr-relay", open_issues=OPEN, **kw: pick.claim(
+    git, repo, issue, open_issues=open_issues, **kw)
 
 with TemporaryDirectory() as temp:
     first, second = claim_origin(Path(temp), "a", "b")
@@ -623,7 +623,7 @@ with TemporaryDirectory() as temp:
     assert len(won) == 1 and len(lost) == 1 and isinstance(lost[0], pick.ClaimTaken), lost
     held = won[0]
     assert held["issue"] == 62 and held["starter"] == "tick" and held["nonce"] and held["time"] and held["request"]
-    assert held["repo"] == "hr-relay" and held["area"] is None
+    assert held["repo"] == "hr-relay" and "area" not in held
     assert pick.read_claim(second, 62) == held and pick.read_claims(first) == {62: held["sha"]}
     # A later starter with no claim of its own is refused too, and a claim cannot be taken over.
     with TestCase().assertRaises(pick.ClaimTaken):
@@ -638,82 +638,37 @@ with TemporaryDirectory() as temp:
     assert pick.read_claim(first, 62) is None
     assert take(second, 62)["sha"] != held["sha"]
 
-# Admission reads every live claim on both repositories: one live ticket per Area and a total cap, whichever
-# repository's checkout claims. A closed issue's claim no longer counts.
-with TemporaryDirectory() as temp:
+# Distinct tickets can be admitted concurrently, even with another repository already holding work.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
     root = Path(temp)
-    relay, = claim_origin(root, "relay")
+    a, b = claim_origin(root, "a", "b")
     dot, = claim_origin(root, "dot", repo="dot-agents")
-    assert pick.claim_remote(relay, "dot-agents") == pick.repo_git(root / "dot")("remote", "get-url", "origin").strip()
-    take(dot, 5, repo="dot-agents", area="fleet", starter="hand")
-    with TestCase().assertRaisesRegex(pick.ClaimRefused, r"Area fleet already has a live ticket \(dot-agents#5\)"):
-        take(relay, 7, area="fleet", starter="tick")
-    assert pick.read_claim(relay, 7) is None, "a refused claim pushes nothing"
-    take(relay, 6, area="roadmap", starter="tick")
-    with TestCase().assertRaisesRegex(pick.ClaimRefused, "total cap of 2 live tickets reached"):
-        take(relay, 8, area="ui", cap=2)
-    assert take(relay, 8, area="ui", cap=2, open_issues=lambda repo: set() if repo == "dot-agents" else {6, 8})
-    assert {(c["repo"], c["issue"], c["area"]) for c in pick.live_claims(relay, OPEN)} == {
-        ("dot-agents", 5, "fleet"), ("hr-relay", 6, "roadmap"), ("hr-relay", 8, "ui")}
+    take(dot, 5, repo="dot-agents", starter="hand")
+    published = threading.Barrier(2)
 
-# Two starters can publish in the same Area before either checks admission. Exactly one is admitted.
-import threading
-for together in (False, True):
-    with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
-        root = Path(temp)
-        a, b = claim_origin(root, "a", "b")
-        gate = threading.Barrier(2) if together else None
-        reads = {}
-        real_live = pick.live_claims
-
-        def live(git, open_issues=None):
-            reads[git] = reads.get(git, 0) + 1
-            found = real_live(git, open_issues)
-            if gate and reads[git] == 1:
-                gate.wait()  # both pass the first check before either pushes
-            elif not gate and git is a and reads[git] == 1:
-                results.append(take(b, 11, area="fleet"))  # b claims and re-checks between a's check and push
+    def publishing(git):
+        def run(*args):
+            found = git(*args)
+            if args[:2] == ("push", "--quiet") and not args[2].startswith("--force-with-lease="):
+                published.wait(5)
             return found
+        return run
 
-        def publishing(git):
-            def run(*args):
-                found = git(*args)
-                if args[:2] == ("push", "--quiet") and ":refs/claims/" in args[-1] and args[-1][0] != ":":
-                    if not args[2].startswith("--force-with-lease="):
-                        gate.wait(5)
-                return found
-            return run
-
-        results = []
-        with patch.object(pick, "live_claims", side_effect=live):
-            if together:
-                with ThreadPoolExecutor(2) as pool:
-                    racing = [pool.submit(take, publishing(git), n, area="fleet") for git, n in ((a, 10), (b, 11))]
-                errors = [r.exception() for r in racing]
-            else:
-                with TestCase().assertRaisesRegex(pick.ClaimRefused, "Area fleet already has a live ticket"):
-                    take(a, 10, area="fleet")
-        kept = pick.read_claims(a)
-        if together:
-            assert errors.count(None) == 1 and sum(isinstance(e, pick.ClaimRefused) for e in errors) == 1, errors
-            assert kept == {r.result()["issue"]: r.result()["sha"] for r in racing if not r.exception()}, kept
-        else:
-            assert kept == {11: results[0]["sha"]}, kept
+    with ThreadPoolExecutor(2) as pool:
+        racing = [pool.submit(take, publishing(git), n) for git, n in ((a, 10), (b, 11))]
+    assert pick.read_claims(a) == {r.result()["issue"]: r.result()["sha"] for r in racing}
 
 # A published claim does not authorize a start while its read-back or fresh scan is pending.
 for failure in ("read-back", "scan", "release"):
     with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
         writer, reader = claim_origin(Path(temp), "writer", "reader")
-        conflict = take(reader, 61, area="fleet")
-        scans = 0
+        conflict = take(reader, 61)
 
         def open_now(repo):
-            global scans
-            if repo == "hr-relay":
-                scans += 1
-                if scans == 2 and failure == "scan":
-                    raise OSError("scan failed")
-            return {62, 61} if scans > 1 and failure == "release" else {62}
+            assert repo == "hr-relay"
+            if failure == "scan":
+                raise OSError("scan failed")
+            return {61}  # the ticket closed after provisional publication
 
         def interrupted(*args):
             if args[0] == "cat-file" and failure == "read-back":
@@ -728,7 +683,7 @@ for failure in ("read-back", "scan", "release"):
             return out
 
         with TestCase().assertRaises((OSError, pick.ClaimRefused)):
-            take(interrupted, 62, area="fleet", open_issues=open_now)
+            take(interrupted, 62, open_issues=open_now)
         listed = pick.read_claims(reader)
         assert listed[61] == conflict["sha"], listed
         if failure == "release":
@@ -753,22 +708,6 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
     assert lost_receipts == [held["sha"]]
     assert pick.owned_claim(reader, 62, held["sha"]) == held
 
-# A released ref can disappear after enumeration but before the batched fetch.
-with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
-    writer, reader = claim_origin(Path(temp), "writer", "reader")
-    vanished = take(writer, 61)
-    kept = take(writer, 62)
-    deleted = []
-
-    def racing_fetch(*args):
-        if args[0] == "fetch" and pick.claim_ref(61) in args and not deleted:
-            pick.release_claim(writer, 61, vanished["sha"])
-            deleted.append(61)
-        return reader(*args)
-
-    assert [claim["sha"] for claim in pick.live_claims(racing_fetch, OPEN)] == [kept["sha"]]
-    assert deleted == [61]
-
 # A rejected publication reports its Git diagnostic when no ref lands.
 with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
     writer, = claim_origin(Path(temp), "writer")
@@ -781,24 +720,19 @@ with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
     with TestCase().assertRaisesRegex(RuntimeError, "pre-push hook refused this claim"):
         take(rejected_push, 62)
 
-# `start --role coder` refuses without a claim it owns, before any Orca call. A hand claim reads the card's Area.
+# A hand claim needs no Project card lookup. Coder starts still require an owned claim.
 with TemporaryDirectory() as temp:
     root = Path(temp)
     git, = claim_origin(root, "relay")
-    take(git, 3, area="fleet", starter="tick")
-    card = {"data": {"repository": {"issue": {"projectItems": {"nodes": [
-        {"id": "card", "project": {"id": "project"}, "area": {"name": "fleet"}}]}}}}}
+    take(git, 3, starter="tick")
     with (patch.object(pick, "checkout_git", return_value=git), patch.object(pick, "list_open_issues", OPEN),
-          patch("sweep.command", side_effect=lambda *a: json.dumps(card)), patch("sweep.project_meta", return_value={"id": "project"}),
+          patch("sweep.project_meta", side_effect=AssertionError("claim should not look up a card")),
           patch.object(pick.account_usage, "load_config", return_value={}),
           redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
-        assert pick.main(["claim", "--issue", "58"]) == 1, (out.getvalue(), err.getvalue())
-        assert "Area fleet already has a live ticket (hr-relay#3)" in err.getvalue()
-        card["data"]["repository"]["issue"]["projectItems"]["nodes"][0]["area"] = {"name": "ui"}
-        assert pick.main(["claim", "--issue", "58"]) == 0
+        assert pick.main(["claim", "--issue", "58"]) == 0, (out.getvalue(), err.getvalue())
     held = pick.read_claim(git, 58)
     assert json.loads(out.getvalue()) == {"ref": "refs/claims/58", "sha": held["sha"], "request": held["request"]}
-    assert (held["starter"], held["area"], held["repo"]) == ("hand", "ui", "hr-relay")
+    assert (held["starter"], held["repo"]) == ("hand", "hr-relay") and "area" not in held
     line = pick.claim_line("hr-relay", 58, held["sha"])
     tasks = {"tasks": [{"id": "old", "spec": "brief without a claim"}, {"id": "named", "spec": f"brief\n\n{line}\n"}]}
     for n, unowned in enumerate((f"> {line}", line + "0", f"{line}\nClaim: other ref sha", line + "\nextra")):

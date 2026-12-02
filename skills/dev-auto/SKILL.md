@@ -83,12 +83,12 @@ a ticket (the `tickets` skill), so no worker asks it twice.
 
 ## Hand starts
 
-The sweep starts every ready ticket. Start one by hand only when the sweep cannot, and only with
-`seat.py`, which claims the ticket, picks the account and records the hold:
+The sweep starts ready tickets in parallel within each host's target and available account capacity,
+subject to the shared over-ceiling file rule. Start one by hand only when the sweep cannot, and only
+with `seat.py`, which claims the ticket, picks the account and records the hold:
 
 ```sh
-# $checkout is a checkout of $repo, the issue's repository. Exit 1: another starter holds the
-# ticket, or its Area or the total cap is full; start nothing.
+# $checkout is a checkout of $repo, the issue's repository. Stop if the claim fails.
 held=$(python3 ~/.agents/skills/dev-auto/scripts/seat.py claim --repo "$repo" --issue "$issue" --checkout "$checkout") || exit 1
 sha=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])' <<<"$held")
 python3 ~/.agents/skills/dev-auto/scripts/seat.py start --role coder --repo "$repo" --issue "$issue" --claim "$sha" \

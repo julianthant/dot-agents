@@ -430,8 +430,21 @@ def over_ceiling(repo_path, ref, paths):
     return {f for f in json.loads(git("show", f"{ref}:{CEILINGS}"))["files"] if overlap([f], paths)}
 
 
+def oversized_overlap(repo_path, ticket, issues):
+    rivals = [other for other in issues if other.get("live") and other["number"] != ticket["number"]
+              and overlap(other["paths"], ticket["paths"])]
+    if not rivals:
+        return []
+    try:
+        big = over_ceiling(repo_path, ticket["base"], ticket["paths"])
+    except (OrcaError, subprocess.SubprocessError) as e:
+        return [f"owned file sizes unknown: {e}"]
+    return [f"live #{other['number']} owns over-ceiling {file}" for other in rivals
+            for file in sorted(big) if overlap([file], other["paths"])]
+
+
 def fill_plan(tickets, seat, issue=None):
-    """Readiness and a seat per ticket. The Area rule and total cap are admission, which `seat.claim` alone decides."""
+    """Plan a seat for each eligible ticket in priority order."""
     held = []
     branches = set()
     for t in sorted(tickets, key=lambda t: (-t["score"], t["number"])):
@@ -655,7 +668,6 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()
-    cap = cfg.get("total_target_tickets", fleet_seat.TOTAL_TICKETS)
     wsl = "Juzzark-WSL"
     targets = {"local": cfg.get("local_target_tickets", float("inf"))}
     paths = {"local": repo_path}
@@ -756,15 +768,8 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
             t["skip"].append("task branch exists")
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
-        elif not t.get("live") and (rivals := [l for l in issues if l.get("live") and l["number"] != t["number"]
-                                                and overlap(l["paths"], t["paths"])]):
-            try:
-                big = over_ceiling(repo_path, t["base"], t["paths"])
-            except (OrcaError, subprocess.SubprocessError) as e:
-                t["skip"].append(f"owned file sizes unknown: {e}")
-                continue
-            t["skip"].extend(f"live #{l['number']} owns over-ceiling {f}" for l in rivals
-                             for f in sorted(big) if overlap([f], l["paths"]))
+        elif not t.get("live"):
+            t["skip"].extend(oversized_overlap(repo_path, t, issues))
 
     def seat(ticket, extra, state=snapshot, *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
@@ -830,11 +835,14 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
             if not candidate or not candidate[1] or candidate[1]["id"] != acct["id"] or candidate[1].get("host", "local") != host or any(
                 candidate[0].get(k) != ticket.get(k) for k in ("branch", "base", "route", "paths", "item", "research")):
                 raise OrcaError(f"#{n} readiness or seat changed")
+            if overlaps := oversized_overlap(repo_path, candidate[0], current):
+                decisions[n] = overlaps[0]
+                emit("skip", {"issue": n, "reason": overlaps[0]})
+                continue
             sha = base_sha(host, paths[host], ticket)
             _, run = supervisor(args)
             try:
-                held = fleet_seat.claim(claim_git, "hr-relay", n, area=candidate[0].get("area"), cap=cap,
-                                        starter="tick", run=run, host=host)
+                held = fleet_seat.claim(claim_git, "hr-relay", n, starter="tick", run=run, host=host)
             except fleet_seat.ClaimTaken as e:
                 # Another starter holds the ticket, or admission refused it: start nothing, write nothing, send nothing.
                 decisions[n] = str(e) if isinstance(e, fleet_seat.ClaimRefused) else "claimed"

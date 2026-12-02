@@ -792,6 +792,9 @@ def runtime(*args, pin_local=True):
             or "--from" not in args or "--run" not in args or args[args.index("--run") + 1] != run):
         return call(args)
 
+    if "--retry-request" not in args:
+        # One key for both attempts: a fenced first try and its retry apply at most once.
+        args = (*args, "--retry-request", str(uuid.uuid4()))
     sender = args.index("--from") + 1
     owner = run_coordinator(run)
     if not owner:
@@ -1693,17 +1696,18 @@ def record_fill_worker(db, number, rec, path):
     save_review(db, run, number, state)
 
 
-def grok_turn_observed(dispatch):
+def grok_turn_observed(dispatch, host="local"):
     # Orca can mark a pasted prompt accepted. An exact transcript shows whether Grok responded.
     try:
-        read = runtime("orchestration", "worker-read", "--dispatch", dispatch,
-                       "--source", "transcript", "--limit", "20", "--full")
+        read = watch_host_call(host, "orchestration", "worker-read", "--dispatch", dispatch,
+                               "--source", "transcript", "--limit", "20", "--full")
     except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired):
-        return False
-    return (read.get("dispatchId") == dispatch and read.get("provider") == "grok"
-            and read.get("source") == "transcript" and read.get("sourceExact") is True
-            and any(m.get("role") in ("assistant", "reasoning", "tool") and m.get("blocks")
-                    for m in (read.get("transcript") or {}).get("messages", ())))
+        return None
+    if not (read.get("dispatchId") == dispatch and read.get("provider") == "grok"
+            and read.get("source") == "transcript" and read.get("sourceExact") is True):
+        return None  # not this Dispatch's exact transcript: no evidence either way
+    return any(m.get("role") in ("assistant", "reasoning", "tool") and m.get("blocks")
+               for m in (read.get("transcript") or {}).get("messages", ()))
 
 
 def startup_needs_you(number, rec, actor, prompt):
@@ -2077,7 +2081,6 @@ def remember_coder_models(db, repo, issue, state, *observed):
         for model in models:
             db.execute("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)", (repo, issue, model))
     if state is not None:
-        state["coder_models"] = models
         if repo:
             state["repo"] = repo
         if observed and observed[-1]:
@@ -2211,7 +2214,10 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
     model = worker_receipt["startOptions"]["launch"]["effective"]["model"]
     if not model:
         raise OrcaError("coder model is unavailable")
-    models = [model, *recorded_coder_models(db, checkout, number)]
+    # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
+    with db:
+        remember_coder_models(db, checkout, number, None, model)
+    models = recorded_coder_models(db, checkout, number)
 
     def reserve_request(row, selected, reason):
         path = Path(tree["path"])
@@ -2223,8 +2229,6 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
         with db:
             db.execute("INSERT INTO review_requests (run,issue,sha,request,coder) VALUES (?,?,?,?,?)",
                        (run, number, sha, request_id, coder))
-            # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
-            remember_coder_models(db, checkout, number, None, model)
         inventory.invalidate()
 
     try:
@@ -3232,11 +3236,6 @@ def card_agent(text, reviewer, label, route=None):
     return " · ".join(parts)
 
 
-def card_coder_model(text):
-    if match := re.match(r"\s*coder\s+([\w.-]+)(?:/([\w.-]+)/[-\w]+)?(?=\s|$)", text or "", re.I):
-        return match[2] or match[1]
-
-
 ACTIVE = ("Coding", "CI running", "Reviewing", "Fixing", "Handed off")
 
 
@@ -3263,9 +3262,11 @@ def watch_show(w, repo="hr-relay"):
     if ((attempt["id"], attempt["taskId"], attempt["status"]) != (dispatch, w["taskId"], home["status"])
             or (execution.get("worker") or {}).get("stage") == "server_record" or not execution.get("projection")):
         raise OrcaError("paired Dispatch differs from its Run record")
+    # The execution host's report wins; a Run record it does not confirm may be a stale checkpoint.
+    if home.get("lastFailure") not in (None, attempt.get("lastFailure")):
+        raise OrcaError("paired Dispatch lastFailure differs from its Run record")
     watch_terminal(w, execution, home.get("assigneeHandle"))
-    return {**execution, "dispatch": {**attempt, "runId": home["runId"],
-                                     "lastFailure": home.get("lastFailure") or attempt.get("lastFailure")}}
+    return {**execution, "dispatch": {**attempt, "runId": home["runId"]}}
 
 
 def watch_terminal(w, show, home_handle=None):
@@ -3320,7 +3321,9 @@ def watch_pass(args, db, actions, errors, reads):
         return agent_cards.get(number)
 
     def task_repo(task):
-        found = re.search(r"julianthant/(hr-relay|dot-agents)\s*#\d+", task.get("spec") or "")
+        spec = task.get("spec") or ""
+        found = (re.search(r"(?m)^Claim: julianthant/(hr-relay|dot-agents) refs/claims/\d+ ", spec)
+                 or re.search(r"julianthant/(hr-relay|dot-agents)\s*#\d+", spec))
         return found[1] if found else None
 
     grok_starting = set()
@@ -3382,6 +3385,14 @@ def watch_pass(args, db, actions, errors, reads):
             raise OrcaError("Task owner differs between the Run and execution host")
         return execution
 
+    def live_successor(dispatch, host):
+        """A live Dispatch in a fresh worker list whose retry or follow-up lineage reaches this one."""
+        for row in fleet_workers(run, include_remote=False, on=host if host != "local" else None):
+            if (row["runId"] == run and row["dispatchStatus"] == "dispatched" and row["dispatchId"] != dispatch
+                    and in_coder_chain(row["dispatchId"], dispatch, run)):
+                return row["dispatchId"]
+        return None
+
     def require_task_owner(w, statuses):
         attempt = task_attempt(w["taskId"], worker_host(w))
         if not attempt or attempt["id"] != w["dispatchId"] or attempt["status"] not in statuses:
@@ -3421,8 +3432,9 @@ def watch_pass(args, db, actions, errors, reads):
 
     def issue_of(task_id):
         task = tasks.get(task_id) or {}
-        found = re.search(r"#(\d+)", task.get("task_title") or "") or re.search(
-            r"(?:hr-relay|dot-agents)\s*#(\d+)", task.get("spec") or "")
+        spec = task.get("spec") or ""
+        found = (re.search(r"#(\d+)", task.get("task_title") or "") or re.search(r"(?:hr-relay|dot-agents)\s*#(\d+)", spec)
+                 or re.search(r"refs/claims/(\d+)", spec))
         return task, int(found[1]) if found else None
 
     def task_card(task, number):
@@ -3539,6 +3551,13 @@ def watch_pass(args, db, actions, errors, reads):
             pending.setdefault("dispatch", dispatch)
             pending.setdefault("number", number)
             resume_start(terminal, state)
+            return
+        if show["dispatch"]["status"] != "dispatched" and (successor := live_successor(dispatch, host)):
+            # A follow-up or retry in the same Task chain is the worker now; this settled attempt is history.
+            keep = state.get("coordinator") or state.get("note") or state.get("card")
+            save(terminal, state if keep else None, replaced_dispatch=dispatch)
+            replaced.add(dispatch)
+            actions.append({"issue": number, "dispatch": dispatch, "superseded by": successor})
             return
         usage = not crash and why != CHECKPOINT_HANDOFF
 
@@ -3757,7 +3776,6 @@ def watch_pass(args, db, actions, errors, reads):
                                     worktree=show["worker"]["worktreeId"], route=selected, account=account["id"],
                                     label=account["label"], note=note, retry=retry and not fresh_task, role=role,
                                     host=host, repo=ticket and ticket["repo"], leased=leased,
-                                    previous_model=current_route[1],
                                     fallback=fleet_seat.fallback_note(route, selected, reason))
             if fresh_task:
                 state["pending"].update(fresh_title=restart_title, fresh_spec=restart_spec)
@@ -3803,13 +3821,16 @@ def watch_pass(args, db, actions, errors, reads):
             errors.append({"seat restore pending": error})
         adopt(terminal, state, started["dispatch"], started["terminal"], turn_observed=started["turn_observed"])
 
-    def resume_start(terminal, state):
+    def resume_start(terminal, state, *, listed=None):
         """Adopt the retry Orca started for a lost worker-start response; otherwise ask the Run once."""
         p = state["pending"]
         task_id = p.get("task")
         if p.get("fresh_title"):
-            task_id = next((task["id"] for task in tasks.values() if task.get("task_title") == p["fresh_title"]
-                            and task.get("spec") == p["fresh_spec"]), None)
+            matches = [task["id"] for task in (tasks if listed is None else listed).values() if task.get("task_title") == p["fresh_title"]
+                       and task.get("spec") == p["fresh_spec"]]
+            if len(matches) > 1:
+                raise OrcaError(f"{len(matches)} Tasks match the pending restart of {p['dispatch']}")
+            task_id = next(iter(matches), None)
         if task_id:
             host = p.get("host", "local")
             new = (task_attempt(task_id, host) or {}).get("id")
@@ -3832,6 +3853,10 @@ def watch_pass(args, db, actions, errors, reads):
                 if p.get("leased"):
                     raise OrcaError("current Task attempt does not match the pending restart")
         if state.get("escalated") != "start":
+            if p.get("fresh_title") and listed is None:
+                # The fresh Task can be newer than this pass's Task list; resolve it again from a fresh list alone.
+                return resume_start(terminal, state, listed={t["id"]: t for t in runtime(
+                    "orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]})
             if p.get("task"):
                 original = {"dispatchId": p["dispatch"], "host": p.get("host", "local"), "runId": run, "taskId": p["task"]}
                 observed = watch_show(original, p.get("repo") or "hr-relay")
@@ -3850,18 +3875,26 @@ def watch_pass(args, db, actions, errors, reads):
             edit.pop(terminal, None)
             edit.setdefault(handle, dict(account=p["account"], label=p["label"], agent=route[0], model=route[1],
                                          effort=route[2], host=p.get("host", "local"), at=int(now)))
-        if route[0] == "grok" and not turn_observed and not grok_turn_observed(new):
+        host = p.get("host", "local")
+        if route[0] == "grok" and not turn_observed and not grok_turn_observed(new, host):
             grok_starting.add(p["task"])
-            if state.get("escalated") != "turn":
-                attempt = inspect_worker(new)["dispatch"]
-                successor = {"dispatchId": new, "host": p.get("host", "local"), "runId": run, "taskId": attempt["taskId"]}
-                observed = watch_show(successor, p.get("repo") or "hr-relay")
-                require_task_owner(successor, (observed["dispatch"]["status"],))
+            if state.get("escalated") == "turn":
+                return
+            attempt = inspect_worker(new)["dispatch"]
+            successor = {"dispatchId": new, "host": host, "runId": run, "taskId": attempt["taskId"]}
+            observed = watch_show(successor, p.get("repo") or "hr-relay")
+            require_task_owner(successor, (observed["dispatch"]["status"],))
+            # A turn that arrived after the first transcript read confirms the start.
+            observed = grok_turn_observed(new, host)
+            if observed is None:
+                raise OrcaError(f"Grok turn evidence for Dispatch {new} is unavailable")
+            if not observed:
                 escalate(number, "Grok restart unconfirmed", f"Orca has no observed turn for Dispatch {new}.")
                 stage(ticket, "Needs you")
                 state["escalated"] = "turn"
                 save(terminal, state)
-            return
+                return
+            grok_starting.discard(p["task"])
         review = task_review(ticket, number)
         if review and review.get("coder") == p["dispatch"]:
             assign_coder(review, new, handle)
@@ -3893,11 +3926,11 @@ def watch_pass(args, db, actions, errors, reads):
                            "role": role, "fallback": p.get("fallback"), "dispatch": new}
             if p.get("leased"):
                 row["card"]["repo"] = ticket["repo"]
+        # A restarted coder's model counts for reviewer exclusion only once it reports green (#89).
+        if review and role == "coder" and ticket and not ticket.get("research"):
+            review.update(repo=f"{OWNER}/{ticket['repo']}", model=route[1] or review.get("model"))
         # One transaction: an interruption leaves either the predecessor row (adopted again) or the new row.
         with db:
-            if role == "coder" and ticket and not ticket.get("research"):
-                repo = f"{OWNER}/{ticket['repo']}"
-                remember_coder_models(db, repo, number, review, p.get("previous_model"), route[1])
             if review:
                 db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(review)))
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))
@@ -4201,6 +4234,13 @@ def watch_pass(args, db, actions, errors, reads):
             if Path(worktree.partition("::")[2]).parent == research:
                 continue
             released_history.remember(w, show)
+            pane_owner = ((show.get("projection") or {}).get("resource") or show.get("terminalResource") or {}).get("ownerDispatchId")
+            if not live and pane_owner not in (None, dispatch):
+                # Its pane now belongs to a newer Dispatch, whose watch row it shares: settled history.
+                with db:
+                    db.execute("INSERT OR IGNORE INTO watch_replaced VALUES (?,?)", (run, dispatch))
+                replaced.add(dispatch)
+                continue
             if not live and number is not None and not ticket and not state.get("coordinator"):
                 # The issue is closed: its handoffs and crashes have nothing left to restart on.
                 save(terminal, None, replaced_dispatch=dispatch)

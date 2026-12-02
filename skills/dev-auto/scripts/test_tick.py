@@ -1855,7 +1855,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False, lost_relay=False,
-                                rerequest=False):
+                                rerequest=False, no_seat=False):
     ticket, state = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
@@ -1957,7 +1957,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         stack.enter_context(patch.object(tick, "worker_settings"))
         stack.enter_context(patch.object(pick, "STATE", tick.Path(tmp)))
         stack.enter_context(patch.object(pick, "HOLDS", tick.Path(tmp) / "holds.json"))
-        stack.enter_context(patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])))
+        stack.enter_context(patch.object(pick, "pick", return_value=(None, ["full"]) if no_seat else
+                                         ({"id": "seat", "label": "seat"}, [])))
         seat_start = stack.enter_context(patch.object(tick.fleet_seat, "start", wraps=tick.fleet_seat.start))
         if lost:
             with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
@@ -1993,17 +1994,20 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         assert "reviews" not in tables and "review_mail" not in tables
         # #89: the coder's model is recorded once it asks for review on a green SHA, never at its start.
         recorded_models = tick.recorded_coder_models(db, "julianthant/hr-relay", 41)
-        assert recorded_models == (["gpt-6.2-sol"] if starts else []), recorded_models
+        # A green request that waits for a seat still records it, so a manual reviewer start excludes it.
+        assert recorded_models == (["gpt-6.2-sol"] if starts or no_seat else []), recorded_models
         assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
-        assert len(seat_start.call_args_list) == len(starts)
-    assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict else 0)
+        assert no_seat or len(seat_start.call_args_list) == len(starts)
+    assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict and not no_seat else 0)
+    assert not no_seat or seat_start.call_args_list, "the green request never reached seat choice"
     assert len(relays) == int(relay) + rerequest
-    assert len(notices) == (1 if conclusion == "failure" else 0)
-    if notices:
+    assert len(notices) == (1 if conclusion == "failure" or no_seat else 0)  # a seat wait posts its notice
+    if notices and not no_seat:
         assert sha in notices[0] and "not green" in notices[0]
 
 
 check_worker_review_request("success")
+check_worker_review_request("success", no_seat=True)
 check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)
 check_worker_review_request("success", lost=True)
@@ -2931,9 +2935,9 @@ class Fleet:
             # Recorded shape: only the newest Dispatch's id and status.
             return {"dispatch": {"id": self.dispatch, "status": self.status, "taskId": None, "assigneeHandle": None}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_root":
-            return {"dispatch": {"id": "ctx_root", "taskId": "task_root", "followUpOf": None}}
+            return {"dispatch": {"id": "ctx_root", "runId": "run", "taskId": "task_root", "followUpOf": None}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_orig":
-            return {"dispatch": {"id": "ctx_orig", "taskId": "task_orig", "followUpOf": self.orig_parent}, "worker": {"startOptions": {"launch": {
+            return {"dispatch": {"id": "ctx_orig", "runId": "run", "taskId": "task_orig", "followUpOf": self.orig_parent}, "worker": {"startOptions": {"launch": {
                 "effective": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "xhigh"}}}}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_manual":
             return {"dispatch": {"id": "ctx_manual", "runId": "run", "taskId": "task_replacement",
@@ -3208,7 +3212,9 @@ with TemporaryDirectory() as tmp:
     assert f.comments[0].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: full)")
     assert json.loads(f.holds.read_text())["term_restart"]["agent"] == "claude"
-    assert tick.review_state(f.db, "run", 553)["coder_models"] == ["gpt-6.2-sol", "claude-opus-5-5"]
+    # #89: a restart records no model for reviewer choice; the restarted coder's green report will.
+    assert tick.review_state(f.db, "run", 553)["model"] == "claude-opus-5-5"
+    assert tick.recorded_coder_models(f.db, "julianthant/hr-relay", 553) == []
 
 # A reviewer handoff enforces the same UI advisor restriction as the first review.
 with TemporaryDirectory() as tmp:
@@ -3537,6 +3543,161 @@ with TemporaryDirectory() as tmp:
     assert f.cards[-1] == ("Coding", "coder gpt-6.2-astra medium @x2")
     f.tick(1)
     assert len(f.notes) == 1 and f.cards[-1][0] == "Coding"
+
+# #92: a Run record whose lastFailure the execution host does not report is deferred, never acted on.
+for home_failure, host_failure in (("stopped", None), ("stopped", '{"outcome": "failed"}'), (None, "stopped"), ("stopped", "stopped")):
+    w = {"dispatchId": "ctx", "runId": "run", "taskId": "task", "host": "wsl"}
+    home = {"dispatch": {"id": "ctx", "runId": "run", "taskId": "task", "status": "failed", "lastFailure": home_failure}}
+    execution = {"dispatch": {"id": "ctx", "runId": "remote-run", "taskId": "task", "status": "failed",
+                              "lastFailure": host_failure}, "worker": {}, "projection": {"liveness": {"verdict": "exited"}}}
+    with patch.object(tick, "runtime", return_value=home), \
+            patch.object(pick.account_usage, "host_orca", return_value=execution):
+        if home_failure in (None, host_failure):
+            assert tick.watch_show(w)["dispatch"]["lastFailure"] == host_failure
+        else:
+            with check.assertRaisesRegex(tick.OrcaError, "lastFailure"):
+                tick.watch_show(w)
+
+
+def pending_restart(f, **fields):
+    """A watch row whose worker-start reply was lost, as prepare() saves it."""
+    f.db.execute("CREATE TABLE IF NOT EXISTS watch (run TEXT, terminal TEXT, state TEXT, PRIMARY KEY(run,terminal))")
+    pending = dict(starting=True, dispatch="ctx_coder", task="task_coder", number=553, title="#553 coder",
+                   worktree="repo::/wt", route=["codex", "gpt-6.2-astra", "medium", None], account="x2", label="x2",
+                   note="resume", retry=True, role="coder", host="local", repo="hr-relay", why="usage limit", crash=False)
+    f.db.execute("INSERT INTO watch VALUES ('run','term_coder',?)", (json.dumps({"pending": {**pending, **fields}}),))
+    f.dispatch, f.terminal, f.screen = "ctx_restart", "term_restart", CLAUDE_WORKING
+
+
+# #92: a fresh restart Task listed only after the pass's Task snapshot is adopted, never parked.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.title, f.spec, f.started_retry = "#553 coder restart of ctx_coder", "restart brief", False
+    pending_restart(f, task="task_old", retry=False, leased=True, fresh_title=f.title, fresh_spec=f.spec)
+    fleet_orca, task_lists = f.orca, []
+
+    def late_task(*args):
+        if args[:2] == ("orchestration", "dispatch-show") and args[3] == "task_old":
+            return {"dispatch": {"id": "ctx_coder", "status": "failed", "taskId": None, "assigneeHandle": None}}
+        if args[:2] == ("orchestration", "worker-show") and args[3] == "ctx_coder":
+            return {"dispatch": {"id": "ctx_coder", "runId": "run", "taskId": "task_old", "status": "failed",
+                                 "assigneeHandle": "term_coder", "lastFailure": "stopped"}, "worker": {}}
+        reply = fleet_orca(*args)
+        if args[:2] == ("orchestration", "task-list"):
+            task_lists.append(args)
+            if len(task_lists) == 1:
+                reply = {"tasks": [t for t in reply["tasks"] if t["id"] != "task_coder"]}
+        return reply
+    f.orca = late_task
+    f.tick()
+    rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+    assert f.sent() == [] and "term_coder" not in rows and "term_restart" in rows, (f.sent(), rows, f.lines)
+
+# #92: a Grok successor's final transcript read decides: a late turn adopts, a verified empty transcript escalates,
+# and an unavailable or other Dispatch's transcript defers.
+for final in ("turn", "empty", "timeout", "other dispatch"):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        pending_restart(f, route=["grok", "grok-4.7", "xhigh", None])
+        fleet_orca, turn_reads = f.orca, []
+
+        def late_turn(*args):
+            if args[:2] == ("orchestration", "worker-read"):
+                turn_reads.append(args)
+                last = len(turn_reads) > 1
+                if last and final == "timeout":
+                    raise tick.OrcaError("timed out")
+                return {"dispatchId": "ctx_other" if last and final == "other dispatch" else "ctx_restart",
+                        "provider": "grok", "source": "transcript", "sourceExact": True,
+                        "transcript": {"messages": [{"role": "assistant", "blocks": [{"text": "on it"}]}]
+                                       if last and final in ("turn", "other dispatch") else []}}
+            return fleet_orca(*args)
+        f.orca = late_turn
+        try:
+            f.tick()
+        except tick.OrcaError:
+            assert final in ("timeout", "other dispatch") and "unavailable" in f.lines[0], (final, f.lines)
+        rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+        assert len(turn_reads) == 2, (final, turn_reads)
+        if final == "turn":
+            assert f.sent() == [] and "term_restart" in rows, (f.sent(), rows, f.lines)
+        elif final == "empty":
+            assert f.sent() == [("run:run", "#553: Grok restart unconfirmed")], f.sent()
+        else:
+            # Deferred: no escalation, and the pending row stays to be adopted on a later tick.
+            assert f.sent() == [] and json.loads(rows["term_coder"])["pending"]["starting"], (final, f.sent(), rows)
+
+# #92: a stale Task matching the pending fresh restart cannot hide a newly listed one; two matches defer.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.title, f.spec, f.started_retry = "#553 coder restart of ctx_coder", "restart brief", False
+    pending_restart(f, task="task_old", retry=False, leased=True, fresh_title=f.title, fresh_spec=f.spec)
+    fleet_orca, task_lists = f.orca, []
+    stale = {"id": "task_stale", "run_id": "run", "task_title": f.title, "spec": f.spec}
+
+    def stale_first(*args):
+        if args[:2] == ("orchestration", "dispatch-show") and args[3] in ("task_old", "task_stale"):
+            return {"dispatch": {"id": "ctx_coder", "status": "failed", "taskId": None, "assigneeHandle": None}
+                    if args[3] == "task_old" else None}
+        if args[:2] == ("orchestration", "worker-show") and args[3] == "ctx_coder":
+            return {"dispatch": {"id": "ctx_coder", "runId": "run", "taskId": "task_old", "status": "failed",
+                                 "assigneeHandle": "term_coder", "lastFailure": "stopped"}, "worker": {}}
+        reply = fleet_orca(*args)
+        if args[:2] == ("orchestration", "task-list"):
+            task_lists.append(args)
+            listed = [t for t in reply["tasks"] if t["id"] != "task_coder"] if len(task_lists) == 1 else reply["tasks"]
+            reply = {"tasks": [stale, *listed]}
+        return reply
+    f.orca = stale_first
+    with check.assertRaises(tick.OrcaError):
+        f.tick()
+    rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
+    assert f.sent() == [] and "2 Tasks match" in f.lines[0] and "escalated" not in json.loads(rows["term_coder"]), (
+        f.sent(), f.lines)
+
+# #92 A: a settled attempt whose follow-up is live in another pane is history, never restarted.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
+    f.add_replacement("#553: resume", follow_of="ctx_coder")
+    calls = f.tick()
+    assert ("orchestration", "worker-start") not in calls and f.sent() == [], (calls, f.lines)
+    assert "superseded by" in f.lines[0] and f.db.execute(
+        "SELECT 1 FROM watch_replaced WHERE dispatch='ctx_coder'").fetchone(), f.lines
+    assert ("orchestration", "worker-start") not in f.tick(1)
+
+# #92 B: a worker whose brief names only its dot-agents claim is resolved in dot-agents, not hr-relay.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
+    f.spec = pick.claim_line("dot-agents", 553, "a" * 40)
+    # hr-relay#553 is closed; dot-agents#553 is open and in work.
+    f.tickets_error = lambda rows=None: [] if rows is None else [dict(f.ticket)]
+    with patch.object(tick, "github_state", return_value=[]) as agent_issues:
+        try:
+            f.tick()
+        except tick.OrcaError:
+            pass
+    agent_issues.assert_called_with("agent-issues")
+    assert "issue closed" not in f.lines[0], f.lines
+    assert not f.db.execute("SELECT 1 FROM watch_replaced WHERE dispatch='ctx_coder'").fetchone()
+
+# #92 C: a settled attempt whose pane a newer Dispatch owns is skipped without an error.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.checkpoint_failure()
+    f.ticket["stage"] = "Handed off"
+    fleet_orca = f.orca
+
+    def transferred(*args):
+        reply = fleet_orca(*args)
+        if args[:2] == ("orchestration", "worker-show") and args[3] == "ctx_coder":
+            reply["projection"]["resource"] = {"ownerDispatchId": "ctx_newer", "releaseState": "released"}
+        return reply
+    f.orca = transferred
+    for _ in range(2):
+        calls = f.tick(1)
+        assert ("orchestration", "worker-start") not in calls and f.sent() == [] and "error" not in f.lines[0], f.lines
 
 
 # The replacement settles while its resume note cannot be sent: the note and card target outlive the worker scan.
@@ -3907,7 +4068,7 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") not in calls and len(f.notes) == 1
     assert list(dict(real.execute("SELECT terminal,state FROM watch"))) == ["term_restart"]
     assert tick.review_state(real, "run", 553)["coder"] == "ctx_restart"
-    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == ["gpt-6.2-astra"]
+    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == []
     assert f.cards[-1] == ("Coding", "coder gpt-6.2-astra medium @x2")
 
 # A crash relaunches once, on any seat, in the worker's own phase; a second crash goes to the Run as Needs you.
@@ -4769,9 +4930,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     def watch_with_takeover(args, db):
         actor, _ = tick.supervisor(args)
         run_state["owner"] = "term_watch"
+        # Unkeyed, like watch's own sends: the scheduled runtime keys it once for both attempts.
         tick.runtime("orchestration", "send", *actor, "--to", "dispatch:coder",
-                     "--subject", "hand off now", "--body", "Please hand off.",
-                     "--retry-request", "watch-request")
+                     "--subject", "hand off now", "--body", "Please hand off.")
 
     def fill_with_takeover(args, db):
         tick.launch(db, root, planned, "local", args, root / "holds.json", claim)
@@ -4813,7 +4974,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     actual = status, starts, sends, start_attempts, send_attempts
     assert actual == (0, ["term_final"], ["term_replacement"],
                       [(sender, claim["request"]) for sender in ("term_fill", "term_final")],
-                      [(sender, "watch-request") for sender in ("term_watch", "term_replacement")]), (actual, output.getvalue())
+                      [(sender, send_attempts[0][1]) for sender in ("term_watch", "term_replacement")]), (actual, output.getvalue())
+    assert send_attempts[0][1], send_attempts
     assert len(specs) == 1
     assert specs[0].startswith("/goal Implement julianthant/dot-agents#57")
     assert "Load the worker skill" in specs[0]

@@ -303,10 +303,13 @@ clean receipt is never repeated blindly: the next sweep looks that title up in
 
 A `retro` step after the full-run step starts one research worker a week on the
 `loop_worker` chain in the first configured checkout, with the `retro` skill, and
-names the Task `retro <date>`. Its stamp is `~/.local/state/dev-auto/retro.json`,
-written before the start: a seat or Orca refusal restores the old stamp so the next
-sweep retries, while a start with no clean receipt keeps it, so the tick waits a week
-rather than risk a second retro worker.
+names the Task `retro <date>`. Its stamp is `~/.local/state/dev-auto/retro.json`.
+The account config and the supervisor are read first, and a failure there fails only
+this phase and leaves the stamp, so the next sweep retries. The stamp is written just
+before the start: a seat or Orca refusal restores it, while a start with no clean
+receipt keeps it, so the tick waits a week rather than risk a second retro worker. The
+worker records its proposals issue in the same stamp, and the next brief names that
+issue, so only it supplies the operator's ticks.
 
 Disable automatic starts with one command. This persists across logins and
 unloads the running job.

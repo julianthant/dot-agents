@@ -3543,7 +3543,8 @@ def watch_pass(args, db, actions, errors, reads):
                 coder_models = coder_models_for_review(db, ticket, review)
                 candidates, allow_named = review_seat(ticket, route, coder_models, False)
             elif usage or leased:
-                route = tuple(ticket.get("route") or route)
+                if leased or body:
+                    route = tuple(ticket.get("route") or route)
                 candidates = fleet_seat.routes_for(role, route, section(body, "Tier"))
         elif role == "reviewer":
             coder_models = recorded_coder_models(db, review.get("repo"), number, review)
@@ -4117,8 +4118,14 @@ def watch_pass(args, db, actions, errors, reads):
             term = show.get("terminal") or {}
             wait = (show.get("observation") or {}).get("agentWait") or term.get("agentWait")
             launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
-            tail = (watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
-                    if not leased or terminal.startswith("term_") else [])
+            tail = []
+            if not leased or terminal.startswith("term_"):
+                try:
+                    tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    if not leased:
+                        raise
+                    errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
             hooks = codex_prompt(tail)
             prompt = wait or (hooks if hooks and hooks.lower().lstrip().startswith("hooks need review") else None)
             hit = screen_limit(tail, launch)
@@ -4146,6 +4153,9 @@ def watch_pass(args, db, actions, errors, reads):
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
                     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))
+                    if leased:
+                        near = state.setdefault("handoff_reason", near)
+                        save(terminal, state)
                     runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch,
                             *(("--type", "question", "--retry-request", request) if leased else ()),
                             "--subject", f"#{number}: hand off now" if number else "hand off now",

@@ -1992,10 +1992,10 @@ class Fleet:
                                 status="dispatched" if live else "completed", liveness="live" if live else "exited",
                                 screen=screen, follow_of=follow_of, task_listed=task_listed)
 
-    def checkpoint_failure(self, body=""):
+    def checkpoint_failure(self, body="", *, subject=""):
         self.status, self.state, self.liveness = "failed", "failed", "exited"
         self.failure = json.dumps({"provenance": "worker_report", "outcome": "failed",
-                                   "reportPath": "/wt/.handoff-553.md", "body": body})
+                                   "reportPath": "/wt/.handoff-553.md", "subject": subject, "body": body})
 
     def follow_worker(self, dispatch):
         """Orca's worker record for a follow-up, omitted while it has none."""
@@ -2821,16 +2821,16 @@ for checkpoint in (False, True):
         assert not f.comments and f.cards[-1][0] == "Coding"
 
 # A checkpoint's incidental mention of limits does not bypass the same-HEAD guard.
-for detail in ("No usage limit was reached.", "Approaching the weekly usage limit.",
-               "The test fixture contains the words 'quota exhausted'."):
+for subject, detail in (("", "No usage limit was reached."),
+                        ("Limit reached.", "The CI retry limit was reached.")):
     with TemporaryDirectory() as tmp:
         f = Fleet(tmp, screen=CLAUDE_WORKING)
         start = ("orchestration", "worker-start")
-        f.checkpoint_failure(detail)
+        f.checkpoint_failure(detail, subject=subject)
         assert start in f.tick()
 
         f.next_start = ("ctx_restart2", "term_restart2")
-        f.checkpoint_failure(detail)
+        f.checkpoint_failure(detail, subject=subject)
         assert start not in f.tick(), f.lines
         assert f.cards[-1][0] == "Needs you" and "restart limit" in f.lines[0]
 

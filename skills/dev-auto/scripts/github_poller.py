@@ -114,8 +114,12 @@ class Quota:
                                         reset if remaining is not None and remaining < self.floor + self.reserve else 0) or None}
 
     def slowdown(self):
-        remaining = self.budget()["remaining"]
-        if remaining is None or remaining >= 1000:
+        budget = self.budget()
+        remaining = budget["remaining"] if budget["remaining"] is not None else float("inf")
+        if self.resource == "graphql":
+            # Start pacing before the rolling cap leaves too little room for an issue scan.
+            remaining = min(remaining, 2 * (self.hourly_limit - budget["pointsLastHour"]))
+        if remaining >= 1000:
             return 1
         if remaining >= 500:
             return 2

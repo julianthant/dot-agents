@@ -35,8 +35,7 @@ PR_FIELDS = """
     } } } }
   }
 """
-PR_QUERY = """
-query {
+PR_SELECTION = """
   relay: repository(owner: "julianthant", name: "hr-relay") {
     dev: pullRequests(first: 50, baseRefName: "development", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
     staging: pullRequests(first: 5, baseRefName: "staging", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
@@ -44,19 +43,18 @@ query {
   agents: repository(owner: "julianthant", name: "dot-agents") {
     task: pullRequests(first: 50, baseRefName: "main", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
   }
-}
 """ % (PR_FIELDS, PR_FIELDS, PR_FIELDS)
-PROJECT_QUERY = """
-query { user(login: "julianthant") { projectV2(number: 5) {
+PROJECT_SELECTION = """
+user(login: "julianthant") { projectV2(number: 5) {
   id fields(first: 100) { nodes {
     ... on ProjectV2FieldCommon { id name }
     ... on ProjectV2SingleSelectField { options { id name } }
   } }
-} } }
+} }
 """
-PRS_INTERVAL = 20
-PROJECT_INTERVAL = 25
-ISSUES_INTERVAL = 25
+PR_QUERY = "query {" + PR_SELECTION + "}"
+METADATA_QUERY = "query {" + PR_SELECTION + PROJECT_SELECTION + "}"
+ISSUES_INTERVAL = 45
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
 
@@ -80,7 +78,7 @@ def row(n):
         **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
 
 
-def pull_requests(query=None):
+def pull_requests(data=None):
     def pr(p):
         commit = p["commits"]["nodes"]
         rollup = (commit[0]["commit"]["statusCheckRollup"] or {}) if commit else {}
@@ -100,7 +98,8 @@ def pull_requests(query=None):
                     issues=[i["number"] for i in p["closingIssuesReferences"]["nodes"]
                             if i and i["repository"]["nameWithOwner"] == REPO])
 
-    data = (query or github_query)(PR_QUERY)
+    if data is None:
+        data = github_query(PR_QUERY)
     return {"devPrs": [pr(p) for p in data["relay"]["dev"]["nodes"]],
             "stagingPr": [pr(p) for p in data["relay"]["staging"]["nodes"]],
             "agentPrs": [pr(p) for p in data["agents"]["task"]["nodes"] if p["headRefName"].startswith("task/")]}
@@ -302,23 +301,27 @@ def pipeline(poller):
     return {"pipeline": stages, "milestones": api("milestones?state=open&per_page=50", lambda rows: [m["title"] for m in rows])}
 
 
-def project(query):
-    data = query(PROJECT_QUERY)["user"]["projectV2"]
-    return {"id": data["id"], "fields": {field["name"]: field for field in data["fields"]["nodes"]}}
-
-
-def poll_project(poller):
-    meta = project(poller.graphql.query)
+def poll_metadata(poller):
+    data = poller.graphql.query(METADATA_QUERY)
+    project = data["user"]["projectV2"]
+    meta = {"id": project["id"], "fields": {field["name"]: field for field in project["fields"]["nodes"]}}
     sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
     write_json(sweep.PROJECT_CACHE, meta)
     poller.set("project", meta)
+    poller.set("prs", pull_requests(data))
 
 
 def poll_issues(poller):
-    snap = sweep.refresh_snapshot(poller.graphql.query)
+    def query_page(query, *args, repo="hr-relay"):
+        full_closed = "states=CLOSED" in args and not any(arg.startswith("since=") for arg in args)
+        # Four nested connections per issue keep a 37-row page below the two-point threshold.
+        size = 100 if full_closed else 37
+        query = query.replace("issues(first:50,", f"issues(first:{size},", 1)
+        return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args)
+
+    snap = sweep.refresh_snapshot(query_page)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
-    agents = sweep.issue_nodes("OPEN", query=lambda query, *args:
-                              poller.graphql.query(query.replace('name:"hr-relay"', 'name:"dot-agents"', 1), *args))
+    agents = sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents"))
     poller.set("agent-issues", agents)
 
 
@@ -358,7 +361,7 @@ def publish_board(poller, directory):
     samples = poller.samples.copy()
     pages = poller.pages.copy()
     now = poller.clock()
-    times = [samples["prs"].at, samples["heads"].at, snap.get("fetched"), *(page.at for page in pages.values())]
+    times = [samples["prs"].at, samples["heads"].at, snap.get("fetched") or None, *(page.at for page in pages.values())]
     oldest = min(times) if all(at is not None for at in times) else None
     heads = samples["heads"].data or {}
     latest = {}
@@ -440,7 +443,7 @@ def make_server(directory, bind, port, poller=None):
                         if not re.fullmatch(r"[0-9]{1,10}", number):
                             return self.send_json({"error": "invalid issue number"}, 400)
                         data = next((row for row in snap["open"] + snap["closed"] if row["number"] == int(number)), None)
-                    return self.send_json(github_poller.Sample(data, snap.get("fetched")).answer(poller.clock()))
+                    return self.send_json(github_poller.Sample(data, snap.get("fetched") or None).answer(poller.clock()))
             if source in ("runs", "jobs", "prs", "heads", "issues", "project", "agent-issues"):
                 try:
                     self.send_json(poller.read(source, query))
@@ -467,8 +470,7 @@ def serve(directory, bind, port):
             Thread(target=tailnet.serve_forever, daemon=True).start()
         poller.schedule(stop, github_poller.RUN_INTERVAL, poller.poll_runs, budget=poller.rest)
         poller.schedule(stop, 5, poller.poll_details, budget=poller.rest)
-        poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(poller.graphql.query)), budget=poller.graphql)
-        poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller), budget=poller.graphql)
+        poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_metadata(poller), budget=poller.graphql)
         poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller), budget=poller.graphql)
         poller.schedule(stop, 10, lambda: poller.set("heads", branch_heads()))
         poller.schedule(stop, PIPELINE_INTERVAL, lambda: poller.set("pipeline", pipeline(poller)), budget=poller.rest)

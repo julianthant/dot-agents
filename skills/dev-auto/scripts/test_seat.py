@@ -45,12 +45,11 @@ assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
 assert x("plus", plus, H, [], 0, 90) == "weekly 90%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, M, [M], 0, 98) == "weekly 98%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, "gpt-6.2-luna:low", [], 0, 0).startswith("no weight")
-# Pro Lite runs two gpt-6.2-astra reviewers at a time and no coders, whatever its weekly (operator 2026-12-02).
+# Pro Lite runs coders and gpt-6.2-astra reviewers under the Plus capacity, with no 5-hour limit (operator 2026-12-02).
 A = "gpt-6.2-astra:medium"
-assert x("prolite", lite, A, [], 99, 97) is None
-assert x("prolite", lite, M, [], 0, 0) == "gpt-6.2-sol:medium: gpt-6.2-astra reviewers only"
-assert x("prolite", lite, A, [A], 0, 0) is None
-assert x("prolite", lite, A, [A, A], 0, 0) == "2 held: 2 gpt-6.2-astra reviewers at a time"
+assert x("prolite", lite, A, [], 99, 0) is None
+assert x("prolite", lite, M, [A, A], 99, 0) is None
+assert x("prolite", lite, H, [A, A, M], 0, 0) == "capacity 3 + 2 over 4"
 # Exercise the CLI against an isolated account, hold file and read-only Orca fixture.
 with TemporaryDirectory() as temp:
     root = Path(temp)
@@ -122,7 +121,7 @@ with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     assert seat("gpt-6.2-astra")[0]["id"] == "lite"
     assert seat("gpt-6.2-sol")[0]["id"] == "free"
     use["free"] = (95, 20)
-    assert seat("gpt-6.2-sol")[0] is None  # Pro Lite takes no coders
+    assert seat("gpt-6.2-sol")[0]["id"] == "lite"  # Pro Lite takes Sol coders once every Plus seat is full (operator 2026-12-02)
 
 # A failed handoff survives hold cleanup and overrides lagging usage until the affected window resets.
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
@@ -338,7 +337,7 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
 with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
         patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
         patch.object(pick, "windows", return_value=(0, 0)), \
-        patch.dict(pick.LIM["codex"]["prolite"], reviewers=1):  # one per account, so the second start needs the other
+        patch.dict(pick.LIM["codex"]["prolite"], capacity=1):  # one per account, so the second start needs the other
     host = "test-wsl"
     model = "gpt-6.2-astra"
     route = ("codex", model, "medium")

@@ -33,13 +33,13 @@ handoff_5h = 97
 # continues in a fresh session on another account.
 [codex.plus]
 capacity = 4            # weights below; e.g. 4 medium, or 2 high, or 1 high + 2 medium
-weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # gpt-6.2-astra reviewers run only on the Pro Lite account
+weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # gpt-6.2-astra runs only on the Pro Lite account
 handoff_5h = 95
 
-[codex.prolite]         # no 5-hour limit; gpt-6.2-astra reviewers only, no coders, at any weekly
-reviewers = 2           # operator 2026-12-02 (was 1 since 2026-12-01)
-weekly_handoff = 100    # at 100% weekly the reviewer hands off to another account
-weekly_single_sol = true  # unused since 2026-12-01: Pro Lite runs no gpt-6.2-sol workers
+[codex.prolite]         # no 5-hour limit; operator 2026-12-02: Plus caps, coders and gpt-6.2-astra reviewers
+capacity = 4
+weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2, "gpt-6.2-astra:medium" = 1 }
+weekly_handoff = 100    # at 100% weekly a worker hands off to another account
 prefer_models = ["gpt-6.2-astra"]
 
 [antigravity]

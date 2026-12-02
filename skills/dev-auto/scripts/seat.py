@@ -184,12 +184,6 @@ def claude_reason(plan, model, held, five, week):
 
 
 def codex_reason(plan_name, plan, route, held, five, week):
-    if plan_name == "prolite":  # Astra reviewers only, no coders
-        if not route.startswith("gpt-6.2-astra:"):
-            return f"{route}: gpt-6.2-astra reviewers only"
-        if len(held) >= plan["reviewers"]:
-            return f"{len(held)} held: {plan['reviewers']} gpt-6.2-astra reviewers at a time"
-        return None
     weights = plan["weights"]
     if route not in weights:
         return f"no weight for {route} in limits.toml"
@@ -198,7 +192,7 @@ def codex_reason(plan_name, plan, route, held, five, week):
     # The Codex CLI silently swaps gpt-6.2-sol for GPT-6-Luna this close to empty, and the worker stalls (#89).
     if route.startswith("gpt-6.2-sol:") and 100 - week <= SOL_MIN_LEFT_WEEKLY:
         return f"weekly {week:.0f}%: gpt-6.2-sol drops to GPT-6-Luna at {SOL_MIN_LEFT_WEEKLY}% left"
-    if five >= plan["handoff_5h"]:
+    if "handoff_5h" in plan and five >= plan["handoff_5h"]:  # Pro Lite has no 5-hour limit
         return f"5-hour {five:.0f}% at handoff {plan['handoff_5h']}%"
     if week >= LIM["weekly"]["codex_sol_medium_only"] and route != "gpt-6.2-sol:medium":
         return f"weekly {week:.0f}%: gpt-6.2-sol medium only"

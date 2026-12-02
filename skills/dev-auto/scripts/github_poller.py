@@ -117,7 +117,7 @@ class Quota:
         budget = self.budget()
         remaining = budget["remaining"] if budget["remaining"] is not None else float("inf")
         if self.resource == "graphql":
-            # Start pacing before the rolling cap leaves too little room for an issue scan.
+            # Start pacing before the rolling cap, not only when GitHub runs low.
             remaining = min(remaining, 2 * (self.hourly_limit - budget["pointsLastHour"]))
         if remaining >= 1000:
             return 1
@@ -125,8 +125,9 @@ class Quota:
             return 2
         return 4 if remaining >= 250 else 8
 
-    def request(self, args):
-        if self.budget()["limitedUntil"]:
+    def request(self, args, room=0):
+        budget = self.budget()
+        if budget["limitedUntil"] or budget["pointsLastHour"] + self.reserve + room > self.hourly_limit:
             raise Unavailable(f"GitHub {self.resource} polling budget reached")
         code = 0
         cost = self.reserve
@@ -172,11 +173,11 @@ class GraphQL(Quota):
         # The current queries cost at most four points. Reserve extra for incomplete responses.
         super().__init__("graphql", GRAPHQL_HOURLY_LIMIT, 10, **options)
 
-    def query(self, query, *variables):
+    def query(self, query, *variables, room=0):
         fields, close, trailing = query.rpartition("}")
         query = fields + "rateLimit { cost }" + close + trailing
         with self.request_lock:
-            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables])
+            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], room)
         if code != 200 or body.get("errors"):
             raise ValueError(f"GitHub GraphQL query failed (HTTP {code})")
         return body["data"]

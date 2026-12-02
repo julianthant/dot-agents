@@ -55,6 +55,8 @@ user(login: "julianthant") { projectV2(number: 5) {
 PR_QUERY = "query {" + PR_SELECTION + "}"
 METADATA_QUERY = "query {" + PR_SELECTION + PROJECT_SELECTION + "}"
 ISSUES_INTERVAL = 45
+# Points of the hourly cap that PR and Project reads leave for issue scans.
+ISSUES_ROOM = 150
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
 
@@ -302,7 +304,7 @@ def pipeline(poller):
 
 
 def poll_metadata(poller):
-    data = poller.graphql.query(METADATA_QUERY)
+    data = poller.graphql.query(METADATA_QUERY, room=ISSUES_ROOM)
     project = data["user"]["projectV2"]
     meta = {"id": project["id"], "fields": {field["name"]: field for field in project["fields"]["nodes"]}}
     sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -313,10 +315,8 @@ def poll_metadata(poller):
 
 def poll_issues(poller):
     def query_page(query, *args, repo="hr-relay"):
-        full_closed = "states=CLOSED" in args and not any(arg.startswith("since=") for arg in args)
         # Four nested connections per issue keep a 37-row page below the two-point threshold.
-        size = 100 if full_closed else 37
-        query = query.replace("issues(first:50,", f"issues(first:{size},", 1)
+        query = query.replace("issues(first:50,", "issues(first:37,", 1)
         return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args)
 
     snap = sweep.refresh_snapshot(query_page)
@@ -457,6 +457,12 @@ def make_server(directory, bind, port, poller=None):
     return ThreadingHTTPServer((bind, port), partial(Handler, directory=directory))
 
 
+def schedule_graphql(poller, stop):
+    # Issue scans keep their pace to stay inside the freshness window; PR and Project reads slow near the cap.
+    poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_metadata(poller), budget=poller.graphql)
+    poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller))
+
+
 def serve(directory, bind, port):
     if bind != "127.0.0.1":
         addresses = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=5).split()
@@ -470,8 +476,7 @@ def serve(directory, bind, port):
             Thread(target=tailnet.serve_forever, daemon=True).start()
         poller.schedule(stop, github_poller.RUN_INTERVAL, poller.poll_runs, budget=poller.rest)
         poller.schedule(stop, 5, poller.poll_details, budget=poller.rest)
-        poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_metadata(poller), budget=poller.graphql)
-        poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller), budget=poller.graphql)
+        schedule_graphql(poller, stop)
         poller.schedule(stop, 10, lambda: poller.set("heads", branch_heads()))
         poller.schedule(stop, PIPELINE_INTERVAL, lambda: poller.set("pipeline", pipeline(poller)), budget=poller.rest)
         poller.schedule(stop, 5, lambda: publish_board(poller, directory))

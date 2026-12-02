@@ -538,6 +538,11 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     sweep.fill_tick(args)
     check.assertEqual([call.args[1]["number"] for call in start.call_args_list], [ticket["number"]])
     check.assertIn('"issue": 41, "reason": "live #40 owns over-ceiling src/occupied/file"', output.getvalue())
+    output.truncate(0)
+    output.seek(0)
+    sweep.fill_tick(SimpleNamespace(**{**vars(args), "dry_run": True}))
+    check.assertIn('"issue": 41, "reason": "live #40 owns over-ceiling src/occupied/file"', output.getvalue())
+    check.assertNotIn('"issue": 41, "repo"', output.getvalue())  # no "would start" line for it
 
 # The ceiling counts every line at the base ref, globs included; no file under the paths is no file over it.
 with TemporaryDirectory() as tmp:

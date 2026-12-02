@@ -1851,7 +1851,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False, lost_relay=False,
-                                rerequest=False):
+                                rerequest=False, no_seat=False):
     ticket, state = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
@@ -1951,7 +1951,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         stack.enter_context(patch.object(tick, "worker_settings"))
         stack.enter_context(patch.object(pick, "STATE", tick.Path(tmp)))
         stack.enter_context(patch.object(pick, "HOLDS", tick.Path(tmp) / "holds.json"))
-        stack.enter_context(patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])))
+        stack.enter_context(patch.object(pick, "pick", return_value=(None, ["full"]) if no_seat else
+                                         ({"id": "seat", "label": "seat"}, [])))
         seat_start = stack.enter_context(patch.object(tick.fleet_seat, "start", wraps=tick.fleet_seat.start))
         if lost:
             with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
@@ -1987,17 +1988,20 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         assert "reviews" not in tables and "review_mail" not in tables
         # #89: the coder's model is recorded once it asks for review on a green SHA, never at its start.
         recorded_models = tick.recorded_coder_models(db, "julianthant/hr-relay", 41)
-        assert recorded_models == (["gpt-6.2-sol"] if starts else []), recorded_models
+        # A green request that waits for a seat still records it, so a manual reviewer start excludes it.
+        assert recorded_models == (["gpt-6.2-sol"] if starts or no_seat else []), recorded_models
         assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
-        assert len(seat_start.call_args_list) == len(starts)
-    assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict else 0)
+        assert no_seat or len(seat_start.call_args_list) == len(starts)
+    assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict and not no_seat else 0)
+    assert not no_seat or seat_start.call_args_list, "the green request never reached seat choice"
     assert len(relays) == int(relay) + rerequest
-    assert len(notices) == (1 if conclusion == "failure" else 0)
-    if notices:
+    assert len(notices) == (1 if conclusion == "failure" or no_seat else 0)  # a seat wait posts its notice
+    if notices and not no_seat:
         assert sha in notices[0] and "not green" in notices[0]
 
 
 check_worker_review_request("success")
+check_worker_review_request("success", no_seat=True)
 check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)
 check_worker_review_request("success", lost=True)
@@ -3197,7 +3201,9 @@ with TemporaryDirectory() as tmp:
     assert f.comments[0].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: full)")
     assert json.loads(f.holds.read_text())["term_restart"]["agent"] == "claude"
-    assert tick.review_state(f.db, "run", 553)["coder_models"] == ["gpt-6.2-sol", "claude-opus-5-5"]
+    # #89: a restart records no model for reviewer choice; the restarted coder's green report will.
+    assert tick.review_state(f.db, "run", 553)["model"] == "claude-opus-5-5"
+    assert tick.recorded_coder_models(f.db, "julianthant/hr-relay", 553) == []
 
 # A reviewer handoff enforces the same UI advisor restriction as the first review.
 with TemporaryDirectory() as tmp:
@@ -3963,7 +3969,7 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") not in calls and len(f.notes) == 1
     assert list(dict(real.execute("SELECT terminal,state FROM watch"))) == ["term_restart"]
     assert tick.review_state(real, "run", 553)["coder"] == "ctx_restart"
-    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == ["gpt-6.2-astra"]
+    assert tick.recorded_coder_models(real, "julianthant/hr-relay", 553) == []
     assert f.cards[-1] == ("Coding", "coder gpt-6.2-astra medium @x2")
 
 # A crash relaunches once, on any seat, in the worker's own phase; a second crash goes to the Run as Needs you.

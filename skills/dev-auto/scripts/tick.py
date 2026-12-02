@@ -2025,7 +2025,6 @@ def remember_coder_models(db, repo, issue, state, *observed):
         for model in models:
             db.execute("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)", (repo, issue, model))
     if state is not None:
-        state["coder_models"] = models
         if repo:
             state["repo"] = repo
         if observed and observed[-1]:
@@ -2160,7 +2159,10 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
     model = worker_receipt["startOptions"]["launch"]["effective"]["model"]
     if not model:
         raise OrcaError("coder model is unavailable")
-    models = [model, *recorded_coder_models(db, checkout, number)]
+    # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
+    with db:
+        remember_coder_models(db, checkout, number, None, model)
+    models = recorded_coder_models(db, checkout, number)
 
     def reserve_request(row, selected, reason):
         path = Path(tree["path"])
@@ -2172,8 +2174,6 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
         with db:
             db.execute("INSERT INTO review_requests (run,issue,sha,request,coder) VALUES (?,?,?,?,?)",
                        (run, number, sha, request_id, coder))
-            # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
-            remember_coder_models(db, checkout, number, None, model)
         inventory.invalidate()
 
     try:
@@ -3178,11 +3178,6 @@ def card_agent(text, reviewer, label, route=None):
     return " · ".join(parts)
 
 
-def card_coder_model(text):
-    if match := re.match(r"\s*coder\s+([\w.-]+)(?:/([\w.-]+)/[-\w]+)?(?=\s|$)", text or "", re.I):
-        return match[2] or match[1]
-
-
 ACTIVE = ("Coding", "CI running", "Reviewing", "Fixing", "Handed off")
 
 
@@ -3705,7 +3700,6 @@ def watch_pass(args, db, actions, errors, reads):
                                     worktree=show["worker"]["worktreeId"], route=selected, account=account["id"],
                                     label=account["label"], note=note, retry=retry and not fresh_task, role=role,
                                     host=host, repo=ticket and ticket["repo"], leased=leased,
-                                    previous_model=current_route[1],
                                     fallback=fleet_seat.fallback_note(route, selected, reason))
             if fresh_task:
                 state["pending"].update(fresh_title=restart_title, fresh_spec=restart_spec)
@@ -3851,11 +3845,11 @@ def watch_pass(args, db, actions, errors, reads):
                            "role": role, "fallback": p.get("fallback"), "dispatch": new}
             if p.get("leased"):
                 row["card"]["repo"] = ticket["repo"]
+        # A restarted coder's model counts for reviewer exclusion only once it reports green (#89).
+        if review and role == "coder" and ticket and not ticket.get("research"):
+            review.update(repo=f"{OWNER}/{ticket['repo']}", model=route[1] or review.get("model"))
         # One transaction: an interruption leaves either the predecessor row (adopted again) or the new row.
         with db:
-            if role == "coder" and ticket and not ticket.get("research"):
-                repo = f"{OWNER}/{ticket['repo']}"
-                remember_coder_models(db, repo, number, review, p.get("previous_model"), route[1])
             if review:
                 db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(review)))
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))

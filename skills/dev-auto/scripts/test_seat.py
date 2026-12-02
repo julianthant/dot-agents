@@ -537,7 +537,7 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
             assert "3 of 3 sessions" in receipt["fallback"], receipt
 
 # #89: a manual reviewer avoids only models recorded at a coder's green report. A fill start's review row,
-# the card's Agent text and the Coder: line all name Opus here, yet none of them excludes it.
+# a hand `start --role coder`, the card's Agent text and the Coder: line all name Opus here, yet none excludes it.
 import sqlite3
 import tick
 for recorded in (False, True):
@@ -568,15 +568,21 @@ for recorded in (False, True):
                 return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
             if args[:2] == ("orchestration", "run-current"):
                 return {"runId": "run"}
-            assert args[args.index("--model") + 1] == expected[1], args
-            return {"dispatchId": "review", "effects": [{"kind": "terminal", "role": "agent", "id": "term-review"}]}
+            if args[:2] == ("orchestration", "task-list"):
+                return CLAIMED(57, "coder")
+            task = args[args.index("--task") + 1]
+            assert args[args.index("--model") + 1] == ("claude-opus-5-5" if task == "coder" else expected[1]), args
+            return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
 
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
               patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
               patch.object(pick.account_usage, "load_config", return_value={}),
               patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
+              patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
+            assert pick.main(["start", "--role", "coder", "--issue", "57", "--claim", "c1", "--host", "local",
+                              "--route", "claude/claude-opus-5-5/medium", "--task", "coder"]) == 0
             assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
                               "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
         assert json.loads(output.getvalue().splitlines()[-1])["route"] == list(expected)

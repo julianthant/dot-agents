@@ -1,11 +1,10 @@
 ---
 name: worker
 description: >-
-  Use this skill when you are the coder on a ticket whose body carries `Drive: worker`: it drives
-  that one ticket from start to auto-merge yourself, through the progress file, the Project card,
-  green task CI, a review request, FIX rounds, the merge gate and the PR. Not for reviewing a
-  ticket (reviewer), coordinating the fleet (dev-auto) or a ticket without the `Drive: worker`
-  line (roles/coder.md).
+  Use this skill when you are the coder on a fleet ticket: it drives that one ticket from start
+  to auto-merge yourself, through the progress file, the Project card, green task CI, a review
+  request, FIX rounds, the merge gate and the PR. Not for reviewing a ticket (reviewer) or
+  coordinating the fleet (dev-auto).
 ---
 
 # worker

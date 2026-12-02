@@ -13,7 +13,7 @@ at every step. A ticket's coder runs steps 1-4, then merges into the feature bra
 `fix-ci` belong to the feature's pull request.
 
 1. `deslop`
-2. `review`; on a ticket with a reviewer, the `duo` loop
+2. `review`; on a fleet ticket, the `reviewer` skill's verdict
 3. Hard work only: `interrogate`
 4. `done-check`
 5. `pr`

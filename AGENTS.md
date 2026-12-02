@@ -6,8 +6,9 @@ operator's chat overrides both.
 
 ## Overview
 
-- Work arrives as an Orca orchestration task from the coordinator (the Subaru bot) or directly
-  from the operator. Planned work is a GitHub issue in the repository's Project; your spec names it.
+- Work arrives as an Orca orchestration task from the fleet (the sweep or the orchestrator, the
+  dedicated session bound to the Run) or directly from the operator. Planned work is a GitHub
+  issue in the repository's Project; your spec names it.
 - Complete authorized work. Resolve routine choices yourself; ask only for missing intent, changed
   scope or required permission. Preserve settled decisions.
 - Usage-limit resumptions are expected: recover verified state and continue without restarting
@@ -18,7 +19,7 @@ operator's chat overrides both.
 - Read the nearest module instructions before editing. Load exactly the skills your spec or issue
   names. Use `/ui` for frontend work.
 - Report through Orca mail: `orca orchestration ask` for a question only the operator or
-  coordinator can answer, and `worker_done` when finished. Never type into another agent's terminal.
+  orchestrator can answer, and `worker_done` when finished. Never type into another agent's terminal.
 - Start blocker notes `Waiting on: review | ci | operator | issue:<n> | process <pid>`. Review
   results start `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
 - Give Done / Now / Remaining once at start or genuine resume; later updates report only new
@@ -27,8 +28,9 @@ operator's chat overrides both.
   report the handoff path in `worker_done` and stop. Never resume a session older than an hour;
   a fresh session continues from the handoff.
 - Plan with `/dev-plan`; execute with `/cook`. Planning alone never edits code or starts workers.
-  Only the coordinator starts workers, through `orca orchestration worker-start` and the account
-  picker in `~/.agents/skills/dev-auto`.
+  Only the sweep and the orchestrator start workers, through `seat.py start` in
+  `~/.agents/skills/dev-auto/scripts/`. Role procedures live in skills: `worker` (coder),
+  `reviewer` and `dev-auto` (orchestrator).
 - `/discuss` and `/grill` are stateless. Use `/grill` for real operator choices.
 
 ## Git
@@ -56,8 +58,8 @@ operator's chat overrides both.
 
 - Browser work uses the `playwright-cli` skill; explain and ask before switching tools. Never use
   Chrome-extension automation or chrome-devtools.
-- Skills live once in `~/.agents/skills/`; edit them only there. Model and worker-role choices
-  belong in each tool's own instructions, never in skills.
+- Skills live once in `~/.agents/skills/`; edit them only there. Model routes belong in each
+  tool's own instructions, never in skills.
 
 ## Security
 

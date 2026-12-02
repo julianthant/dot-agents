@@ -3913,8 +3913,43 @@ def signal_tick(opts, checkout):
     failures = []
     for entry in list(stamp.get("pending", [])):
         run_id = entry["run"]
+        title = f"signal {run_id} attempt 1"
+        saved_title = entry.get("task_title")
         try:
-            if signal_run(opts, checkout, stamp, entry):
+            if saved_title or entry.get("starting"):
+                actor, run = supervisor(opts)
+                try:
+                    reply = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")
+                except AttributeError as e:
+                    raise OrcaError("malformed signal task-list envelope") from e
+                tasks = reply.get("tasks") if isinstance(reply, dict) and not reply.get("truncated") else None
+                if not isinstance(tasks, list) or not all(
+                        isinstance(task, dict) and isinstance(task.get("task_title"), str) for task in tasks):
+                    raise OrcaError("malformed or incomplete signal task-list reply")
+                reconciled_title = saved_title or title
+                if any(task["task_title"] == reconciled_title for task in tasks):
+                    log("signal", {"run": run_id, "adopted": reconciled_title})
+                    stamp["pending"].remove(entry)
+                    write_stamp(stamp)
+                    continue
+                if entry.get("starting"):
+                    raise OrcaError(f"signal start unconfirmed for {reconciled_title}")
+
+            # signal_run writes the entry before seat.start and keeps the title on a definitive refusal.
+            entry["task_title"] = title
+            refused = False
+            try:
+                finished = signal_run(opts, checkout, stamp, entry)
+            except (StartNotApplied, fleet_seat.NoSeat):
+                refused = True
+                raise
+            finally:
+                if not refused and not entry.get("starting"):
+                    if saved_title:
+                        entry["task_title"] = saved_title
+                    else:
+                        del entry["task_title"]
+            if finished:
                 stamp["pending"].remove(entry)
                 write_stamp(stamp)
         except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError, fleet_seat.NoSeat) as e:

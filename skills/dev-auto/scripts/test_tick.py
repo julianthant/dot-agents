@@ -1854,9 +1854,12 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
                                 rerequest=False):
     ticket, state = review_fixture()
     head = [sha]
-    ticket.update(body="Drive: worker\nCoder: codex / gpt-6.2-sol / medium\n"
+    # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
+    # committing coder's model (gpt-6.2-sol) and recorded models may keep a reviewer model out.
+    ticket.update(body="Drive: worker\nCoder: claude / claude-opus-5-5 / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
-                  agent=state["agent"], stage="Reviewing")
+                  agent="coder claude-opus-5-5 medium @seat", route=("claude", "claude-opus-5-5", "medium", None),
+                  stage="Reviewing")
     args = SimpleNamespace(issue=None, coder=None)
     comments = [{"id": 123, "body": f"Review request: {sha}", "created_at": "2026-12-01T19:00:00Z",
                  "author_association": "OWNER"}]
@@ -1868,7 +1871,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
     starts, notices, relays = [], [], []
     messages = [recorded, dict(report("unrelated", f"REVIEW VERDICT: PUSH {sha}", msg_id="unrelated"),
                                payload={"taskId": "unrelated", "outcome": "succeeded"})]
-    verdict_body = f"REVIEW VERDICT: PUSH {sha}\nNo blocking findings."
+    verdict_body = f"REVIEW VERDICT: {'FIX' if rerequest else 'PUSH'} {sha}\n" + (
+        "1. Fix the evidence." if rerequest else "No blocking findings.")
     relayed_bodies = [verdict_body]
 
     def orca(*argv):
@@ -1948,6 +1952,7 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         stack.enter_context(patch.object(pick, "STATE", tick.Path(tmp)))
         stack.enter_context(patch.object(pick, "HOLDS", tick.Path(tmp) / "holds.json"))
         stack.enter_context(patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])))
+        seat_start = stack.enter_context(patch.object(tick.fleet_seat, "start", wraps=tick.fleet_seat.start))
         if lost:
             with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
                 tick.review_tick(args, db)
@@ -1983,6 +1988,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
         # #89: the coder's model is recorded once it asks for review on a green SHA, never at its start.
         recorded_models = tick.recorded_coder_models(db, "julianthant/hr-relay", 41)
         assert recorded_models == (["gpt-6.2-sol"] if starts else []), recorded_models
+        assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
+        assert len(seat_start.call_args_list) == len(starts)
     assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict else 0)
     assert len(relays) == int(relay) + rerequest
     assert len(notices) == (1 if conclusion == "failure" else 0)
@@ -2189,8 +2196,11 @@ with (sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", retu
       patch.object(pick, "pick", side_effect=ui_review_seat), patch.object(tick, "worker_settings"),
       patch.object(tick, "command", return_value=""), patch.object(tick, "record_hold"),
       patch.object(tick, "review_card"), patch.object(tick, "runtime", return_value=full_start("reader", "pane"))):
+    # The Sonnet coder reported green before its fallback; the Opus coder's green report records Opus.
+    tick.remember_coder_models(db, "julianthant/hr-relay", 41, None, "claude-sonnet-5-5")
     tick.review_step(db, "run", [], ticket, state, [recorded])
     assert tick.review_state(db, "run", 41)["reviewer"]["route"][1] == "gemini-4-hydrogen-xhigh"
+    assert tick.recorded_coder_models(db, "julianthant/hr-relay", 41) == ["claude-sonnet-5-5", "claude-opus-5-5"]
 
 # Close and fill must see a worker started after watch loaded the Run's inventory.
 ticket, state = review_fixture()
@@ -3200,6 +3210,7 @@ with TemporaryDirectory() as tmp:
     tick.save_review(f.db, "run", 553, {"coder": "coder", "expected": f.dispatch, "stage": "Reviewing",
                      "model": "claude-opus-5-5", "coder_models": ["claude-sonnet-5-5", "claude-opus-5-5"],
                      "reviewer": {"dispatch": f.dispatch}})
+    tick.remember_coder_models(f.db, "julianthant/hr-relay", 553, None, "claude-sonnet-5-5", "claude-opus-5-5")
     f.seat_routes = {advisor[:3]: ["x2"], ("claude", "claude-opus-5-5", "medium"): ["x2"],
                      ("antigravity", "gemini-4-hydrogen-xhigh", "-"): ["x2"]}
     assert ("orchestration", "worker-start") in f.tick()

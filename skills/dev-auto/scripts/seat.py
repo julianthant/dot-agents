@@ -896,7 +896,7 @@ def main(argv=None):
         return 0 if ready and seat else 1
     if args.issue < 1:
         p.error("--issue needs a positive issue number")
-    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, card_coder_model, coder_route, command, project_meta,
+    from tick import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, project_meta,
                       recorded_coder_models, review_route, runtime, section, ui_advisor_route)
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
@@ -975,16 +975,9 @@ def main(argv=None):
     def coder_history():
         if not db_path.exists():
             return []
+        # Only models recorded at a green report count: a start, a card or a Coder: line never does (#89).
         with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
-            models = recorded_coder_models(db, repo, args.issue)
-            if models or not db.execute("SELECT 1 FROM sqlite_master WHERE name='reviews'").fetchone():
-                return models
-            # The older review rows have a current model and are scoped to the bound Run.
-            if not db.execute("SELECT 1 FROM reviews WHERE issue=?", (args.issue,)).fetchone():
-                return []
-            row = db.execute("SELECT state FROM reviews WHERE run=? AND issue=?", (bound_run(), args.issue)).fetchone()
-            state = json.loads(row[0]) if row else {}
-            return recorded_coder_models(db, repo, args.issue, state) if state.get("repo", repo) == repo else []
+            return recorded_coder_models(db, repo, args.issue)
 
     def notify(note, request):
         run_id = bound_run()
@@ -1016,12 +1009,8 @@ def main(argv=None):
         allow_named = False
         if args.role in ("coder", "reviewer") and not args.retry_request:
             models = coder_history()
-            if not models and (actual := card_coder_model(agent_card()[2])):
-                models = [actual]
         if args.role == "reviewer" and not args.retry_request:
             coder = coder_route(body)
-            if not models and coder:
-                models = [coder[1]]
             if coder == SONNET_ADVISOR and re.search(r"(?i)\bReviewer:", body):
                 named = review_route(body)
                 allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)

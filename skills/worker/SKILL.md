@@ -21,10 +21,10 @@ the Run. Mail it with no `--to` for a question, a park or a stop.
 
 ## Start
 
-0. Check your claim. Your brief ends with `Claim: refs/claims/<n> <sha>`. Run
-   `git ls-remote origin refs/claims/<n>` in your worktree; if its first field is not that SHA,
-   send `worker_done --outcome failed` with subject `claim mismatch` and stop: another starter
-   holds the ticket.
+0. Check your claim. Your brief ends with `Claim: julianthant/<repo> refs/claims/<n> <sha>`. Run
+   `git ls-remote https://github.com/julianthant/<repo>.git refs/claims/<n>`; if its first field
+   is not that SHA, send `worker_done --outcome failed` with subject `claim mismatch` and stop:
+   another starter holds the ticket.
 1. Read the issue from the roadmap's `GET /issues?number=<n>` and check that `stale` is false; for
    a repository the roadmap doesn't serve, use `gh issue view <n> --repo <owner/repo>`. Note its
    `Owned paths`, `Branch`, `Checks`, `Gate`, `Skills` and `Reviewer` lines.

@@ -49,7 +49,7 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 - `anchor.sh <subcommand> [args]`: runs `orca orchestration <subcommand>` as the anchor. It adds
   `--from` and `--run` from `~/.local/state/dev-auto/anchor.json`. Use it for `send`, `reply`,
   `worker-start`, `inbox` and `worker-list`.
-- `rowset.py <issue> '<json patch>'`: patches the tick's review row (`reviews` in
+- `python3 rowset.py <issue> '<json patch>'`: patches the tick's review row (`reviews` in
   `~/.local/state/dev-auto/starts.sqlite`). A `null` value drops a key.
 - `restart.sh <issue> <old-ctx> <task> <worktree-id> <effort> "<note>"`: restarts a dead Codex
   coder that the tick cannot restart.
@@ -58,12 +58,12 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 ## On each wake
 
 - **question**: decide it when you would recommend an answer, and reply with
-  `anchor.sh reply <msg> <body>`. Ask the operator only for sign-in and Duo, live dry runs on
-  real data, releases and scope changes.
+  `anchor.sh reply --id <msg> --body <text>`. Ask the operator only for sign-in and Duo, live
+  dry runs on real data, releases and scope changes.
 - **escalation / Needs you**: read the worker (`worker-read --dispatch <id>`, `tread.sh`), fix the
   cause, and leave the ticket for the tick to resume.
 - **third FIX**: when the rounds are converging, reset the row's review count
-  (`rowset.py <n> '{"history": []}'`) before the tick consumes the FIX, and post a final-round
+  (`python3 rowset.py <n> '{"history": []}'`) before the tick consumes the FIX, and post a final-round
   ruling on the issue. When the same class of bug keeps coming back, give a rule for the class,
   not a fix for one phrase. Otherwise change the route, split or narrow the ticket, and record
   why on the issue.
@@ -84,7 +84,7 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 - **Follow-ups**: a send to a settled Dispatch creates a new follow-up Dispatch in the same
   terminal. After that send, find the live one (`anchor.sh worker-list`, state `ready`, by
   worktree) and point the row at it with
-  `rowset.py <n> '{"coder": "<ctx>", "expected": "<ctx>"}'`.
+  `python3 rowset.py <n> '{"coder": "<ctx>", "expected": "<ctx>"}'`.
 - **Hand restarts**: the tick restarts handed-off and crashed workers itself, so check before
   starting one. It cannot restart a worker whose liveness is `unverifiable` (dead after a
   reboot): use `restart.sh`. Before any other hand restart, insert the old ctx into
@@ -103,8 +103,11 @@ Use `seat.py start` for every hand start. To start a reviewer as a helper, run i
 calling worker's live Dispatch with its Orca environment intact.
 
 ```sh
-python3 scripts/seat.py claim --issue "$issue" --checkout "$checkout"   # exit 1: someone else holds it
-python3 scripts/seat.py start --role coder --issue "$issue" --claim "$sha" --checkout "$checkout" \
+# $checkout is a checkout of $repo, the issue's repository. Exit 1: another starter holds the
+# ticket, or its Area or the total cap is full; start nothing.
+held=$(python3 scripts/seat.py claim --repo "$repo" --issue "$issue" --checkout "$checkout") || exit 1
+sha=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])' <<<"$held")
+python3 scripts/seat.py start --role coder --repo "$repo" --issue "$issue" --claim "$sha" --checkout "$checkout" \
   --host local --route codex/gpt-6.2-sol/medium --worktree "$worktree" --spec-file "$brief"
 python3 scripts/seat.py due
 ```

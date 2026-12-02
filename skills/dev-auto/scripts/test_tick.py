@@ -7,6 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
+from unittest import TestLoader, TextTestRunner
 from unittest.mock import Mock, patch
 
 import tick
@@ -2799,6 +2800,8 @@ class Fleet:
         self.cfg = None  # accounts.toml rows, when a test needs labels
         self.closed = False  # the issue has left the Project's open tickets
         self.host = "local"
+        self.paired_proxy = False
+        self.omit_show_handle = False
         self.receipts = {}  # Orca's recorded receipts by request id
         self.db = sqlite3.connect(":memory:")
 
@@ -2898,7 +2901,7 @@ class Fleet:
             assert args[3] == self.dispatch, args
             retry = "ctx_coder" if self.dispatch == "ctx_restart" and self.started_retry is not False else None
             return {"dispatch": {"id": self.dispatch, "runId": "run", "taskId": "task_coder", "status": self.status,
-                                 "assigneeHandle": self.terminal, "lastFailure": self.failure,
+                                 "assigneeHandle": None if self.omit_show_handle else self.terminal, "lastFailure": self.failure,
                                  "retryOfDispatchId": retry, "followUpOf": self.follow_of},
                     "worker": {"state": self.state, "worktreeId": self.worktree, "dispatchId": self.dispatch,
                                "effects": [{"kind": "terminal", "role": "agent", "action": "created", "id": self.terminal}],
@@ -3014,8 +3017,20 @@ class Fleet:
             assert host == self.host != "local", args
             reply = self.orca(*args)
             if args[:2] == ("orchestration", "worker-show"):
+                if self.paired_proxy:
+                    reply["dispatch"]["assigneeHandle"] = None
+                    reply.update(worker={"stage": "server_record", "worktreeId": None}, projection=None, terminal=None)
+                    return reply
                 reply["dispatch"]["runId"] = "remote-run"
             return reply
+
+        def remote_output(host, path, args):
+            if args[:3] == ("orca", "orchestration", "worker-show"):
+                assert host == self.host and path == Path("/wt"), (host, path)
+                reply = self.orca(*args[1:])
+                reply["dispatch"]["runId"] = "remote-run"
+                return json.dumps({"ok": True, "result": reply})
+            return self.git(*args)
 
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
         out = io.StringIO()
@@ -3030,7 +3045,7 @@ class Fleet:
                 patch.object(pick.account_usage, "host_orca", side_effect=remote), \
                 (patch.object(pick.account_usage, "remote_account", side_effect=lambda host, *args: remote(host, "account", *args))
                  if self.host != "local" else nullcontext()), \
-                patch.object(pick.account_usage, "remote_output", side_effect=lambda host, path, argv: self.git(*argv)), \
+                patch.object(pick.account_usage, "remote_output", side_effect=remote_output), \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
                 patch.object(tick.time, "time", return_value=self.now), redirect_stdout(out):
             try:
@@ -4031,6 +4046,58 @@ with TemporaryDirectory() as tmp:
     f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
     assert ("orchestration", "worker-start") in f.tick()
     assert tick.review_state(f.db, "run", 553)["coder"] == "ctx_restart"
+
+class LeaseWatchAcceptance(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.fleet = Fleet(temp.name, screen=CLAUDE_WORKING)
+        self.fleet.ticket["lease"] = self.fleet.now
+        self.start = ("orchestration", "worker-start")
+
+    def test_wsl_handoff_restarts_from_execution_host_evidence(self):
+        f = self.fleet
+        f.host = "WSL"
+        f.holds.write_text(json.dumps({"term_coder": {"account": "jzaw", "label": "jzaw", "host": f.host}}))
+        f.paired_proxy = True
+        f.due = lambda cfg, host, now: [("jzaw", "term_coder", "usage handoff point")] if host == f.host else []
+        f.tick()
+        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: hand off now")])
+        f.checkpoint_failure()
+        self.assertIn(self.start, f.tick(1))
+        self.assertEqual(json.loads(f.holds.read_text())["term_restart"]["host"], f.host)
+
+    def test_reboot_without_a_show_handle_restarts_once(self):
+        f = self.fleet
+        f.omit_show_handle = True
+        f.liveness, f.live_handles = "unverifiable", set()
+        self.assertIn(self.start, f.tick(31))
+        self.assertNotIn(self.start, f.tick())
+        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events if event[3:4] == ("term_coder",)])
+
+    def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
+        f = self.fleet
+        f.tick()
+        f.screen = ["different output, same expired Lease"]
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: still working?")])
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        self.assertEqual(sum(subject.endswith("still working?") for _, subject in f.sent()), 0)
+
+    def test_stopped_successor_at_same_head_is_parked_once(self):
+        f = self.fleet
+        f.liveness = "exited"
+        self.assertIn(self.start, f.tick(31))
+        f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual([stage for stage, _ in f.cards if stage == "Needs you"], ["Needs you"])
+        f.tick()
+        self.assertEqual(len(f.comments), 1)
+
+
+if not TextTestRunner(verbosity=2).run(TestLoader().loadTestsFromTestCase(LeaseWatchAcceptance)).wasSuccessful():
+    sys.exit(1)
 
 # An expired lease on a live worker gets one nudge even if its screen changes.
 with TemporaryDirectory() as tmp:

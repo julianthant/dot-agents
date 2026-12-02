@@ -79,7 +79,8 @@ def row(n):
         blockers=[b["number"] for b in n["blockedBy"]["nodes"] if b["state"] == "OPEN"],
         deps=[b["number"] for b in n["blockedBy"]["nodes"]],
         who=(it.get("agent") or {}).get("text"), updated=n["updatedAt"],
-        status=v("status"), agent=v("stage"), area=v("area"))
+        status=v("status"), agent=v("stage"), area=v("area"),
+        **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
 
 
 def pull_requests(query=None):
@@ -413,6 +414,9 @@ def poll_project(poller):
 def poll_issues(poller):
     snap = tick.refresh_snapshot(poller.graphql.query)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
+    agents = tick.issue_nodes("OPEN", query=lambda query, *args:
+                              poller.graphql.query(query.replace('name:"hr-relay"', 'name:"dot-agents"', 1), *args))
+    poller.set("agent-issues", agents)
 
 
 def executed_full_run(poller):
@@ -529,7 +533,7 @@ def make_server(directory, bind, port, poller=None):
                             return self.send_json({"error": "invalid issue number"}, 400)
                         data = next((row for row in snap["open"] + snap["closed"] if row["number"] == int(number)), None)
                     return self.send_json(github_poller.Sample(data, snap.get("fetched")).answer(poller.clock()))
-            if source in ("runs", "jobs", "prs", "heads", "issues", "project"):
+            if source in ("runs", "jobs", "prs", "heads", "issues", "project", "agent-issues"):
                 try:
                     self.send_json(poller.read(source, query))
                 except ValueError as e:

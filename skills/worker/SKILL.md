@@ -42,13 +42,21 @@ is next, the current SHA, the FIX round, the phase (the card's state) and the PR
 it before your first edit, so a session that dies early still leaves a trail. `.work/` is scratch
 that some repositories don't ignore: stage exact paths and never stage it.
 
+Refresh the card's numeric **Lease** with the current Unix time after each progress update,
+including the first one:
+
+```sh
+gh project item-edit --project-id <project id> --id <item id> \
+  --field-id <Lease field id> --number "$(date +%s)"
+```
+
 ## Card
 
 The ticket's Project item has an `Agent state` single-select field. Move it Coding → Reviewing →
 Fixing → Merging as you go, plus **Needs you** and **Handed off** when you stop:
 
 ```sh
-gh project field-list <project> --owner <owner> --format json   # Agent state field id and option ids
+gh project field-list <project> --owner <owner> --format json   # Agent state options and Lease field id
 gh project item-list <project> --owner <owner> --format json --limit 1000 \
   --jq '.items[] | select(.content.number == <n> and .content.repository == "<owner/repo>") | .id'
 gh project view <project> --owner <owner> --format json --jq .id
@@ -78,7 +86,9 @@ Record the ids in the progress file once; don't look them up again.
    (`gh pr list --head <branch> --state open`) or open a draft one:
    `gh pr create --draft --base <base> --head <branch> --title "<issue title>" --body "Closes #<n>"`.
    Record its number in the progress file. It stays a draft until Land.
-3. Wait for the exact head: `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)"`.
+3. Wait for the exact head with
+   `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)" --issue <n>`.
+   Passing the issue number refreshes the Lease every 10 minutes while CI runs.
    On WSL set `ROADMAP_URL` to the Mac roadmap's tailnet URL.
 4. Fix failures you caused and repeat. When a failure is also red on the base branch, comment that
    proof on the issue instead of changing unrelated tests.

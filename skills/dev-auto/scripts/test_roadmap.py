@@ -49,7 +49,8 @@ FIELDS = {"Status": {"id": "f_status", "name": "Status", "options": [{"id": "o_d
           "Agent": {"id": "f_agent", "name": "Agent"},
           "Agent state": {"id": "f_stage", "name": "Agent state",
                           "options": [{"id": "o_coding", "name": "Coding"}, {"id": "o_review", "name": "Reviewing"}]},
-          "Area": {"id": "f_area", "name": "Area", "options": [{"id": "o_tick", "name": "Tick"}]}}
+          "Area": {"id": "f_area", "name": "Area", "options": [{"id": "o_tick", "name": "Tick"}]},
+          "Lease": {"id": "f_lease", "name": "Lease"}}
 GITHUB = {"pipeline": {"devPrs": []}, "milestones": ["Staging cut"]}
 REST = {
     "releases?per_page=1": [{"tag_name": "v1", "published_at": SINCE}],
@@ -149,6 +150,13 @@ class Roadmap(unittest.TestCase):
     def edit(self, field, *value, item="item1"):
         with patch.object(tick.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
             COMMAND("gh", "project", "item-edit", "--project-id", "proj", "--id", item, "--field-id", field, *value)
+
+    def test_project_lease_is_available_on_the_roadmap_card(self):
+        self.edit("f_lease", "--number", "1795389500")
+        self.edit("f_lease", "--clear", item="item2")
+        self.warm()
+        rows = self.full()["issues"]
+        self.assertEqual({row["n"]: row["lease"] for row in rows}, {1: 1795389500, 2: None})
 
     def test_ready_rows_match_fill_dry_run_and_held_rows_explain_why(self):
         self.warm()
@@ -835,6 +843,52 @@ class Roadmap(unittest.TestCase):
                                                     "workflow": workflow, "waiting": "1"}))
                 self.assertEqual([query for source, query in calls if source == "jobs"],
                                  [] if conclusion == "success" else [{"repo": repo, "id": 2, "attempt": 2}])
+
+    def test_ci_wait_renews_issue_lease_while_waiting(self):
+        spec = spec_from_loader("ci_wait", SourceFileLoader("ci_wait", str(Path(tick.__file__).with_name("ci-wait"))))
+        client = module_from_spec(spec)
+        spec.loader.exec_module(client)
+        now = 0
+        renewals = []
+        sha = "a" * 40
+
+        def read(source, **query):
+            self.assertEqual(source, "runs")
+            if now > 1200:
+                return [{"head_sha": sha, "path": "tests.yml", "event": "pull_request", "status": "completed",
+                         "conclusion": "success", "id": 1, "html_url": "current"}]
+            return []
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with (patch.object(client, "read", side_effect=read), patch.object(client, "sleep", sleep),
+              patch.object(client, "monotonic", lambda: now),
+              patch.object(client, "lease_writer", return_value=lambda: renewals.append(now), create=True) as lease,
+              patch.object(sys, "argv", ["ci-wait", sha, "--repo", "dot-agents", "--issue", "66"]),
+              redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            self.assertEqual(client.main(), 0)
+        lease.assert_called_once_with("dot-agents", 66)
+        self.assertEqual(renewals, [0, 600, 1200])
+
+    def test_lease_writer_looks_up_the_repository_card_once(self):
+        field = {"id": "f_lease", "dataType": "NUMBER"}
+        project = {"id": "project", "number": 5, "owner": {"login": "julianthant"}, "field": field}
+        items = {"totalCount": 2, "nodes": [{"id": "wrong", "project": dict(project, number=6)},
+                                           {"id": "card", "project": project}]}
+        reply = {"data": {"repository": {"issue": {"projectItems": items}}}}
+        with (patch.object(github_poller.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0, json.dumps(reply))) as gh,
+              patch.object(github_poller.time, "time", side_effect=[1795389500.5, 1795390100.5])):
+            renew = github_poller.lease_writer("dot-agents", 66)
+            renew()
+            renew()
+        lookup, first, second = [call.args[0] for call in gh.call_args_list]
+        self.assertEqual(lookup[-4:], ["-f", "repo=dot-agents", "-F", "issue=66"])
+        self.assertEqual(first, ["gh", "project", "item-edit", "--project-id", "project", "--id", "card",
+                                 "--field-id", "f_lease", "--number", "1795389500"])
+        self.assertEqual(second, [*first[:-1], "1795390100"])
 
 
 if __name__ == "__main__":

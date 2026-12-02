@@ -93,6 +93,8 @@ function Details({ m, i }: { m: Model; i: Issue }) {
   const frees = fs ? fs.frees : m.unblocks.get(i.n) ?? []
   const pr = m.prByIssue.get(i.n)
   const inFlight = !fs && (m.running(i) || !!pr)
+  const lease = 'lease' in i && typeof i.lease === 'number' ? new Date(i.lease * 1000) : null
+  const leaseTime = lease && Number.isFinite(lease.getTime()) ? lease.toISOString() : null
   const tickets = fs ? [...fs.tickets].sort((a, b) => +b.open - +a.open || a.n - b.n) : []
   return (
     <>
@@ -104,6 +106,7 @@ function Details({ m, i }: { m: Model; i: Issue }) {
         <StatusBadge kind={k} />
         {fs && (i.kids > 0 ? <span className="text-xs text-muted-foreground">{i.kidsDone}/{i.kids} tickets done{fs.running ? ` · ${fs.running} in progress` : ''}</span> : <span className="text-xs text-muted-foreground">not ticketed yet</span>)}
         {!fs && i.agent && <span className="text-xs text-muted-foreground">{phase(i)} · updated {ago(i.updated)} ago</span>}
+        {!fs && leaseTime && <span className="text-xs text-muted-foreground">Lease <time dateTime={leaseTime}>{ago(leaseTime)} ago</time></span>}
       </div>
       {inFlight && <StageTrack m={m} i={i} />}
       {inFlight && <Who i={i} />}

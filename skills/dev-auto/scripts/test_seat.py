@@ -45,11 +45,12 @@ assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
 assert x("plus", plus, H, [], 0, 90) == "weekly 90%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, M, [M], 0, 98) == "weekly 98%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, "gpt-6.2-luna:low", [], 0, 0).startswith("no weight")
-# Pro Lite runs one gpt-6.2-astra reviewer at a time and no coders, whatever its weekly (operator 2026-12-01).
+# Pro Lite runs two gpt-6.2-astra reviewers at a time and no coders, whatever its weekly (operator 2026-12-02).
 A = "gpt-6.2-astra:medium"
 assert x("prolite", lite, A, [], 99, 97) is None
 assert x("prolite", lite, M, [], 0, 0) == "gpt-6.2-sol:medium: gpt-6.2-astra reviewers only"
-assert x("prolite", lite, A, [A], 0, 0) == "1 held: one gpt-6.2-astra reviewer at a time"
+assert x("prolite", lite, A, [A], 0, 0) is None
+assert x("prolite", lite, A, [A, A], 0, 0) == "2 held: 2 gpt-6.2-astra reviewers at a time"
 # Exercise the CLI against an isolated account, hold file and read-only Orca fixture.
 with TemporaryDirectory() as temp:
     root = Path(temp)
@@ -336,7 +337,8 @@ with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "hol
 # Keep a real concurrent caller out until the first start has recorded its hold and restored the account.
 with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)), \
         patch.object(pick, "HOLDS", Path(temp) / "holds.json"), \
-        patch.object(pick, "windows", return_value=(0, 0)):
+        patch.object(pick, "windows", return_value=(0, 0)), \
+        patch.dict(pick.LIM["codex"]["prolite"], reviewers=1):  # one per account, so the second start needs the other
     host = "test-wsl"
     model = "gpt-6.2-astra"
     route = ("codex", model, "medium")
@@ -499,12 +501,12 @@ for status in ("failed", "dispatched"):
             assert code == 1 and requests == ["worker-abandon", "worker-show"]
 
 # The named Gemini seat uses agy's login and embeds effort in the model ID. A full seat falls
-# through to Sol, or Opus when Sol coded the change.
-GEMINI = ("antigravity", "gemini-4-hydrogen-xhigh", "-")
-REVIEW_SOL = ("codex", "gpt-6.2-sol", "xhigh")
-REVIEW_OPUS = ("claude", "claude-opus-5-5", "medium")
+# through to Sol medium, or Sonnet when Sol coded the change.
+GEMINI = ("antigravity", "gemini-4-neon-high", "-")
+REVIEW_SOL = ("codex", "gpt-6.2-sol", "medium")
+REVIEW_SONNET = ("claude", "claude-sonnet-5-5", "medium")
 for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
-                              (3, "gpt-6.2-sol", REVIEW_OPUS)):
+                              (3, "gpt-6.2-sol", REVIEW_SONNET)):
     with TemporaryDirectory() as temp:
         root = Path(temp)
         accounts = {"account": [
@@ -591,7 +593,7 @@ with TemporaryDirectory() as temp:
     with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value=set()),
           patch.dict(pick.LIM["chains"], reviewer=["wait", "codex/gpt-6.2-sol/xhigh"]),
           patch.object(pick, "pick", return_value=(None, ["quota exhausted"])) as picker):
-        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-hydrogen-xhigh/-: quota exhausted"):
+        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-neon-high/-: quota exhausted"):
             pick.start({}, "reviewer", 57, "local", GEMINI, runtime=worker, worker_args=(), holds_path=root / "holds.json")
         picker.assert_called_once()
         worker.assert_not_called()

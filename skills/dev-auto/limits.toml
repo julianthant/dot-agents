@@ -36,7 +36,8 @@ capacity = 4            # weights below; e.g. 4 medium, or 2 high, or 1 high + 2
 weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2 }  # gpt-6.2-astra reviewers run only on the Pro Lite account
 handoff_5h = 95
 
-[codex.prolite]         # no 5-hour limit; operator 2026-12-01: one gpt-6.2-astra reviewer at a time, no coders, at any weekly
+[codex.prolite]         # no 5-hour limit; gpt-6.2-astra reviewers only, no coders, at any weekly
+reviewers = 2           # operator 2026-12-02 (was 1 since 2026-12-01)
 weekly_handoff = 100    # at 100% weekly the reviewer hands off to another account
 weekly_single_sol = true  # unused since 2026-12-01: Pro Lite runs no gpt-6.2-sol workers
 prefer_models = ["gpt-6.2-astra"]
@@ -47,9 +48,9 @@ sessions = 3
 [chains]
 backend_coder = ["codex/gpt-6.2-sol/high", "claude/claude-opus-5-5/medium", "antigravity/claude-opus-5-5-medium/-"]
 ui_coder = ["claude/claude-sonnet-5-5/medium", "cursor/claude-sonnet-5-5-medium/medium", "claude/claude-opus-5-5/medium"]
-hard_reviewer = ["codex/gpt-6.2-astra/medium", "claude/claude-opus-5-5/medium", "codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-hydrogen-xhigh/-"]
-reviewer = ["antigravity/gemini-4-hydrogen-xhigh/-", "codex/gpt-6.2-sol/xhigh", "claude/claude-opus-5-5/medium"]
-loop_worker = ["claude/claude-sonnet-5-5/medium", "antigravity/gemini-4-hydrogen-xhigh/-", "codex/gpt-6.2-sol/medium"]
+hard_reviewer = ["codex/gpt-6.2-astra/medium", "claude/claude-opus-5-5/medium", "codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon-xhigh/-"]
+reviewer = ["codex/gpt-6.2-sol/medium", "antigravity/gemini-4-neon-high/-", "claude/claude-sonnet-5-5/medium"]
+loop_worker = ["claude/claude-sonnet-5-5/medium", "antigravity/gemini-4-neon-xhigh/-", "codex/gpt-6.2-sol/medium"]
 
 [grok]
 weekly_stop = 85        # new starts stop here, and live workers are due for handoff

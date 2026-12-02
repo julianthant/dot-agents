@@ -40,7 +40,7 @@ handoff_5h = 95
 capacity = 4
 weights = { "gpt-6.2-sol:medium" = 1, "gpt-6.2-sol:high" = 2, "gpt-6.2-sol:xhigh" = 2, "gpt-6.2-astra:medium" = 1 }
 weekly_handoff = 100    # at 100% weekly a worker hands off to another account
-prefer_models = ["gpt-6.2-astra"]
+prefer_models = ["gpt-6.2-astra", "gpt-6.2-sol"]  # operator 2026-12-02: fill Pro Lite first, Mac and WSL
 
 [antigravity]
 sessions = 3

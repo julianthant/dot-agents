@@ -47,9 +47,9 @@ sessions = 3
 [chains]
 backend_coder = ["codex/gpt-6.2-sol/high", "claude/claude-opus-5-5/medium", "antigravity/claude-opus-5-5-medium/-"]
 ui_coder = ["claude/claude-sonnet-5-5/medium", "cursor/claude-sonnet-5-5-medium/medium", "claude/claude-opus-5-5/medium"]
-hard_reviewer = ["codex/gpt-6.2-astra/medium", "claude/claude-opus-5-5/medium", "codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-neon-xhigh/-"]
-reviewer = ["antigravity/gemini-4-neon-xhigh/-", "codex/gpt-6.2-sol/xhigh", "claude/claude-opus-5-5/medium"]
-loop_worker = ["claude/claude-sonnet-5-5/medium", "antigravity/gemini-4-neon-xhigh/-", "codex/gpt-6.2-sol/medium"]
+hard_reviewer = ["codex/gpt-6.2-astra/medium", "claude/claude-opus-5-5/medium", "codex/gpt-6.2-sol/xhigh", "antigravity/gemini-4-hydrogen-xhigh/-"]
+reviewer = ["antigravity/gemini-4-hydrogen-xhigh/-", "codex/gpt-6.2-sol/xhigh", "claude/claude-opus-5-5/medium"]
+loop_worker = ["claude/claude-sonnet-5-5/medium", "antigravity/gemini-4-hydrogen-xhigh/-", "codex/gpt-6.2-sol/medium"]
 
 [grok]
 weekly_stop = 85        # new starts stop here, and live workers are due for handoff

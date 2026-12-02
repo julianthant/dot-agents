@@ -2222,7 +2222,7 @@ with sqlite3.connect(":memory:") as db:
 def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncertain=False, remote_race=False,
                   released_projection=False, release_race=False,
                   release_unknown=False, ticks=1, card_fails=False, send_lost=False, rewritten=False, pre_upgrade=None,
-                  rollback=False, remote_worker=False, request_ids=False):
+                  rollback=False, remote_worker=False, request_ids=False, pilot_liveness=None):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -2239,12 +2239,17 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
     issue = dict(issue_row(41, "dev-auto / example", f"Branch: dot-agents `{branch}`"), state="CLOSED",
                  projectItems={"totalCount": 1, "nodes": [card]},
                  closedByPullRequestsReferences={"totalCount": int(merged), "nodes": [pr] if merged else []})
+    if pilot_liveness:
+        issue["body"] += "\nDrive: worker"
     # Projected fields from the #551 worker-list and worker-show receipts.
     workers = [dict(dispatchId=dispatch, runId="run", taskId=dispatch + "-task", agentTerminalHandle=terminal if owns else None,
                     dispatchStatus="completed", projection={"workspace": {"id": worktree}, "host": {"kind": "local"}})
                for dispatch, terminal, owns in (("ctx_merge", "term_coder", True),
                                                 ("ctx_review", "term_reviewer", True),
                                                 ("ctx_initial", "term_coder", False))]
+    if pilot_liveness:
+        workers[0]["dispatchStatus"] = "dispatched"
+        workers[0]["projection"]["liveness"] = {"verdict": pilot_liveness}
     if released_projection:
         workers[1]["terminalState"] = "released"
     if remote_worker:
@@ -2405,6 +2410,10 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
             tick.close_tick(args, db)
         notice = db.execute("SELECT sent,carded,request FROM close_notice LEFT JOIN close_request USING (run,issue,reason)"
                             " WHERE run='run' AND issue=41").fetchone()
+    if pilot_liveness == "alive":
+        assert not any(e[:2] in (REL, RM) or e[:3] == ("gh", "project", "item-edit") for e in events)
+        assert present and local_ref == sha and holds.exists() and not mailbox
+        return
     expected_releases = ["ctx_merge", "ctx_initial"] if released_projection or release_race else [
         "ctx_merge", "ctx_review", "ctx_initial"]
     assert [event[3] for event in events if event[:2] == REL] == expected_releases * (ticks + rollback)
@@ -2449,7 +2458,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         assert any(event[:2] == RM for event in events) == refused
 
 
-for scenario in ({}, {"remote_worker": True}, {"merged": False}, {"dirty": True}, {"refused": True},
+for scenario in ({"pilot_liveness": "alive"}, {}, {"remote_worker": True}, {"merged": False}, {"dirty": True}, {"refused": True},
                  {"released_projection": True}, {"release_race": True},
                  {"release_uncertain": True}, {"remote_race": True}, {"release_unknown": True},
                  {"release_uncertain": True, "ticks": 2}, {"release_uncertain": True, "ticks": 3, "card_fails": True},

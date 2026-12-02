@@ -2919,6 +2919,11 @@ class Fleet:
             return {"dispatchId": "ctx_follow", "state": "stopped", "alreadySettled": False,
                     "processAction": "closed_agent_terminal"}
         if verb in (("orchestration", "worker-stop"), ("orchestration", "worker-abandon")):
+            if verb[1] == "worker-stop" and self.liveness == "exited" and self.terminal not in getattr(
+                    self, "live_handles", {self.terminal}):
+                self.state = "stop_unknown"
+                return {"dispatchId": self.dispatch, "state": "stop_unknown", "alreadySettled": False,
+                        "processAction": "unknown", "lastError": "Its terminal closed, but the agent was not proven stopped."}
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
@@ -4078,6 +4083,43 @@ class LeaseWatchAcceptance(TestCase):
         self.assertIn(self.start, f.tick(31))
         self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
         self.assertNotIn(self.start, f.tick())
+
+    def test_current_pane_reappearing_on_the_same_dispatch_blocks_abandon(self):
+        f = self.fleet
+        f.omit_show_handle = True
+        f.liveness, f.live_handles = "unverifiable", {"term_reacquired"}
+        before = f.orca
+        owner_reads = 0
+
+        def pane_change(*args):
+            nonlocal owner_reads
+            response = before(*args)
+            if args[:2] == ("orchestration", "dispatch-show"):
+                owner_reads += 1
+                if owner_reads == 2:
+                    f.terminal = "term_reacquired"
+            return response
+
+        with patch.object(f, "orca", pane_change):
+            try:
+                f.tick(31)
+            except tick.OrcaError:
+                pass  # A changed fence observation can defer to the next pass.
+        self.assertEqual(f.terminal, "term_reacquired")
+        self.assertNotIn(("orchestration", "worker-abandon"), [event[:2] for event in f.events], f.events)
+        self.assertNotIn(self.start, [event[:2] for event in f.events])
+
+    def test_exited_dispatched_worker_is_abandoned_before_retry(self):
+        f = self.fleet
+        f.liveness, f.live_handles = "exited", set()
+        try:
+            f.tick(31)
+        except tick.OrcaError:
+            pass
+        calls = [event[:2] for event in f.events]
+        self.assertIn(self.start, calls, f.lines)
+        self.assertLess(calls.index(("orchestration", "worker-abandon")), calls.index(self.start))
+        self.assertNotIn(("orchestration", "worker-stop"), calls)
 
     def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
         f = self.fleet

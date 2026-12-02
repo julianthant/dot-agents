@@ -3304,8 +3304,7 @@ def watch_pass(args, db, actions, errors, reads):
         return now - max(lease, state.get("started_at", 0)) > LEASE_SECONDS
 
     def unverifiable_missing(show, host):
-        verdict = ((show.get("projection") or {}).get("liveness") or {}).get("verdict")
-        if verdict != "unverifiable":
+        if watch_liveness(show) != "unverifiable":
             return False
         resource = show.get("terminalResource") or {}
         handle = resource.get("terminalHandle") or show["dispatch"].get("assigneeHandle") or ""
@@ -3366,7 +3365,7 @@ def watch_pass(args, db, actions, errors, reads):
             d = history_of(up)["dispatch"]
         return None
 
-    def replacement_for(w, show, number, fresh_handoff, recorded_coder, role):
+    def replacement_for(w, show, number, fresh_handoff, recorded_coder, role, leased):
         dispatch, task_id = w["dispatchId"], w["taskId"]
         worktree = show["worker"]["worktreeId"]
         created = tasks.get(task_id, {}).get("created_at")
@@ -3397,9 +3396,10 @@ def watch_pass(args, db, actions, errors, reads):
                             and resource.get("ownerDispatchId") in (None, found))
             other_task, other_number = issue_of(other_task_id)
             other_repo = task_repo(other_task)
-            same_ticket = (newer and number is not None and other_number == number
-                           and (not other_repo or not repo or repo == other_repo))
-            if fresh_history or (role and (live_on_tree or same_ticket)):
+            same_ticket = number is not None and other_number == number and (not other_repo or not repo or repo == other_repo)
+            active_peer = (leased and same_ticket and other["dispatchStatus"] == "dispatched"
+                           and (projection.get("liveness") or {}).get("verdict") != "exited")
+            if fresh_history or (role and (live_on_tree or active_peer or (newer and same_ticket))):
                 other_role = task_role(other_task_id)
                 if not other_role:
                     d = history_of(found)["dispatch"]
@@ -3454,7 +3454,7 @@ def watch_pass(args, db, actions, errors, reads):
         if review.get("stage") == "Needs you":
             return
         observed_role = role_of(show["dispatch"])
-        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder"), observed_role):
+        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder"), observed_role, leased):
             owed = {"coordinator": state["coordinator"]} if state.get("coordinator") else None
             save(terminal, owed, replaced_dispatch=dispatch)
             replaced.add(dispatch)
@@ -3585,12 +3585,12 @@ def watch_pass(args, db, actions, errors, reads):
                     or owner not in (None, dispatch)
                     or (fresh.get("worker") or {}).get("worktreeId") != show["worker"]["worktreeId"]):
                 raise OrcaError("Dispatch identity changed before restart")
-            missing = False
+            exited = watch_liveness(fresh) == "exited" if leased else worker_exited(fresh)
+            missing = crash and leased and unverifiable_missing(fresh, host)
+            if crash and (leased or attempt["status"] == "dispatched") and not (exited or missing):
+                raise OrcaError("worker is no longer exited or missing")
             if attempt["status"] == "dispatched":
-                missing = crash and leased and not worker_exited(fresh) and unverifiable_missing(fresh, host)
-                if crash and not (worker_exited(fresh) or missing):
-                    raise OrcaError("worker is no longer exited or missing")
-                if usage and not crash:
+                if usage:
                     tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                     if f"usage limit ({screen_limit(tail, launch)})" != why:
                         raise OrcaError("usage limit changed before restart")
@@ -4063,7 +4063,8 @@ def watch_pass(args, db, actions, errors, reads):
             report = failure_of(show)
             reported = isinstance(report, dict) and report.get("provenance") == "worker_report"
             stopped = (show.get("worker") or {}).get("state") == "stopped"
-            exited = worker_exited(show)
+            verdict = watch_liveness(show)
+            exited = verdict == "exited" if leased else worker_exited(show)
             pending = state.get("pending")
             if leased and ticket["stage"] == "Needs you" and not state.get("prompt"):
                 continue
@@ -4090,15 +4091,17 @@ def watch_pass(args, db, actions, errors, reads):
                     keep = state.get("coordinator") or state.get("note") or state.get("card")
                     save(terminal, state if keep else None)
                     continue
-                exited = True
-            verdict = ((show.get("projection") or {}).get("liveness") or {}).get("verdict")
-            if leased and (exited or (live and verdict == "unverifiable")):
+                if not leased:
+                    exited = True
+            if leased and (exited or verdict == "unverifiable"):
                 if not expired(ticket, state):
                     continue
                 if exited or unverifiable_missing(show, host):
                     restart(w, show, state, "its agent exited" if exited else "its terminal is missing", True)
                 else:
                     lease_attention(ticket, dispatch, terminal, state, "worker liveness unverifiable")
+                continue
+            if leased and not live:
                 continue
             if exited:
                 if not state.get("relaunched"):
@@ -4114,7 +4117,7 @@ def watch_pass(args, db, actions, errors, reads):
             wait = (show.get("observation") or {}).get("agentWait") or term.get("agentWait")
             launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
             tail = (watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
-                    if terminal.startswith("term_") else [])
+                    if not leased or terminal.startswith("term_") else [])
             hooks = codex_prompt(tail)
             prompt = wait or (hooks if hooks and hooks.lower().lstrip().startswith("hooks need review") else None)
             hit = screen_limit(tail, launch)
@@ -4196,6 +4199,10 @@ def failure_of(show):
 def worker_exited(show):
     return (show["projection"]["liveness"]["verdict"] == "exited"
             or (show.get("observation") or {}).get("status") == "exited")
+
+
+def watch_liveness(show):
+    return ((show.get("projection") or {}).get("liveness") or {}).get("verdict")
 
 
 def watch_workers(args):

@@ -4114,14 +4114,15 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") in f.tick()
     assert f.fresh_spec.endswith(f.claim_line) and ".work/progress-553.md" in f.fresh_spec
 
-with TemporaryDirectory() as tmp:
-    f = Fleet(tmp, screen=CLAUDE_WORKING)
-    f.ticket["lease"] = f.now
-    f.liveness = "unverifiable"
-    assert ("orchestration", "worker-start") not in f.tick(31)
-    assert f.cards[-1][0] == "Needs you" and len(f.sent()) == 1 and f.sent()[0][0] == "run:run"
-    f.tick(31)
-    assert not f.sent()
+for status in ("dispatched", "failed"):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        f.ticket["lease"] = f.now
+        f.status, f.liveness = status, "unverifiable"
+        assert ("orchestration", "worker-start") not in f.tick(31)
+        assert f.cards[-1][0] == "Needs you" and len(f.sent()) == 1 and f.sent()[0][0] == "run:run"
+        f.tick(31)
+        assert not f.sent()
 
 # An unchanged screen for 20 minutes retains the prior behavior for legacy cards.
 with TemporaryDirectory() as tmp:

@@ -1216,7 +1216,7 @@ assert green_check("b" * 40, "success") is None
 
 
 def review_fixture():
-    ticket = dict(review_ticket, body="Branch: `task/ui/header`. PR into development.\nReviewer: claude / claude-sonnet-5-5 / medium", item="card",
+    ticket = dict(review_ticket, body="Reviewer: claude / claude-sonnet-5-5 / medium", item="card",
                   base="origin/development", route=("codex", "gpt-6.2-sol", "medium", None))
     state = {"coder": "coder", "expected": "coder", "path": "/fixture", "model": "gpt-6.2-sol",
                  "agent": "coder gpt-6.2-sol medium @seat", "history": [], "stage": "Coding"}
@@ -1230,7 +1230,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
     # committing coder's model (gpt-6.2-sol) and recorded models may keep a reviewer model out.
-    ticket.update(body="Coder: claude / claude-opus-5-5 / medium\n"
+    ticket.update(body="Branch: `task/ui/header`. PR into development.\n"
+                       "Coder: claude / claude-opus-5-5 / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
                   agent="coder claude-opus-5-5 medium @seat", route=("claude", "claude-opus-5-5", "medium", None),
                   stage="Reviewing")

@@ -2672,9 +2672,10 @@ def watch_pass(args, db, actions, errors, reads):
                 d, worker = show["dispatch"], show.get("worker") or {}
                 lineage = p["dispatch"] if p.get("retry", True) else None
                 require_task_owner(candidate, (d["status"],))
-                if d.get("retryOfDispatchId") == lineage and worker.get("worktreeId") == p["worktree"]:
+                tree = worker.get("worktreeId")
+                if d.get("retryOfDispatchId") == lineage and tree in (None, p["worktree"]):
                     started, handle = start_identity(worker)
-                    if started != new:
+                    if not tree or started != new:
                         raise OrcaError("restart worker receipt disagrees with the current Task attempt")
                     adopt(terminal, state, started, handle)
                 else:

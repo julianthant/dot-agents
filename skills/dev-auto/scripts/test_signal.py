@@ -72,12 +72,12 @@ def harness(tmp):
             try:
                 sweep.signal_tick(state.opts, root / "hr-relay")
             except sweep.OrcaError:
-                pass  # scheduled_tick logs a failed step and runs the next one
+                pass  # scheduled_sweep logs a failed step and runs the next one
             sweep.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
         state.signal_log.extend(json.loads(line.partition(" ")[2])
                                 for line in output.getvalue().splitlines() if line.startswith("signal "))
 
-    state.sweep, state.root = tick_once, root
+    state.tick, state.root = tick_once, root
     state.pending = lambda: json.loads((root / "full-run.json").read_text()).get("pending", [])
     return state
 

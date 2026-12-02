@@ -43,7 +43,7 @@ class WeeklyRetro(TestCase):
             try:
                 sweep.retro_tick(opts, self.root / "hr-relay", now)
             except (sweep.OrcaError, sweep.fleet_seat.NoSeat) as e:
-                self.caught = e  # scheduled_tick logs a failed step and runs the next one
+                self.caught = e  # scheduled_sweep logs a failed step and runs the next one
 
     def load_config(self):
         if isinstance(self.config, BaseException):

@@ -153,14 +153,57 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head:
      `gh pr checks <pr> --required --json bucket,name,link`. If a required check fails,
      or the merge is still pending after 30 minutes, ask the orchestrator (see Questions)
      with the check results and merge state.
-5. Comment the cost and a retro on the issue, once:
+5. Continue at **Done** when the PR has merged.
+
+## Done
+
+Keep the Dispatch active and the claim held while you wait. Renew the Project lease if the ticket
+has one. Poll `gh issue view <n> --repo <owner/repo> --json state,closedByPullRequestsReferences`
+on the same interval as Land until the issue is `CLOSED` and lists your merged PR as its closer.
+Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
+
+1. From the assigned worktree, verify its registered path and task branch with
+   `git worktree list --porcelain`. Use the merged PR's `headRefOid` for these three checks:
+   - `git rev-parse HEAD` equals the merged PR's head SHA.
+   - `git status --porcelain --untracked-files=all --ignore-submodules=none` is empty. Save your
+     own progress scratch files outside the worktree first so an untracked progress file can
+     survive cleanup. Leave any unknown files in place.
+   - `git ls-remote --heads origin refs/heads/<task branch>` shows that same SHA or is empty
+     because GitHub already deleted the branch.
+
+   Check that `git ls-remote <claim remote> refs/claims/<n>` shows the SHA from your brief.
+   The claim remote is the issue's repository. On any mismatch, unexpected output or failed
+   check, ask the orchestrator and leave cleanup pending.
+2. Read the issue comments before posting. If this close already has a `Retro:` line, reuse it.
+   Otherwise post one comment with `gh issue comment <n> --repo <owner/repo> --body-file <comment file>`:
 
    ```
    Review cost: <reviewer agent / model / effort>, <FIX rounds> rounds
-   Retro: <one line: what cost a round or would have been caught earlier>
+   Retro: <which check would have caught your mistakes, or none>
    ```
-6. Only once `state` is `MERGED`, send `worker_done --outcome succeeded` with the SHA, PR URL,
-   green run URL and merge commit, and stop.
+
+   If the comment result is uncertain, re-read the issue comments before posting again.
+3. Find `Agent` alongside `Agent state` using Card. Clear both with
+   `gh project item-edit --project-id <project id> --id <item id> --field-id <field id> --clear`.
+   Delete the remote task branch if present and release the claim using the recorded SHAs.
+   Substitute the full ref names and remote URL or name in these commands:
+
+   ```sh
+   git push --force-with-lease="$branch_ref:$pr_head" origin ":$branch_ref"
+   git push --force-with-lease="$claim_ref:$claim_sha" "$claim_remote" ":$claim_ref"
+   ```
+
+   On an uncertain deletion, confirm the ref is absent with the same `git ls-remote` query
+   before continuing. Ask the orchestrator if it is still present or the result is unconfirmed.
+4. Recheck the assigned branch, HEAD and clean tree immediately before removal. From the
+   repository's main checkout, run `git worktree remove <verified worktree path>`.
+   Git removes the checkout without closing your Orca pane, which still needs to send its report.
+   Check `git worktree list --porcelain` again. Once the checkout is gone and no worktree has the
+   branch checked out, remove its local ref with
+   `git update-ref -d refs/heads/<task branch> <merged PR head SHA>`. Ask the orchestrator if
+   removal fails. Keep the saved progress file outside the removed worktree until mail is confirmed.
+5. Send one `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge commit,
+   then stop. Use your dispatched handle and IDs from the preamble.
 
 ## Limits
 

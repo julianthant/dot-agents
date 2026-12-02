@@ -2676,10 +2676,10 @@ def review(args):
 REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 CLOSE_QUERY = """
-query($number:Int!) {
-  repository(owner:"julianthant",name:"hr-relay") {
+query($repo:String!,$number:Int!) {
+  repository(owner:"julianthant",name:$repo) {
     issue(number:$number) {
-        state
+        state body
         projectItems(first:20) { totalCount nodes {
           id project { number owner { ... on User { login } ... on Organization { login } } }
           agent:fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
@@ -2695,18 +2695,29 @@ query($number:Int!) {
 
 
 def close_cards(repo, issue):
-    rows = [row for row in snapshot()["closed"] if not issue or row["number"] == issue]
-    for ticket in tickets(rows=rows):
-        if not ticket["research"] and ticket["repo"] == repo and ticket["item"] and (ticket["agent"] or ticket["stage"]):
-            yield ticket
+    sources = {"hr-relay": snapshot()["closed"]}
+    if repo == "dot-agents":
+        def native_query(query, *args):
+            return json.loads(command("gh", "api", "graphql", "-f", "query=" + query.replace(
+                'name:"hr-relay"', 'name:"dot-agents"', 1), *args))["data"]
+        sources[repo] = issue_nodes("CLOSED", limit=CLOSED_KEPT, query=native_query)
+    for source, rows in sources.items():
+        for ticket in tickets(rows=[row for row in rows if not issue or row["number"] == issue]):
+            pilot = bool(WORKER_DRIVE.search(ticket["body"]))
+            if (not ticket["research"] and ticket["branch"] and (source == "dot-agents" or ticket["repo"] == repo)
+                    and ticket["item"] and (pilot or ticket["agent"] or ticket["stage"])):
+                yield ticket, source, pilot
 
 
-def verify_closed(number, item):
-    response = json.loads(command("gh", "api", "graphql", "-f", "query=" + CLOSE_QUERY, "-F", f"number={number}"))
+def verify_closed(repo, number, item, pilot):
+    response = json.loads(command("gh", "api", "graphql", "-f", "query=" + CLOSE_QUERY,
+                                  "-f", f"repo={repo}", "-F", f"number={number}"))
     issue = response["data"]["repository"]["issue"]
     if not issue or issue["state"] != "CLOSED" or not any(
             card["id"] == item for card in nodes(issue["projectItems"])):
         raise OrcaError("ticket closure or Project card changed")
+    if bool(WORKER_DRIVE.search(issue["body"])) != pilot:
+        raise OrcaError("ticket close ownership changed")
     return nodes(issue["closedByPullRequestsReferences"])
 
 
@@ -2722,6 +2733,59 @@ def close_workers(run, inventory):
             raise OrcaError("worker-list row has no projected host")
         if host["kind"] == "local":
             yield worker
+
+
+def exited_close_worker(worker):
+    resource = worker.get("resource") or {}
+    owner = resource.get("ownerDispatchId")
+    liveness = (worker.get("projection") or {}).get("liveness") or {}
+    return (released_worker(worker) or liveness.get("verdict") == "exited"
+            or (owner and owner != worker["dispatchId"])
+            or (not worker.get("agentTerminalHandle") and worker["dispatchStatus"] in ("completed", "failed")))
+
+
+def close_claim_sha(run, workers, issue_repo, number, pilot):
+    tasks = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
+    ids = {worker["taskId"] for worker in workers}
+    prefix = f"Claim: {OWNER}/{issue_repo} {fleet_seat.claim_ref(number)} "
+    claims = {line.removeprefix(prefix) for task in tasks if task["id"] in ids
+              for line in (task.get("spec") or "").splitlines() if line.startswith(prefix)}
+    if len(claims) > 1 or (pilot and not claims):
+        raise OrcaError("no unique claim in the ticket's worker briefs")
+    sha = next(iter(claims), None)
+    if sha is not None and not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise OrcaError("invalid claim SHA in the worker brief")
+    return sha
+
+
+def release_close_claim(repo, issue_repo, number, sha):
+    if sha is None:
+        return
+    def git(*args):
+        return command("git", "-C", str(repo), *args)
+    remote = fleet_seat.claim_remote(git, issue_repo)
+    ref = fleet_seat.claim_ref(number)
+
+    def current():
+        return git("ls-remote", remote, ref).split()
+
+    listed = current()
+    if listed and listed != [sha, ref]:
+        raise OrcaError("ticket claim differs from the worker brief")
+    if listed:
+        try:
+            fleet_seat.release_claim(git, number, sha, remote)
+        except (OrcaError, subprocess.TimeoutExpired):
+            if current():
+                raise
+
+
+def note_swept_close(repo, number):
+    slug, number = f"{OWNER}/{repo}", str(number)
+    marker = "Close finished by sweep"
+    pages = json.loads(command("gh", "api", "--paginate", "--slurp", f"repos/{slug}/issues/{number}/comments"))
+    if not any(comment["body"] == marker for page in pages for comment in page):
+        command("gh", "issue", "comment", number, "-R", slug, "--body", marker)
 
 
 def release_close_workers(workers, workspace, run, paths):
@@ -2845,7 +2909,8 @@ def close_tick(args, db):
         return
     actor, run = supervisor(args)
     roster = {}
-    for worker in close_workers(run, getattr(args, "workers", None)):
+    inventory = None if any(pilot for _, _, pilot in candidates) else getattr(args, "workers", None)
+    for worker in close_workers(run, inventory):
         workspace = (worker.get("projection") or {}).get("workspace")
         if workspace:
             roster.setdefault(workspace["id"], []).append(worker)
@@ -2855,16 +2920,19 @@ def close_tick(args, db):
     project, (_, (stage, _), (agent, _)), (_, needs_you) = project_fields()
     # Retry the same workspace if a partial close already removed the checkout.
     db.execute("CREATE TABLE IF NOT EXISTS closing (run TEXT, issue INTEGER, workspace TEXT, PRIMARY KEY(run,issue))")
+    db.execute("CREATE TABLE IF NOT EXISTS close_claim (run TEXT, issue INTEGER, sha TEXT, PRIMARY KEY(run,issue))")
     db.execute("CREATE TABLE IF NOT EXISTS close_notice (run TEXT, issue INTEGER, reason TEXT, sent INTEGER,"
                " carded INTEGER, PRIMARY KEY(run,issue))")
     # Its own table, since a tick from before request ids still reads and writes close_notice.
     db.execute("CREATE TABLE IF NOT EXISTS close_request (run TEXT, issue INTEGER, reason TEXT, request TEXT,"
                " PRIMARY KEY(run,issue))")
     unconfirmed = []
-    for ticket in candidates:
+    for ticket, issue_repo, pilot in candidates:
         number, branch, item = ticket["number"], ticket["branch"], ticket["item"]
-        review = review_state(db, run, number) or {}
-        saved = db.execute("SELECT workspace FROM closing WHERE run=? AND issue=?", (run, number)).fetchone()
+        key = (run if issue_repo == "hr-relay" else f"{run}:{issue_repo}", number)
+        review = (review_state(db, run, number) or {}) if issue_repo == "hr-relay" else {}
+        saved = db.execute("SELECT workspace FROM closing WHERE run=? AND issue=?", key).fetchone()
+        claim = db.execute("SELECT sha FROM close_claim WHERE run=? AND issue=?", key).fetchone()
         matching = [tree for tree in trees["worktrees"] if
                     tree["branch"] and tree["branch"].removeprefix("refs/heads/") == branch and not tree["isMainWorktree"]]
         tree = matching[0] if len(matching) == 1 else None
@@ -2876,20 +2944,22 @@ def close_tick(args, db):
         if tree:
             workspace = tree["id"]
         workers = roster.get(workspace)
+        if pilot and ((not tree and not (saved and claim)) or
+                      (tree and (not workers or not all(map(exited_close_worker, workers))))):
+            continue
         if not workers and not args.issue and not saved and not review:
             continue
         edit = ("gh", "project", "item-edit", "--project-id", project, "--id", item, "--field-id")
         try:
-            if (not workers or not branch or len(matching) > 1 or (saved and workspace != saved[0])
+            if ((not workers and not (saved and claim and not tree)) or len(matching) > 1 or (saved and workspace != saved[0])
                     or (recorded_path and workspace.partition("::")[2] != recorded_path)):
                 raise OrcaError("no unique ticket worktree and worker inventory in this Run")
-            merged_prs = verify_closed(number, item)
-            with db:
-                db.execute("INSERT OR IGNORE INTO closing VALUES (?,?,?)", (run, number, workspace))
+            merged_prs = verify_closed(issue_repo, number, item, pilot)
             paths = {pick.HOLDS, args.holds or pick.HOLDS}
             paths.update(Path(review[key]["holds"]) for key in ("hold", "reviewer", "release")
                          if review.get(key) and review[key].get("holds"))
-            release_close_workers(workers, workspace, run, paths)
+            if workers:
+                release_close_workers(workers, workspace, run, paths)
             heads = {pr["headRefOid"] for pr in merged_prs
                      if pr["merged"] and not pr["isCrossRepository"] and pr["headRefName"] == branch
                      and pr["repository"]["nameWithOwner"] == f"{OWNER}/{repo_name}"}
@@ -2898,13 +2968,21 @@ def close_tick(args, db):
             sha = heads.pop()
             if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
                 raise OrcaError("invalid merged PR head")
+            claim_sha = claim[0] if claim else close_claim_sha(run, workers, issue_repo, number, pilot)
+            with db:
+                db.execute("INSERT OR IGNORE INTO closing VALUES (?,?,?)", (*key, workspace))
+                db.execute("INSERT OR IGNORE INTO close_claim VALUES (?,?,?)", (*key, claim_sha))
             remove_closed_tree(repo, workspace, tree, branch, sha)
+            release_close_claim(repo, issue_repo, number, claim_sha)
+            if pilot:
+                note_swept_close(issue_repo, number)
             command(*edit, agent, "--clear")
             command(*edit, stage, "--clear")
             with db:
-                db.execute("DELETE FROM closing WHERE run=? AND issue=?", (run, number))
-                db.execute("DELETE FROM close_notice WHERE run=? AND issue=?", (run, number))
-                db.execute("DELETE FROM close_request WHERE run=? AND issue=?", (run, number))
+                db.execute("DELETE FROM closing WHERE run=? AND issue=?", key)
+                db.execute("DELETE FROM close_claim WHERE run=? AND issue=?", key)
+                db.execute("DELETE FROM close_notice WHERE run=? AND issue=?", key)
+                db.execute("DELETE FROM close_request WHERE run=? AND issue=?", key)
             log("closed", {"issue": number, "branch": branch, "head": sha})
         except (OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
             # One message per blocked state, its request id saved before sending; its card write is retried on its own.
@@ -2914,12 +2992,12 @@ def close_tick(args, db):
             digest = hashlib.sha256(reason.encode()).hexdigest()[:12]
             subject = f"#{number}: Needs you after close ({digest})"
             notice = db.execute("SELECT reason,sent,carded FROM close_notice WHERE run=? AND issue=?",
-                                (run, number)).fetchone()
+                                key).fetchone()
             if not notice or notice[0] != reason:
                 notice, request = (reason, 0, 0), str(uuid.uuid4())
                 with db:
-                    db.execute("INSERT OR REPLACE INTO close_notice VALUES (?,?,?,0,0)", (run, number, reason))
-                    db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)", (run, number, reason, request))
+                    db.execute("INSERT OR REPLACE INTO close_notice VALUES (?,?,?,0,0)", (*key, reason))
+                    db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)", (*key, reason, request))
                 retry = ["python3", __file__, "close", "--repo-path", str(repo), "--issue", str(number)]
                 if actor:
                     retry.extend(["--anchor", actor[1], "--run", run])
@@ -2928,7 +3006,7 @@ def close_tick(args, db):
             else:
                 # A request saved for another reason belongs to another state's notice.
                 request = db.execute("SELECT request FROM close_request WHERE run=? AND issue=? AND reason=?",
-                                     (run, number, reason)).fetchone()
+                                     (*key, reason)).fetchone()
                 request = request and request[0]
             if not notice[1]:
                 landed = False
@@ -2948,7 +3026,7 @@ def close_tick(args, db):
                         request = str(uuid.uuid4())
                         with db:
                             db.execute("INSERT OR REPLACE INTO close_request VALUES (?,?,?,?)",
-                                       (run, number, reason, request))
+                                       (*key, reason, request))
                     elif not landed:
                         # It may be past the listing's end: send nothing, keep it pending and fail this tick.
                         unconfirmed.append(number)
@@ -2957,11 +3035,11 @@ def close_tick(args, db):
                             "--subject", subject, "--body", reason, "--retry-request", request)
                 if request or landed:
                     with db:
-                        db.execute("UPDATE close_notice SET sent=1 WHERE run=? AND issue=?", (run, number))
+                        db.execute("UPDATE close_notice SET sent=1 WHERE run=? AND issue=?", key)
             if not notice[2]:
                 command(*edit, stage, "--single-select-option-id", needs_you)
                 with db:
-                    db.execute("UPDATE close_notice SET carded=1 WHERE run=? AND issue=?", (run, number))
+                    db.execute("UPDATE close_notice SET carded=1 WHERE run=? AND issue=?", key)
     if unconfirmed:
         raise OrcaError("incomplete Run mailbox: close notice unconfirmed for " + ", ".join(f"#{n}" for n in unconfirmed))
 

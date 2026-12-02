@@ -18,7 +18,8 @@ metadata:
 Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
 
 Publish one unassigned GitHub issue per ticket in the target repository and track it in
-`julianthant`'s HR Relay Roadmap (Project 5). Subaru is the coordinator for the published work.
+`julianthant`'s HR Relay Roadmap (Project 5). The orchestrator session (the `dev-auto` skill) and
+its sweep run the published work.
 
 ## Process
 
@@ -52,6 +53,40 @@ Break the work into **tracer bullet** tickets.
 Give each ticket its **blocking edges**: the other tickets that must complete before it can start. A ticket with no blockers can start immediately.
 
 **Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
+
+**Deepenings follow their own rules.** A **deepening** reshapes an existing module behind a smaller
+interface (the `codebase-design` vocabulary). A file's **size ceiling** is the repository's own. In
+hr-relay a file is over its ceiling when the size guard lists it in
+`tests/architecture/tooling/helpers/source-size-ceilings.json` on the ticket's base ref.
+
+- **T1, order.** A deepening is three kinds of ticket, each blocked by the one before: tests at
+  the seam with no production change; then move-only changes with no assertion change; then
+  interface cleanup.
+- **T2, reading budget.** A coder reads at most 4,000 lines of source. A ticket inside a larger
+  file names the line ranges it changes and the one internal module it extracts.
+- **T3, no shared oversized file.** Two open tickets never own the same file over its size
+  ceiling: give it to one ticket and let the others own what it extracts. The sweep refuses to
+  start a ticket while a live ticket owns such a file with it.
+- **T4, operator picks the shape.** A deepening of a file over 1,500 lines carries the interface
+  the operator picked, written into the ticket; the coder does not choose the shape.
+
+List the over-ceiling files with `git show <ref>:tests/architecture/tooling/helpers/source-size-ceilings.json`
+and count a file's lines with `git grep -I -c '' <ref> -- <path>`. Check each
+deepening ticket against T1 to T4 before quizzing the user.
+
+For example, deepening a 3,000-line `run-queue.ts` around its projection module (lines 900-1,600),
+behind the `RunQueue` interface the operator picked, is three tickets in a chain:
+
+1. `Run queue / Seam tests`: owns a new test file; tests the projection through `RunQueue` with
+   no production change; reads lines 900-1,600.
+2. `Run queue / Extract projection`: owns `run-queue.ts` and the new `run-queue-projection.ts`;
+   moves lines 900-1,600 there with no assertion change; blocked by 1.
+3. `Run queue / Interface`: owns `run-queue-projection.ts` and the callers outside `run-queue.ts`;
+   callers use `RunQueue`; blocked by 2.
+
+Each ticket names its line ranges and the one module, reads under 4,000 lines and carries the
+picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-queue.ts`, and
+`run-queue-projection.ts` stays under the ceiling (T3).
 
 For each ticket also choose the skills its worker needs, the coder and reviewer routes, and the
 tier. Owned paths of tickets that can run at the same time must not overlap. Group tickets into
@@ -101,7 +136,7 @@ in wave 2, set each item's Area and its wave's dates in Project 5. Post to
 `issues/43/dependencies/blocked_by` with the REST `.id` from `issues/42`. The resulting link
 shows `#43` as blocked by `#42`.
 
-Subaru can schedule any ticket whose blockers are all complete. For a linear chain that means top to bottom.
+The sweep can start any ticket whose blockers are all complete. For a linear chain that means top to bottom.
 
 Do NOT close or modify any parent issue.
 

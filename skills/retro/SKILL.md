@@ -40,15 +40,17 @@ Never use GitHub search for this: it lags new issues and caps its results. For e
 ```
 
 It reads that repository's paginated issue list and returns only issues `julianthant` opened that
-carry the exact body line `Retro-source: julianthant/dot-agents#<n> item <k>`, each with
-`in_project` (whether it is in Project 5). An empty list means the item has no ticket: file one with
-the `tickets` skill, keeping its past case in the ticket's `Now` and the `Retro-source:` line last in
-the body, then run `filed` again, which lists the new ticket at once. Never file a ticket for an item
-that `filed` already lists, even one an earlier run left half set up: when `in_project` is false,
-finish the `tickets` skill's Project 5 steps on that ticket, including the read-back, and run
-`filed` again.
+carry the exact body line `Retro-source: julianthant/dot-agents#<n> item <k>`, each with `missing`:
+the Project 5 setup it still lacks (`Project 5` itself, then each of the Area, Start and Target
+fields the Project defines). An empty list means the item has no ticket: file one with the
+`tickets` skill, keeping its past case in the ticket's `Now` and the `Retro-source:` line last in the
+body, then run `filed` again, which lists the new ticket at once. Never file a ticket for an item
+that `filed` already lists, even one an earlier run left half set up. For every listed ticket whose
+`missing` is not empty, new or old, finish the `tickets` skill's Project 5 steps on it and run
+`filed` again to read the setup back.
 
-Close the issue only when `filed` shows every ticked item's ticket with `in_project` true:
+Close the issue only when `filed` shows a ticket for every ticked item and every one of them has an
+empty `missing`:
 
 ```sh
 gh issue close <n> -R julianthant/dot-agents --comment "Filed: #<a>, #<b>. Unticked proposals dropped."
@@ -65,12 +67,13 @@ the last one ended. List the repositories in Project 5, then read each one's iss
 window, with their `Retro:` and `REVIEW VERDICT: FIX` comments:
 
 ```sh
-gh project item-list 5 --owner julianthant --format json --limit 1000 --jq '[.items[].content.repository] | unique'
+~/.agents/skills/retro/scripts/retro.py repos
 ~/.agents/skills/retro/scripts/retro.py findings <repo> <start> <end>
 ```
 
-`findings` pages through the repository's whole closed-issue list and every comment, so no issue or
-comment is cut off. It can take a few minutes on a busy repository.
+`repos` pages through every Project 5 item, and `findings` through the repository's whole
+closed-issue list and every comment, so no repository, issue or comment is cut off. `findings` can
+take a few minutes on a busy repository.
 
 Keep from each comment the `Retro:` line (skip `none`) and each blocking finding of a
 `REVIEW VERDICT: FIX` comment. Record the issue number with each.

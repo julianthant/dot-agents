@@ -125,14 +125,20 @@ class RetroReads(TestCase):
     """The skill's scans read REST listings, never the search API."""
 
     def fake(self, routes):
-        calls = []
-
         def gh(*args):
-            calls.append(args)
             self.assertNotIn("search", " ".join(args))
-            key = args[-1] if args[1] != "graphql" else ("graphql", args[args.index("-F") + 5])
-            return routes[key]
-        return patch.object(retro, "gh", side_effect=gh), calls
+            if args[1] == "graphql":
+                query = args[-1]
+                if "items(first" in query:
+                    self.assertIn("--paginate", args)
+                    return routes["repos"]
+                if "fields(first" in query:
+                    return routes["fields"]
+                return routes[("graphql", args[args.index("-F") + 5])]
+            if "per_page=" in args[-1]:
+                self.assertIn("--paginate", args)
+            return routes[args[-1]]
+        return patch.object(retro, "gh", side_effect=gh)
 
     def test_findings_read_every_page_by_closed_time(self):
         start, end = "2026-11-24T00:00:00Z", "2026-12-01T00:00:00Z"
@@ -144,33 +150,49 @@ class RetroReads(TestCase):
         comments["repos/o/r/issues/101/comments?per_page=100"] = [
             [{"body": "lgtm"}] * 100, [{"body": "REVIEW VERDICT: FIX abc\n1. bug"}, {"body": "Retro: lint x"}]]
         routes = {f"repos/o/r/issues?state=closed&since={start}&per_page=100": [page1, page2], **comments}
-        fake, _ = self.fake(routes)
-        with fake:
+        with self.fake(routes):
             found = retro.findings("o/r", start, end)
         self.assertEqual([f["number"] for f in found], [*range(1, 102)])
         self.assertEqual(found[-1]["comments"], ["REVIEW VERDICT: FIX abc\n1. bug", "Retro: lint x"])
 
+    def test_repos_reach_past_the_first_thousand_items(self):
+        def page(names):
+            return {"data": {"user": {"projectV2": {"items": {"nodes": [
+                {"content": None if n is None else {"repository": {"nameWithOwner": n}}} for n in names]}}}}}
+        pages = [page(["o/a"] * 100) for _ in range(10)] + [page([None, "o/late"])]
+        with self.fake({"repos": pages}):
+            self.assertEqual(retro.repos(), ["o/a", "o/late"])
+
     def test_filed_trusts_only_the_exact_marker_from_the_operator(self):
         marker = "Retro-source: julianthant/dot-agents#91 item 2"
+
+        def item(project=5, owner="julianthant", **values):
+            nodes = [{}, *({"name" if k == "Area" else "date": v, "field": {"name": k}} for k, v in values.items())]
+            return {"data": {"repository": {"issue": {"projectItems": {"nodes": [
+                {"project": {"number": project, "owner": {"login": owner}}, "fieldValues": {"nodes": nodes}}]}}}}}
         routes = {
             "repos/julianthant/dot-agents/issues/91": {"created_at": "2026-11-24T00:00:00Z"},
+            "fields": {"data": {"user": {"projectV2": {"fields": {"nodes": [
+                {"name": "Title"}, {"name": "Area"}, {"name": "Start"}, {}]}}}}},
             "repos/o/r/issues?state=all&creator=julianthant&since=2026-11-24T00:00:00Z&per_page=100": [[
                 issue(7, body=f"Now\n{marker}"), issue(8, author="stranger", body=marker),
                 issue(9, body=f"see {marker} later"), issue(10, body=marker + "0"), issue(11, body=marker, pr=True),
-                issue(12, body=f"x\n{marker}")]],
-            ("graphql", "n=7"): {"data": {"repository": {"issue": {"projectItems": {"nodes": [
-                {"project": {"number": 5, "owner": {"login": "julianthant"}}}]}}}}},
-            ("graphql", "n=12"): {"data": {"repository": {"issue": {"projectItems": {"nodes": [
-                {"project": {"number": 5, "owner": {"login": "stranger"}}}]}}}}},
+                issue(12, body=f"x\n{marker}"), issue(13, body=marker)]],
+            ("graphql", "n=7"): item(Area="Fleet", Start="2026-12-01"),
+            ("graphql", "n=12"): item(owner="stranger", Area="Fleet", Start="2026-12-01"),
+            ("graphql", "n=13"): item(Start="2026-12-01"),  # restarted after item-add, before Area was set
         }
-        fake, _ = self.fake(routes)
-        with fake:
+        with self.fake(routes):
             found = retro.filed("o/r", 91, 2)
-        self.assertEqual([(f["number"], f["in_project"]) for f in found], [(7, True), (12, False)])
+        self.assertEqual([(f["number"], f["missing"]) for f in found],
+                         [(7, []), (12, ["Project 5", "Area", "Start"]), (13, ["Area"])])
 
     def test_skill_never_uses_search(self):
         skill = (Path(retro.__file__).parents[1] / "SKILL.md").read_text()
         self.assertNotIn("--search", skill)
+        self.assertNotIn("item-list", skill)
+        self.assertIn("scripts/retro.py repos", skill)
+        self.assertIn("empty `missing`", skill)
         self.assertIn("scripts/retro.py findings", skill)
         self.assertIn("scripts/retro.py filed", skill)
 

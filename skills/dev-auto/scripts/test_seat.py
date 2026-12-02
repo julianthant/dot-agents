@@ -498,7 +498,7 @@ for status in ("failed", "dispatched"):
 
 # The named Gemini seat uses agy's login and embeds effort in the model ID. A full seat falls
 # through to Sol, or Opus when Sol coded the change.
-GEMINI = ("antigravity", "gemini-4-neon-xhigh", "-")
+GEMINI = ("antigravity", "gemini-4-hydrogen-xhigh", "-")
 REVIEW_SOL = ("codex", "gpt-6.2-sol", "xhigh")
 REVIEW_OPUS = ("claude", "claude-opus-5-5", "medium")
 for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
@@ -582,7 +582,7 @@ with TemporaryDirectory() as temp:
     with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value=set()),
           patch.dict(pick.LIM["chains"], reviewer=["wait", "codex/gpt-6.2-sol/xhigh"]),
           patch.object(pick, "pick", return_value=(None, ["quota exhausted"])) as picker):
-        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-neon-xhigh/-: quota exhausted"):
+        with TestCase().assertRaisesRegex(pick.NoSeat, "gemini-4-hydrogen-xhigh/-: quota exhausted"):
             pick.start({}, "reviewer", 57, "local", GEMINI, runtime=worker, worker_args=(), holds_path=root / "holds.json")
         picker.assert_called_once()
         worker.assert_not_called()

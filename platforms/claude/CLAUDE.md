@@ -19,9 +19,9 @@
     - UI: `claude / claude-sonnet-5-5 / medium` (+ Opus advisor when multi-step, or `claude-opus-5-5 / medium` when it needs Opus every turn) → no reviewer; green task CI clears it (tickets carry `Tier: UI, simple` and `Reviewer: none`);
     - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review checks that the whole Feature is complete (operator 2026-11-28);
     - backend, hard: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium` (Astra runs only on the Pro Lite Codex account);
-    - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-neon-xhigh / xhigh`;
-    - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-neon-xhigh / xhigh`;
-    - non-UI reviewers are only these two (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-neon-xhigh / xhigh`;
+    - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
+    - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
+    - non-UI reviewers are only these two (operator 2026-11-28): hard work → `codex / gpt-6.2-astra / medium`; everything else → `antigravity / gemini-4-hydrogen-xhigh / xhigh`;
     - root cause or hard design: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium`;
     - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude never reviews non-UI work;
     - the Opus advisor is `{"advisorModel": "opus"}` in the worktree's `.claude/settings.local.json`;

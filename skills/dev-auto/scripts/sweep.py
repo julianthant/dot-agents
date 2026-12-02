@@ -1523,12 +1523,8 @@ def review_route(body):
 
 
 CHECKPOINT_HANDOFF = "handed off with a checkpoint"
-USAGE_REPORT = re.compile(
-    r"(?:I hit (?:my |the )?(?:(?:weekly |session |5[- ]?hour |5h )?usage limit|rate limit)"
-    r"|(?:(?:weekly |session |5[- ]?hour |5h )?(?:usage )?limit|rate limit) (?:reached|exhausted)"
-    r"|(?:model )?quota (?:exhausted|exceeded))\.?[ \t]*(?=\r?\n|$)",
-    re.IGNORECASE,
-)
+USAGE_REPORT = re.compile(r"\b(?:(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+limit|quota (?:exhausted|exceeded))\b",
+                          re.IGNORECASE)
 
 
 def review_ci(ticket, sha):
@@ -2615,7 +2611,7 @@ def watch_pass(args, db, actions, errors, reads):
             return coder
         raise OrcaError(f"no agent, model and effort recorded for Dispatch {show['dispatch']['id']} or its originals")
 
-    def restart(w, show, state, why, crash, task, ticket, role, *, confirmed_limit=False, fresh_handoff=False):
+    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
         host = worker_host(w)
         number = ticket["number"]
@@ -2684,6 +2680,7 @@ def watch_pass(args, db, actions, errors, reads):
                 fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
         if not github_poller.SHA.fullmatch(head):
             raise OrcaError("worker branch HEAD unavailable")
+        confirmed_limit = usage and why.startswith("usage limit (")
         restart_key = None if confirmed_limit else (run, host, worktree, role, head)
         if restart_key and db.execute(
                 "SELECT 1 FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
@@ -3196,17 +3193,16 @@ def watch_pass(args, db, actions, errors, reads):
             if not live:
                 checkpoint = reported and report.get("outcome") == "failed" and report.get("reportPath")
                 if (reported and (state.get("handoff") or checkpoint)) or ticket["stage"] == "Handed off":
-                    detail = ((report.get(key) or "").strip() for key in ("subject", "body")) if reported else ()
-                    limit = next((match for text in detail if (match := USAGE_REPORT.match(text))), None)
+                    detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
+                    limit = USAGE_REPORT.search(detail)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF
-                    screen_confirmed = pending and pending["why"].startswith("usage limit")
-                    if screen_confirmed:
+                    # This pending reason was saved after rechecking the live screen.
+                    if pending and pending["why"].startswith("usage limit ("):
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"
-                    restart(w, show, state, why, False, task, ticket, role,
-                            confirmed_limit=bool(screen_confirmed or limit), fresh_handoff=unwatched)
+                    restart(w, show, state, why, False, task, ticket, role, fresh_handoff=unwatched)
                     continue
                 if w["dispatchStatus"] != "failed" or reported:
                     save(terminal, None)
@@ -3247,7 +3243,7 @@ def watch_pass(args, db, actions, errors, reads):
                 actions.append({"issue": number, "dispatch": dispatch, "recovered": pending["why"]})
             if hit:
                 actions.append({"issue": number, "dispatch": dispatch, "limit": hit})
-                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role, confirmed_limit=True)
+                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role)
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
                     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))

@@ -1223,7 +1223,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
     def enter_followup():
         nonlocal coder
         coder = "followup-coder"
-        tasks[0] = {"id": "followup-task", "task_title": f"REVIEW VERDICT: FIX {sha}"}
+        title = f"REVIEW VERDICT: FIX {sha}" if followup == "recorded" else "Apply review feedback"
+        tasks[0] = {"id": "followup-task", "task_title": title}
         workers[0].update(dispatchId=coder, taskId="followup-task")
 
     if followup == "card":

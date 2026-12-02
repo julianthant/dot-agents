@@ -1529,12 +1529,21 @@ def reviewer_spec(repo, ticket, sha, coder):
 
 def find_review_coder(run, ticket, tasks, workers):
     by_task = {task["id"]: task for task in tasks}
+
+    def role_of(task_id):
+        task = by_task.get(task_id, {})
+        title = task.get("task_title") or task.get("title") or ""
+        # Follow-up titles are message subjects. Only fleet role titles and brief markers attest a role.
+        if re.match(rf"^(?:#\d+ (?:coder|reviewer)\b|review {OWNER}/[\w-]+#\d+\b)", title, re.I):
+            return task_role(task)
+        return task_role({"spec": task.get("spec")})
+
     candidates = []
     for worker in workers:
         if (worker.get("runId") != run or worker["dispatchStatus"] != "dispatched"
                 or watch_liveness(worker) == "exited"):
             continue
-        role = task_role(by_task.get(worker["taskId"], {}))
+        role = role_of(worker["taskId"])
         if role == "reviewer":
             continue
         dispatch, host = worker["dispatchId"], worker_host(worker)
@@ -1565,7 +1574,7 @@ def find_review_coder(run, ticket, tasks, workers):
             attempt = inspect_worker(prior)["dispatch"]
             if (attempt["id"], attempt["runId"]) != (prior, run):
                 raise UncertainReview("coder Dispatch lineage changed")
-            role = task_role(by_task.get(attempt["taskId"], {}))
+            role = role_of(attempt["taskId"])
         if role != "reviewer":
             candidates.append((dispatch, host, tree, receipt))
     if len(candidates) > 1:
@@ -2062,7 +2071,7 @@ def task_role(task):
     title, spec = task.get("task_title") or task.get("title") or "", task.get("spec") or ""
     if role := re.search(r"(?m)^Role: load the (worker|reviewer) skill\.?[ \t]*$", spec):
         return "coder" if role[1] == "worker" else "reviewer"
-    if not title.startswith("REVIEW VERDICT:") and (role := re.search(r"\b(coder|review(?:er)?)\b", title, re.I)):
+    if role := re.search(r"\b(coder|review(?:er)?)\b", title, re.I):
         return "coder" if role[1].lower() == "coder" else "reviewer"
     return "coder" if spec.startswith("/goal Implement ") else None
 

@@ -1631,10 +1631,11 @@ def record_fill_worker(db, number, rec, path):
         agent = card_agent(agent, False, rec["label"], rec["route"])
     state = dict(path=path, host=rec.get("host", "local"), holds=rec["holds"], model=model, agent=agent,
                  history=[], stage="Coding")
+    if rec.get("repo"):
+        state["repo"] = rec["repo"]
     assign_coder(state, rec["dispatch"], rec["terminal"])
-    with db:
-        remember_coder_models(db, rec.get("repo"), number, state, model)
-        save_review(db, run, number, state)
+    # The model is recorded once this coder reports or asks for review, not at its start (#89).
+    save_review(db, run, number, state)
 
 
 def grok_turn_observed(dispatch):
@@ -2174,6 +2175,8 @@ def worker_review_request(db, run, actor, ticket, tasks, messages, inventory, co
         with db:
             db.execute("INSERT INTO review_requests (run,issue,sha,request,coder) VALUES (?,?,?,?,?)",
                        (run, number, sha, request_id, coder))
+            # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
+            remember_coder_models(db, checkout, number, None, model)
         inventory.invalidate()
 
     try:

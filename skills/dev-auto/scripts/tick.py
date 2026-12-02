@@ -4080,7 +4080,7 @@ def watch_pass(args, db, actions, errors, reads):
             if not live:
                 checkpoint = reported and report.get("outcome") == "failed" and report.get("reportPath")
                 if (reported and (state.get("handoff") or checkpoint)) or (leased and ticket["stage"] == "Handed off"):
-                    detail = " ".join(report.get(key) or "" for key in ("subject", "body"))
+                    detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
                     limit = USAGE_REPORT.search(detail)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF

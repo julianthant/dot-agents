@@ -781,7 +781,7 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
             if a[:2] == ("orchestration", "task-create"):
                 return {"task": {"id": "T", "spec": option(a, "--spec")}}
             if a[:2] == ("account", "list"):
-                return {"codex": {"activeAccountId": account["id"]}}
+                return {agent: {"activeAccountId": account["id"]} for agent in ("claude", "codex")}
             raise AssertionError(a)
         hand = root / "hand"
         def start_hand(issue, sha):

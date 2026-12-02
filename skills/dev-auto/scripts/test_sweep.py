@@ -7,7 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
-from unittest import TestLoader, TextTestRunner
+from unittest import TestLoader, TestSuite, TextTestRunner
 from unittest.mock import Mock, patch
 
 import sweep
@@ -1467,6 +1467,9 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
                 f"worktree {path}\0HEAD {sha}\0branch {ref}\0\0" if present else "")
         if args[3] == "status":
             return "?? notes.txt\n" if dirty else ""
+        if args[3] == "rev-parse":
+            assert args[4:] == ("--verify", ref)
+            return local_ref + "\n"
         if args[3] == "fetch":
             assert args[4:] == ("--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
             return ""
@@ -1569,8 +1572,11 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         assert edits == [("stage", "--single-select-option-id", "needs")]
         if not merged:
             assert not destructive
+            assert bool([event for event in events if event[3] == "merge-base"]) != dirty
         return
     assert not present and not local_ref
+    if contained:
+        assert sum(event[3] == "merge-base" for event in events) == 1
     assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == (
         [] if settled else ["ctx_merge"])
     assert [event[3] for event in events if event[:2] == RELEASE] == (
@@ -2577,7 +2583,9 @@ class LeaseWatchAcceptance(TestCase):
                 self.assertIs(sweep.grok_turn_observed("ctx_coder"), expected)
 
 
-if not TextTestRunner(verbosity=2).run(TestLoader().loadTestsFromTestCase(LeaseWatchAcceptance)).wasSuccessful():
+suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
+                  for case in (SweepCleanPassAcceptance, LeaseWatchAcceptance))
+if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     sys.exit(1)
 
 # An expired lease on a live worker gets one nudge even if its screen changes.

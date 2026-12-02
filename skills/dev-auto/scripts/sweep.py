@@ -1495,7 +1495,7 @@ def review_card(ticket, stage, agent):
 
 
 def recorded_coder_models(db, repo, issue):
-    """The only source of coder models a reviewer must avoid: rows written when a coder reports green (#89)."""
+    """Coder models observed on green requests, ordered by most recent observation last."""
     if not repo or not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_coder_models'").fetchone():
         return []
     return list(dict.fromkeys(model for (model,) in db.execute(
@@ -1503,13 +1503,12 @@ def recorded_coder_models(db, repo, issue):
 
 
 def remember_coder_models(db, repo, issue, *observed):
-    models = recorded_coder_models(db, repo, issue)
-    models = list(dict.fromkeys([*models, *(model for model in observed if model)]))
+    models = dict.fromkeys(model for model in observed if model)
     if repo and models:
         db.execute("CREATE TABLE IF NOT EXISTS review_coder_models (repo TEXT, issue INTEGER, model TEXT,"
                    " PRIMARY KEY(repo,issue,model))")
         for model in models:
-            db.execute("INSERT OR IGNORE INTO review_coder_models VALUES (?,?,?)", (repo, issue, model))
+            db.execute("INSERT OR REPLACE INTO review_coder_models VALUES (?,?,?)", (repo, issue, model))
 
 
 def coder_models_for_review(db, ticket):
@@ -1528,12 +1527,70 @@ def reviewer_spec(repo, ticket, sha, coder):
             "Then report it to the Run as worker_done.")
 
 
+def find_review_coder(run, ticket, tasks, workers):
+    by_task = {task["id"]: task for task in tasks}
+    candidates = []
+    for worker in workers:
+        if (worker.get("runId") != run or worker["dispatchStatus"] != "dispatched"
+                or watch_liveness(worker) == "exited"):
+            continue
+        role = task_role(by_task.get(worker["taskId"], {}))
+        if role == "reviewer":
+            continue
+        dispatch, host = worker["dispatchId"], worker_host(worker)
+        tree_id = worker_worktree(worker)
+        show = None
+        if not tree_id:
+            show = watch_show(worker, ticket["repo"])
+            tree_id = (show.get("worker") or {}).get("worktreeId") or worker_worktree(show)
+        if not tree_id:
+            continue
+        tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + tree_id)["worktree"]
+        if (tree["id"] != tree_id or (tree.get("branch") or "").removeprefix("refs/heads/") != ticket["branch"]
+                or checkout_name(host, Path(tree["path"])) != ticket["repo"]):
+            continue
+
+        show = show or watch_show(worker, ticket["repo"])
+        attempt = show["dispatch"]
+        receipt = show.get("worker") or {}
+        shown_tree = receipt.get("worktreeId") or worker_worktree(show)
+        if (attempt["status"] != "dispatched" or watch_liveness(show) == "exited"
+                or shown_tree not in (None, tree_id) or terminal_owner(show) not in (None, dispatch)):
+            continue
+        seen = {dispatch}
+        while role is None and (prior := attempt.get("retryOfDispatchId") or attempt.get("followUpOf")):
+            if prior in seen:
+                raise UncertainReview("coder Dispatch lineage is cyclic")
+            seen.add(prior)
+            attempt = inspect_worker(prior)["dispatch"]
+            if (attempt["id"], attempt["runId"]) != (prior, run):
+                raise UncertainReview("coder Dispatch lineage changed")
+            role = task_role(by_task.get(attempt["taskId"], {}))
+        if role != "reviewer":
+            candidates.append((dispatch, host, tree, receipt))
+    if len(candidates) > 1:
+        raise UncertainReview("multiple live coder Dispatches match the issue worktree")
+    return next(iter(candidates), None)
+
+
+def card_coder_model(agent):
+    coder = re.search(r"(?:^| · )coder ([^ @]+)", agent or "")
+    if not coder:
+        return None
+    route = coder[1].split("/")
+    return route[1] if len(route) > 1 else route[0]
+
+
 def worker_review_request(db, run, actor, ticket, tasks, inventory):
     number = ticket["number"]
     repo = issue_slug(ticket)
     pages = json.loads(command("gh", "api", "--paginate", "--slurp",
                                f"repos/{repo}/issues/{number}/comments?per_page=100"))
     request, verdicts = None, {}
+
+    def skip(reason):
+        log("review skip", {"repo": repo, "issue": number, "sha": request[1] if request else None, "reason": reason})
+
     for comment in (entry for page in pages for entry in page):
         if comment["author_association"] not in ("OWNER", "MEMBER", "COLLABORATOR"):
             continue
@@ -1544,11 +1601,11 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
         elif verdict := REVIEW_VERDICT.fullmatch(header):
             verdicts[verdict[2]] = max(verdicts.get(verdict[2], 0), comment["id"])
     if not request:
-        return
+        return skip("no review request")
 
     request_id, sha = request
     if request_id <= verdicts.get(sha, 0):
-        return
+        return skip("already reviewed")
     title = f"#{number} reviewer {sha} "
     task_ids = {}
     for task in tasks:
@@ -1561,7 +1618,7 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
     if any(title + str(saved) not in task_ids for (saved,) in rows):
         raise UncertainReview(f"#{number}: reviewer start unconfirmed for {sha}")
     if any(saved == request_id for (saved,) in rows):
-        return
+        return skip("reviewer already started for this request")
 
     reviewer_tasks = {task_id for name, ids in task_ids.items() if name.startswith(title) for task_id in ids}
     # Also recognize the helper title from the previous worker skill during cutover.
@@ -1569,49 +1626,28 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
         if ((task.get("task_title") or "").startswith(f"review {repo}#{number} ")
                 and sha in (task.get("spec") or "")):
             reviewer_tasks.add(task["id"])
-    if reviewer_tasks and any(w["taskId"] in reviewer_tasks and w["dispatchStatus"] == "dispatched"
-                              for w in pass_workers(run, inventory)):
-        return
+    if reviewer_tasks and any(w.get("runId") == run and w["taskId"] in reviewer_tasks
+                              and w["dispatchStatus"] == "dispatched" for w in pass_workers(run, inventory)):
+        return skip("reviewer already dispatched")
     if not green_report(ticket, sha):
         fleet_seat.comment_once(command, repo, number, f"Task CI is not green for {sha}.",
                                 f"review-request-{request_id}")
-        return
+        return skip("Task CI is not green for this SHA")
 
     route = review_route(ticket["body"])
     if not route:
-        return
-    coders = {task["id"] for task in tasks
-              if task["identity"] in ((number, ticket.get("issue_repo", "hr-relay")), (number, None))
-              and task_role(task) != "reviewer"}
-    worker = next((w for w in pass_workers(run, inventory)
-                   if w.get("runId") == run and w["dispatchStatus"] == "dispatched"
-                   and ((w.get("projection") or {}).get("liveness") or {}).get("verdict") != "exited"
-                   and w["taskId"] in coders), None)
-    if not worker:
-        return
-    coder, host = worker["dispatchId"], worker_host(worker)
-    show = inspect_worker(coder)
-    if (show["dispatch"]["id"], show["dispatch"]["runId"], show["dispatch"]["taskId"]) != (
-            coder, run, worker["taskId"]):
-        raise OrcaError("coder Dispatch identity changed")
-    worker_receipt = show["worker"]
-    tree_id = worker_receipt["worktreeId"]
-    tree_args = ("worktree", "show", "--worktree", "id:" + tree_id)
-    if host == "local":
-        tree = runtime(*tree_args)["worktree"]
-        remote = command("git", "-C", tree["path"], "remote", "get-url", "origin").strip()
-    else:
-        tree = fleet_seat.account_usage.host_orca(host, *tree_args)["worktree"]
-        remote = fleet_seat.account_usage.remote_output(
-            host, Path(tree["path"]), ("git", "remote", "get-url", "origin")).strip()
-    checkout = f"{OWNER}/{ticket['repo']}"
-    if (tree["id"] != tree_id or tree["branch"].removeprefix("refs/heads/") != ticket["branch"]
-            or not re.fullmatch(r"(?:https://github\.com/|git@github\.com:)" + re.escape(checkout) + r"(?:\.git)?", remote)):
-        raise OrcaError("coder worktree does not match the issue repository and branch")
-    model = worker_receipt["startOptions"]["launch"]["effective"]["model"]
+        return skip("no reviewer route")
+    candidate = find_review_coder(run, ticket, tasks, pass_workers(run, inventory))
+    if candidate is None:
+        return skip("no live coder found for the issue worktree")
+    coder, host, tree, worker_receipt = candidate
+    tree_id = tree["id"]
+    models = recorded_coder_models(db, repo, number)
+    launch = ((worker_receipt.get("startOptions") or {}).get("launch") or {}).get("effective") or {}
+    model = launch.get("model") or (models[-1] if models else card_coder_model(ticket.get("agent")))
     if not model:
-        raise OrcaError("coder model is unavailable")
-    # A coder's model counts once it asks for review on a green SHA, not at its start (#89).
+        return skip("no coder model available")
+    # A coder's model counts once it asks for review on a green SHA (#89).
     with db:
         remember_coder_models(db, repo, number, model)
     models = recorded_coder_models(db, repo, number)
@@ -1641,7 +1677,7 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
         raise
     except fleet_seat.NoSeat as e:
         seat_wait(ticket, "reviewer", e.reasons, lambda: (actor, run), time.time())
-        return
+        return skip("no reviewer seat available")
     if error := receipt.get("restore_error"):
         log("seat restore pending", {"issue": number, "host": host, "reason": error})
     if ticket.get("item"):
@@ -2026,7 +2062,7 @@ def task_role(task):
     title, spec = task.get("task_title") or task.get("title") or "", task.get("spec") or ""
     if role := re.search(r"(?m)^Role: load the (worker|reviewer) skill\.?[ \t]*$", spec):
         return "coder" if role[1] == "worker" else "reviewer"
-    if role := re.search(r"\b(coder|review(?:er)?)\b", title, re.I):
+    if not title.startswith("REVIEW VERDICT:") and (role := re.search(r"\b(coder|review(?:er)?)\b", title, re.I)):
         return "coder" if role[1].lower() == "coder" else "reviewer"
     return "coder" if spec.startswith("/goal Implement ") else None
 

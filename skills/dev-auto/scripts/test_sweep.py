@@ -1200,8 +1200,8 @@ def review_fixture():
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False,
-                                followup=None):
-    ticket, state = review_fixture()
+                                followup=None, skip_case=None):
+    ticket, _ = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
     # committing coder's model (gpt-6.2-sol) and recorded models may keep a reviewer model out.
@@ -1229,6 +1229,16 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
     if followup == "card":
         enter_followup()
         ticket["agent"] = "coder codex/gpt-6.2-sol/medium @seat · reviewer claude-opus-5-5 medium @other"
+        tasks.extend([{"id": "review-parent", "task_title": "#41 reviewer"},
+                      {"id": "review-followup", "task_title": "Continue the task"}])
+        workers.append(dict(workers[0], dispatchId="review-followup", taskId="review-followup",
+                            projection={"workspace": {"id": "tree"}, "liveness": {"verdict": "live"}}))
+    if skip_case == "no review request":
+        comments.clear()
+    elif skip_case == "no reviewer route":
+        ticket["body"] = "Reviewer: none\nTier: UI, simple"
+    elif skip_case:
+        workers.clear()
 
     def orca(*argv):
         match argv[:2]:
@@ -1241,6 +1251,12 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
                 worker = next((w for w in workers if w["taskId"] == argv[3]), None)
                 return {"dispatch": {"id": worker["dispatchId"], "status": "dispatched"} if worker else None}
             case "orchestration", "worker-show":
+                if argv[3] == "review-followup":
+                    return {"dispatch": {"id": argv[3], "runId": "run", "taskId": "review-followup",
+                                         "status": "dispatched", "followUpOf": "review-predecessor"},
+                            "worker": {"worktreeId": "tree"}}
+                if argv[3] == "review-predecessor":
+                    return {"dispatch": {"id": argv[3], "runId": "run", "taskId": "review-parent", "status": "completed"}}
                 assert argv[3] == coder, argv
                 active = workers[0]
                 worker = {"worktreeId": "tree"}
@@ -1304,6 +1320,7 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
         stack.enter_context(patch.object(pick, "pick", return_value=(None, ["full"]) if no_seat else
                                          ({"id": "seat", "label": "seat"}, [])))
         seat_start = stack.enter_context(patch.object(sweep.fleet_seat, "start", wraps=sweep.fleet_seat.start))
+        logs = stack.enter_context(patch.object(sweep, "log"))
         if lost:
             with check.assertRaisesRegex(sweep.OrcaError, "lost reviewer receipt"):
                 sweep.review_tick(args, db)
@@ -1330,7 +1347,11 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
         assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
         assert no_seat or len(seat_start.call_args_list) == len(starts)
         assert card_write.call_count == (0 if lost else len(starts))
-    assert len(starts) == (1 + rerequest if conclusion == "success" and not verdict and not no_seat else 0)
+        expected_skip = (skip_case or ("already reviewed" if verdict else None)
+                         or ("Task CI is not green for this SHA" if conclusion == "failure" else None))
+        if expected_skip:
+            assert [args[1]["reason"] for args, _ in logs.call_args_list if args[0] == "review skip"] == [expected_skip] * 3
+    assert len(starts) == (1 + rerequest if conclusion == "success" and not (verdict or no_seat or skip_case) else 0)
     assert not no_seat or seat_start.call_args_list, "the green request never reached seat choice"
     assert len(notices) == (1 if conclusion == "failure" or no_seat else 0)  # a seat wait posts its notice
     if notices and not no_seat:
@@ -1345,6 +1366,8 @@ check_worker_review_request("success", lost=True)
 check_worker_review_request("success", rerequest=True)
 check_worker_review_request("success", rerequest=True, followup="recorded")
 check_worker_review_request("success", followup="card")
+for reason in ("no review request", "no reviewer route", "no live coder found for the issue worktree"):
+    check_worker_review_request("success", skip_case=reason)
 
 
 def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, comment_lost=False,

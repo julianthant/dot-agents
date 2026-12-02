@@ -1543,13 +1543,13 @@ with patch.object(tick, "green_report", side_effect=[None, sha]), patch.object(t
     assert [call.args[1] for call in cli.call_args_list] == ["send", "worker-show"] * 2
 
 # The Reviewer line reaches the real start, and picks, cards and comments use the route that ran.
-GEMINI = ("antigravity", "gemini-4-neon-xhigh", "-", None)
+GEMINI = ("antigravity", "gemini-4-hydrogen-xhigh", "-", None)
 SOL = ("codex", "gpt-6.2-sol", "xhigh", None)
 OPUS = ("claude", "claude-opus-5-5", "medium", None)
 for free, coder, expected in (("antigravity", "other", GEMINI), ("codex", "other", SOL),
                               ("claude", "gpt-6.2-sol", OPUS)):
     ticket, state = review_fixture()
-    ticket["body"] = "Reviewer: antigravity / gemini-4-neon-xhigh / xhigh"
+    ticket["body"] = "Reviewer: antigravity / gemini-4-hydrogen-xhigh / xhigh"
     state["model"] = coder
     assert tick.review_route(ticket["body"]) == GEMINI
     db = sqlite3.connect(":memory:")
@@ -1569,13 +1569,13 @@ for free, coder, expected in (("antigravity", "other", GEMINI), ("codex", "other
     assert ("--effort" in start) == (free != "antigravity"), start
     assert tick.review_state(db, "run", 41)["reviewer"]["route"] == list(expected)
     if free == "antigravity":
-        assert "reviewer gemini-4-neon-xhigh" in card.call_args.args[2]
+        assert "reviewer gemini-4-hydrogen-xhigh" in card.call_args.args[2]
         gh.assert_not_called()
     else:
         actual = "/".join(expected[:3])
         assert f"reviewer {actual} @review" in card.call_args.args[2]
         assert gh.call_args.args[-1].splitlines()[0] == (
-            f"Route: {actual} (fallback from antigravity/gemini-4-neon-xhigh/-: 3 of 3 sessions)")
+            f"Route: {actual} (fallback from antigravity/gemini-4-hydrogen-xhigh/-: 3 of 3 sessions)")
 
 assert tick.review_route("Reviewer: cursor / claude-sonnet-5-5 / medium") == (
     "cursor", "claude-sonnet-5-5-medium", "medium", None)
@@ -2170,7 +2170,7 @@ with (sqlite3.connect(":memory:") as db, patch.object(tick, "green_report", retu
       patch.object(tick, "command", return_value=""), patch.object(tick, "record_hold"),
       patch.object(tick, "review_card"), patch.object(tick, "runtime", return_value=full_start("reader", "pane"))):
     tick.review_step(db, "run", [], ticket, state, [recorded])
-    assert tick.review_state(db, "run", 41)["reviewer"]["route"][1] == "gemini-4-neon-xhigh"
+    assert tick.review_state(db, "run", 41)["reviewer"]["route"][1] == "gemini-4-hydrogen-xhigh"
 
 # Close and fill must see a worker started after watch loaded the Run's inventory.
 ticket, state = review_fixture()
@@ -3154,10 +3154,10 @@ with TemporaryDirectory() as tmp:
                      "model": "claude-opus-5-5", "coder_models": ["claude-sonnet-5-5", "claude-opus-5-5"],
                      "reviewer": {"dispatch": f.dispatch}})
     f.seat_routes = {advisor[:3]: ["x2"], ("claude", "claude-opus-5-5", "medium"): ["x2"],
-                     ("antigravity", "gemini-4-neon-xhigh", "-"): ["x2"]}
+                     ("antigravity", "gemini-4-hydrogen-xhigh", "-"): ["x2"]}
     assert ("orchestration", "worker-start") in f.tick()
     start = next(e for e in f.events if e[:2] == ("orchestration", "worker-start"))
-    assert start[start.index("--model") + 1] == "gemini-4-neon-xhigh", start
+    assert start[start.index("--model") + 1] == "gemini-4-hydrogen-xhigh", start
 
 # A chain that remains full gets one comment and one Run mail at the 60-minute boundary.
 with TemporaryDirectory() as tmp:

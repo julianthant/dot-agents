@@ -760,6 +760,8 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 receipt = dict(account=held["account"], label=held["label"], route=route, dispatch=dispatch,
                                terminal=terminal, turn_observed=result.get("turnStart") == "observed")
                 if role == "coder":
+                    receipt["route"] = tuple(pending["route"]) if pending else (*route[:3], None)
+                    receipt["fallback"] = pending.get("fallback") if pending else None
                     requests[retry_request] = dict(pending or held, **receipt)
                 else:
                     requests.pop(retry_request, None)

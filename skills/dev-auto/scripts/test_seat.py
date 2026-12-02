@@ -472,7 +472,7 @@ for status in ("failed", "dispatched"):
                     result = {"dispatch": {"id": "old", "status": status}}
                 else:
                     assert request == ("orchestration", "worker-start") and args[3:7] == ("--task", "task", "--retry-of", "old")
-                    assert args[-2:] == ("--retry-request", str(uuid.uuid5(uuid.UUID(R1), "retry:old")))
+                    assert args[args.index("--retry-request") + 1] == str(uuid.uuid5(uuid.UUID(R1), "retry:old"))
                     result = {"dispatchId": "new", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]}
             return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
 
@@ -725,6 +725,22 @@ for failure in ("read-back", "scan", "release"):
                 pick.owned_claim(reader, 62, listed[62])
         else:
             assert 62 not in listed, listed
+
+# The admission write may land before its push receipt is lost.
+with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
+    writer, reader = claim_origin(Path(temp), "writer", "reader")
+    lost_receipts = []
+
+    def lost_admission_receipt(*args):
+        out = writer(*args)
+        if args[:2] == ("push", "--quiet") and args[2].startswith("--force-with-lease=") and args[-1][0] != ":":
+            lost_receipts.append(args[-1].partition(":")[0])
+            raise OSError("reply lost")
+        return out
+
+    held = take(lost_admission_receipt, 62)
+    assert lost_receipts == [held["sha"]]
+    assert pick.owned_claim(reader, 62, held["sha"]) == held
 
 # `start --role coder` refuses without a claim it owns, before any Orca call. A hand claim reads the card's Area.
 with TemporaryDirectory() as temp:

@@ -543,11 +543,12 @@ with TemporaryDirectory() as tmp:
                 launch()
             refused = False
             held = CLAIMS[51]
-            replay = pick.start({}, "coder", 51, "local", (*codex_ticket["route"][:3], None), runtime=recovery_runtime,
+            replay = pick.start({}, "coder", 51, "local", codex_ticket["route"][:3], runtime=recovery_runtime,
                                 worker_args=("--task", "fixture-task"), holds_path=holds, retry_request=held["request"],
                                 request=held["request"], admission=(None, "hr-relay", "hr-relay", held["sha"]),
                                 task_spec=pick.claim_line("hr-relay", 51, held["sha"]))
             check.assertEqual(replay["dispatch"], "fixture-dispatch")
+            check.assertEqual(replay["route"], codex_ticket["route"])
             # The lost start's worker may be running: a failed replay of the Task, or a refusal, keeps the claim, the
             # Task and the worktree until the start is reconciled.
             cancelled = len(cancels)

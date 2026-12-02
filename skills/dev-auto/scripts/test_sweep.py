@@ -2462,6 +2462,42 @@ class LeaseWatchAcceptance(TestCase):
         f.tick()
         self.assertFalse(f.sent())
 
+    def test_retained_unverifiable_terminal_at_limit_restarts_after_lease_expiry(self):
+        f = self.fleet
+        f.liveness, f.screen = "unverifiable", CODEX_AT_LIMIT
+        self.assertNotIn(("terminal", "read"), f.tick(30))
+        calls = f.tick(1)
+        self.assertLess(calls.index(("terminal", "read")), calls.index(("orchestration", "worker-stop")))
+        self.assertLess(calls.index(("orchestration", "worker-stop")), calls.index(self.start))
+        self.assertNotIn(("orchestration", "worker-abandon"), calls)
+        self.assertEqual(f.dispatch, "ctx_restart")
+        self.assertFalse(f.sent())
+
+    def test_needs_you_parks_preclaim_brief_without_reading_or_restarting_worker(self):
+        f = self.fleet
+        f.spec = f.spec.splitlines()[0]
+        f.ticket["stage"] = "Needs you"
+        f.screen = CODEX_AT_LIMIT
+        calls = f.tick(31)
+        self.assertNotIn(("orchestration", "worker-show"), calls)
+        self.assertNotIn(self.start, calls)
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), [
+            {"issue": 553, "dispatch": "ctx_coder", "parked": "Needs you"},
+        ])
+
+    def test_dispatch_without_claimable_role_logs_one_action_without_restarting(self):
+        f = self.fleet
+        f.title, f.spec = "Follow-up", "Issue julianthant/hr-relay#553."
+        f.screen = CODEX_AT_LIMIT
+        calls = f.tick(31)
+        self.assertNotIn(self.start, calls)
+        self.assertNotIn(("orchestration", "worker-stop"), calls)
+        self.assertNotIn(("terminal", "read"), calls)
+        self.assertFalse(f.usage_handoff.called)
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), [
+            {"issue": 553, "dispatch": "ctx_coder", "parked": "cannot identify the Task worker role"},
+        ])
+
     def test_recovered_pending_crash_uses_current_liveness(self):
         for verdict, recipient, subject in (("live", "dispatch:ctx_coder", "still working?"),
                                              ("unverifiable", "run:run", "worker liveness unverifiable")):

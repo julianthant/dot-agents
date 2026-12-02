@@ -639,21 +639,18 @@ with TemporaryDirectory() as temp:
     assert {(c["repo"], c["issue"], c["area"]) for c in pick.live_claims(relay, OPEN)} == {
         ("dot-agents", 5, "fleet"), ("hr-relay", 6, "roadmap"), ("hr-relay", 8, "ui")}
 
-# Two starters claiming different tickets of one Area can both pass the first check. Each re-checks with its own
-# claim published: the one that sees the other yields and deletes its claim, so at most one keeps a claim.
+# Two starters can publish in the same Area before either checks admission. Exactly one is admitted.
 import threading
 for together in (False, True):
-    with TemporaryDirectory() as temp:
+    with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
         root = Path(temp)
         a, b = claim_origin(root, "a", "b")
         gate = threading.Barrier(2) if together else None
         reads = {}
         real_live = pick.live_claims
 
-        def live(git, open_issues):
+        def live(git, open_issues=None):
             reads[git] = reads.get(git, 0) + 1
-            if gate and reads[git] == 2:
-                gate.wait()  # both claims are pushed before either re-checks
             found = real_live(git, open_issues)
             if gate and reads[git] == 1:
                 gate.wait()  # both pass the first check before either pushes
@@ -661,20 +658,67 @@ for together in (False, True):
                 results.append(take(b, 11, area="fleet"))  # b claims and re-checks between a's check and push
             return found
 
+        def publishing(git):
+            def run(*args):
+                found = git(*args)
+                if args[:2] == ("push", "--quiet") and ":refs/claims/" in args[-1] and args[-1][0] != ":":
+                    if not args[2].startswith("--force-with-lease="):
+                        gate.wait(5)
+                return found
+            return run
+
         results = []
         with patch.object(pick, "live_claims", side_effect=live):
             if together:
                 with ThreadPoolExecutor(2) as pool:
-                    racing = [pool.submit(take, git, n, area="fleet") for git, n in ((a, 10), (b, 11))]
+                    racing = [pool.submit(take, publishing(git), n, area="fleet") for git, n in ((a, 10), (b, 11))]
                 errors = [r.exception() for r in racing]
             else:
                 with TestCase().assertRaisesRegex(pick.ClaimRefused, "Area fleet already has a live ticket"):
                     take(a, 10, area="fleet")
         kept = pick.read_claims(a)
         if together:
-            assert all(isinstance(e, pick.ClaimRefused) for e in errors) and kept == {}, (errors, kept)
+            assert errors.count(None) == 1 and sum(isinstance(e, pick.ClaimRefused) for e in errors) == 1, errors
+            assert kept == {r.result()["issue"]: r.result()["sha"] for r in racing if not r.exception()}, kept
         else:
             assert kept == {11: results[0]["sha"]}, kept
+
+# A published claim does not authorize a start while its read-back or fresh scan is pending.
+for failure in ("read-back", "scan", "release"):
+    with TemporaryDirectory() as temp, patch.object(pick, "STATE", Path(temp)):
+        writer, reader = claim_origin(Path(temp), "writer", "reader")
+        conflict = take(reader, 61, area="fleet")
+        scans = 0
+
+        def open_now(repo):
+            global scans
+            if repo == "hr-relay":
+                scans += 1
+                if scans == 2 and failure == "scan":
+                    raise OSError("scan failed")
+            return {62, 61} if scans > 1 and failure == "release" else {62}
+
+        def interrupted(*args):
+            if args[0] == "cat-file" and failure == "read-back":
+                raise OSError("read-back failed")
+            if args[:2] == ("push", "--quiet") and args[-1].startswith(":refs/claims/") and failure == "release":
+                raise OSError("release failed")
+            out = writer(*args)
+            if args[:2] == ("push", "--quiet") and not args[2].startswith("--force-with-lease="):
+                published = pick.read_claim(reader, 62)
+                with TestCase().assertRaises(pick.ClaimTaken):
+                    pick.owned_claim(reader, 62, published["sha"])
+            return out
+
+        with TestCase().assertRaises((OSError, pick.ClaimRefused)):
+            take(interrupted, 62, area="fleet", open_issues=open_now)
+        listed = pick.read_claims(reader)
+        assert listed[61] == conflict["sha"], listed
+        if failure == "release":
+            with TestCase().assertRaises(pick.ClaimTaken):
+                pick.owned_claim(reader, 62, listed[62])
+        else:
+            assert 62 not in listed, listed
 
 # `start --role coder` refuses without a claim it owns, before any Orca call. A hand claim reads the card's Area.
 with TemporaryDirectory() as temp:
@@ -696,6 +740,8 @@ with TemporaryDirectory() as temp:
     assert (held["starter"], held["area"], held["repo"]) == ("hand", "ui", "hr-relay")
     line = pick.claim_line("hr-relay", 58, held["sha"])
     tasks = {"tasks": [{"id": "old", "spec": "brief without a claim"}, {"id": "named", "spec": f"brief\n\n{line}\n"}]}
+    for n, unowned in enumerate((f"> {line}", line + "0", f"{line}\nClaim: other ref sha", line + "\nextra")):
+        tasks["tasks"].append({"id": f"invalid-{n}", "spec": unowned})
     starts = []
     with (patch.object(pick, "checkout_git", return_value=git),
           patch.object(pick, "start", side_effect=lambda *a, **k: starts.append(k) or {
@@ -711,6 +757,14 @@ with TemporaryDirectory() as temp:
             with redirect_stderr(io.StringIO()) as err:
                 assert pick.main([*coder, *extra]) == 1
             assert refusal in err.getvalue(), err.getvalue()
+        assert starts == []
+        for n in range(4):
+            with redirect_stderr(io.StringIO()) as err:
+                assert pick.main([*coder, "--claim", held["sha"], "--task", f"invalid-{n}"]) == 1
+            assert "does not name " + line in err.getvalue(), err.getvalue()
+        with redirect_stderr(io.StringIO()):
+            assert pick.main([*coder, "--claim", held["sha"], "--task", "named", "--retry-of", "old-dispatch",
+                              "--retry-request", held["request"]]) == 1
         assert starts == []
         # A named Task replays the claim's request; a replacement for an earlier Dispatch gets its own stable key.
         assert pick.main([*coder, "--claim", held["sha"], "--task", "named"]) == 0
@@ -756,8 +810,12 @@ with TemporaryDirectory() as temp:
             call()
         assert active == ["coord"]
         receipt = call()
+        replay = pick.start(cfg, "coder", 62, "local", receipt["route"], runtime=orca, worker_args=("--task", "t"),
+                            holds_path=root / "holds.json", retry_request="claim-request", request="claim-request")
+        assert replay["dispatch"] == "d0"
+        assert json.loads((root / "seat-requests.json").read_text())["claim-request"]["dispatch"] == "d0"
         # Once the receipt is recorded, a later confirmation reads it without switching accounts or asking Orca.
-        assert call()["dispatch"] == "d0" and sent == ["claim-request"] * 2
+        assert call()["dispatch"] == "d0" and sent == ["claim-request"] * 3
     assert len(workers) == 1 and workers["claim-request"]["account"] == "seat1"
     assert (receipt["dispatch"], receipt["account"]) == ("d0", "seat1") and active == ["coord"]
     assert json.loads((root / "holds.json").read_text())["term0"]["account"] == "seat1"

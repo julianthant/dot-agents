@@ -852,6 +852,45 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     check.assertEqual([c.args[2]["number"] for c in start.call_args_list], [71])
     check.assertEqual(sorted(REAL_READ_CLAIMS(pick.repo_git(root / "tick"))), [71])
 
+# A refreshed Area and an issue reopened between the first scan and read-back both affect admission.
+for refresh_area in (False, True):
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
+        root = Path(tmp)
+        real_origins(root)
+        real_claims(stack)
+        stack.enter_context(patch.object(pick, "STATE", root))
+        REAL_CLAIM(pick.repo_git(root / "dot"), "dot-agents", 9, area="fleet", cap=10, starter="hand")
+        opened = iter(({9}, {9}) if refresh_area else (set(), {9}))
+        stack.enter_context(patch.object(pick, "list_open_issues", side_effect=lambda repo: (
+            next(opened) if repo == "dot-agents" else {51})))
+        stack.enter_context(patch.object(tick, "command", claim_router(root, git)))
+        stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(
+            ticket, agent=None, area="fleet" if fresh or not refresh_area else "old-area")]))
+        stack.enter_context(patch.object(tick, "inventory", return_value=set()))
+        stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
+        stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
+        start = stack.enter_context(patch.object(tick, "launch"))
+        args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
+        decisions = tick.fill_tick(args, None, emit=lambda *_: None)
+        check.assertEqual(decisions, {51: "Area fleet already has a live ticket (dot-agents#9)"})
+        start.assert_not_called()
+        check.assertEqual(REAL_READ_CLAIMS(pick.repo_git(root / "tick")), {})
+
+# Recovery must never launch from a claim that the original fill did not admit.
+with TemporaryDirectory() as tmp, ExitStack() as stack:
+    CLAIMS.clear()
+    root = Path(tmp)
+    fake_claim(None, "hr-relay", 51, starter="tick", run="own")["admitted"] = False
+    stack.enter_context(patch.object(tick, "command", git))
+    stack.enter_context(patch.object(tick, "tickets", return_value=[dict(ticket, agent=None)]))
+    stack.enter_context(patch.object(tick, "inventory", return_value=set()))
+    stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
+    start = stack.enter_context(patch.object(tick, "launch"))
+    tick.fill_tick(SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json"), None,
+                   emit=lambda *_: None)
+    start.assert_not_called()
+    CLAIMS.clear()
+
 # Release deletes only the named ticket's claim and starts nothing.
 with TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)), patch.object(tick, "fill_tick") as fill:
     CLAIMS.clear()

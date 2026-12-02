@@ -2788,7 +2788,7 @@ def note_swept_close(repo, number):
         command("gh", "issue", "comment", number, "-R", slug, "--body", marker)
 
 
-def release_close_workers(workers, workspace, run, paths):
+def release_close_workers(workers, workspace, run, paths, *, exited=None):
     import seat as pick
     releases, errors = [], []
     for worker in workers:
@@ -2799,7 +2799,7 @@ def release_close_workers(workers, workspace, run, paths):
                 # No release to send. The terminal inventory below still fences hold and worktree cleanup.
                 releases.append((worker, terminal, {"state": "already_released"}))
                 continue
-            show = inspect_worker(dispatch)
+            show = (exited or {}).get(dispatch) or inspect_worker(dispatch)
             attempt, receipt = show["dispatch"], show.get("worker") or {}
             if (attempt["id"] != dispatch or attempt["runId"] != run or attempt["taskId"] != worker["taskId"]
                     or attempt["status"] != worker["dispatchStatus"]):
@@ -2815,6 +2815,12 @@ def release_close_workers(workers, workspace, run, paths):
             if any(e.get("kind") == "terminal" and e.get("role") == "agent" for e in receipt.get("effects", ())):
                 if start_identity(receipt) != (dispatch, terminal):
                     raise OrcaError("Dispatch terminal changed")
+            if exited is not None and dispatch in exited:
+                stop = runtime("orchestration", "worker-stop", "--dispatch", dispatch, "--full")
+                if stop.get("dispatchId") != dispatch:
+                    raise OrcaError("Dispatch stop unconfirmed")
+                releases.append((worker, terminal, {"state": "stopped"}))
+                continue
             try:
                 result = runtime("orchestration", "worker-release", "--dispatch", dispatch, "--full")
             except OrcaError as e:
@@ -2834,7 +2840,7 @@ def release_close_workers(workers, workspace, run, paths):
         state = result.get("state")
         settled = worker["dispatchStatus"] in ("completed", "failed")
         # A settled worker whose handle is gone is released once its worktree has no agent terminal (checked below).
-        if terminal not in live and (state in RELEASED or (state == "release_unknown" and settled) or
+        if terminal not in live and (state in (*RELEASED, "stopped") or (state == "release_unknown" and settled) or
                 (state == "retained" and worker["dispatchStatus"] == "completed"
                  and (terminal or result.get("reason") == "ownership_transferred"))):
             if terminal:
@@ -2958,7 +2964,7 @@ def close_tick(args, db):
             paths = {pick.HOLDS, args.holds or pick.HOLDS}
             paths.update(Path(review[key]["holds"]) for key in ("hold", "reviewer", "release")
                          if review.get(key) and review[key].get("holds"))
-            if workers:
+            if workers and not pilot:
                 release_close_workers(workers, workspace, run, paths)
             heads = {pr["headRefOid"] for pr in merged_prs
                      if pr["merged"] and not pr["isCrossRepository"] and pr["headRefName"] == branch
@@ -2969,6 +2975,13 @@ def close_tick(args, db):
             if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
                 raise OrcaError("invalid merged PR head")
             claim_sha = claim[0] if claim else close_claim_sha(run, workers, issue_repo, number, pilot)
+            if pilot and workers:
+                exited = {w["dispatchId"]: inspect_worker(w["dispatchId"]) for w in workers
+                          if w["dispatchStatus"] == "dispatched"}
+                if any(not worker_exited(show) or show["dispatch"]["status"] != "dispatched"
+                       for show in exited.values()):
+                    continue
+                release_close_workers(workers, workspace, run, paths, exited=exited)
             with db:
                 db.execute("INSERT OR IGNORE INTO closing VALUES (?,?,?)", (*key, workspace))
                 db.execute("INSERT OR IGNORE INTO close_claim VALUES (?,?,?)", (*key, claim_sha))

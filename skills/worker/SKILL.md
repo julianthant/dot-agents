@@ -174,18 +174,7 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
    Check that `git ls-remote <claim remote> refs/claims/<n>` shows the SHA from your brief.
    The claim remote is the issue's repository. On any mismatch, unexpected output or failed
    check, ask the orchestrator and leave cleanup pending.
-2. Delete the remote task branch if present and release your claim using the recorded SHAs:
-
-   ```sh
-   git push --force-with-lease=refs/heads/<task branch>:<merged PR head SHA> origin :refs/heads/<task branch>
-   git push --force-with-lease=refs/claims/<n>:<claim SHA> <claim remote> :refs/claims/<n>
-   ```
-
-   On an uncertain deletion, confirm the ref is absent with the same `git ls-remote` query
-   before continuing. Ask the orchestrator if it is still present or the result is unconfirmed.
-3. Find `Agent` alongside `Agent state` using Card. Clear both with
-   `gh project item-edit --project-id <project id> --id <item id> --field-id <field id> --clear`.
-   Read the issue comments before posting. If this close already has a `Retro:` line, reuse it.
+2. Read the issue comments before posting. If this close already has a `Retro:` line, reuse it.
    Otherwise post one comment with `gh issue comment <n> --repo <owner/repo> --body-file <comment file>`:
 
    ```
@@ -194,7 +183,20 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
    ```
 
    If the comment result is uncertain, re-read the issue comments before posting again.
-4. From the repository's main checkout, run `git worktree remove <verified worktree path>`.
+3. Find `Agent` alongside `Agent state` using Card. Clear both with
+   `gh project item-edit --project-id <project id> --id <item id> --field-id <field id> --clear`.
+   Delete the remote task branch if present and release the claim using the recorded SHAs.
+   Substitute the full ref names and remote URL or name in these commands:
+
+   ```sh
+   git push --force-with-lease="$branch_ref:$pr_head" origin ":$branch_ref"
+   git push --force-with-lease="$claim_ref:$claim_sha" "$claim_remote" ":$claim_ref"
+   ```
+
+   On an uncertain deletion, confirm the ref is absent with the same `git ls-remote` query
+   before continuing. Ask the orchestrator if it is still present or the result is unconfirmed.
+4. Recheck the assigned branch, HEAD and clean tree immediately before removal. From the
+   repository's main checkout, run `git worktree remove <verified worktree path>`.
    Git removes the checkout without closing your Orca pane, which still needs to send its report.
    Check `git worktree list --porcelain` again. Once the checkout is gone and no worktree has the
    branch checked out, remove its local ref with

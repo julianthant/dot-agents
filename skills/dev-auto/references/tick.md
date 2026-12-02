@@ -239,7 +239,7 @@ goes back to the coder with that reason. Third-FIX mail goes to the Run as `stat
 ### Close
 
 For `Drive: worker` tickets, the worker keeps its claim through merge and owns cleanup.
-The sweep starts cleanup only for a closed ticket with a verified task worktree whose workers
+The local sweep starts cleanup only for a closed ticket with a verified task worktree whose workers
 have exited or already relinquished their terminals. A live worker or incomplete liveness evidence
 leaves the worktree, branch, claim and card alone. The sweep can retry a cleanup it recorded before
 worktree removal.

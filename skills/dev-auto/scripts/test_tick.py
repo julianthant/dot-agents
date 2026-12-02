@@ -2223,7 +2223,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
                   released_projection=False, release_race=False,
                   release_unknown=False, ticks=1, card_fails=False, send_lost=False, rewritten=False, pre_upgrade=None,
                   rollback=False, remote_worker=False, request_ids=False, pilot_liveness=None,
-                  claim_failure=None, comment_lost=False, legacy_claim=False):
+                  claim_failure=None, comment_lost=False, legacy_claim=False, worker_revived=False):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -2253,6 +2253,8 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
                                                 ("ctx_review", "term_reviewer", True),
                                                 ("ctx_initial", "term_coder", False))]
     if pilot_liveness:
+        if pilot_liveness == "exited":
+            workers[0]["dispatchStatus"] = "dispatched"
         workers[0]["projection"]["liveness"] = {"verdict": pilot_liveness}
         workers[1]["terminalState"] = "released"
     if released_projection:
@@ -2367,9 +2369,14 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
             status = "dispatched" if release_race and args[3] == "ctx_review" else worker["dispatchStatus"]
             return {"dispatch": {"id": args[3], "runId": "run", "taskId": worker["taskId"],
                                  "assigneeHandle": terminal, "status": status},
+                    "projection": {"liveness": {"verdict": "live" if worker_revived else pilot_liveness}},
                     "worker": {"dispatchId": args[3], "worktreeId": worktree, "effects": [
                         {"kind": "terminal", "role": "agent", "action": "reused", "id": terminal}]}}
+        if args[:2] == ("orchestration", "worker-stop"):
+            assert args[3] == "ctx_merge" and pilot_liveness == "exited" and not worker_revived
+            return {"dispatchId": args[3], "processAction": "closed_agent_terminal"}
         if args[:2] == ("orchestration", "worker-release"):
+            assert not (pilot_liveness and args[3] == "ctx_merge")
             if release_uncertain and args[3] == "ctx_review":
                 # Orca stamps every refused call with a fresh request id (#1066: 156 notices for one state).
                 return {"state": "release_pending",
@@ -2408,6 +2415,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
 
     actor = ["--from", "term_anchor", "--run", "run"] if ticks > 1 else []
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
+            patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(tick, "supervisor", return_value=(actor, "run")), \
             patch.object(tick, "project_fields", return_value=("project", [("status", "progress"),
                          ("stage", "coding"), ("agent", None)], ("stage", "needs"))), \
@@ -2450,13 +2458,15 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
             tick.close_tick(args, db)
         notice = db.execute("SELECT sent,carded,request FROM close_notice LEFT JOIN close_request USING (run,issue,reason)"
                             " WHERE run='run' AND issue=41").fetchone()
-    if pilot_liveness in ("live", "unverifiable"):
-        assert not any(e[:2] in (REL, RM) or e[:3] == ("gh", "project", "item-edit") for e in events)
+    if pilot_liveness in ("live", "unverifiable") or worker_revived:
+        assert not any(e[:2] in (REL, RM, ("orchestration", "worker-stop"))
+                       or e[:3] == ("gh", "project", "item-edit") for e in events)
         assert present and local_ref == sha and claim_tip == claim_sha and not mailbox and not comments
         return
     if pilot_liveness:
         assert not present and not local_ref
-        assert [event[3] for event in events if event[:2] == REL] == ["ctx_merge", "ctx_initial"]
+        assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == ["ctx_merge"]
+        assert [event[3] for event in events if event[:2] == REL] == ["ctx_initial"]
         edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
         blocked = [("stage", "--single-select-option-id", "needs")]
         if claim_failure == "race":
@@ -2515,6 +2525,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
 
 
 for scenario in ({"pilot_liveness": "live"}, {"pilot_liveness": "unverifiable"}, {"pilot_liveness": "exited"},
+                 {"pilot_liveness": "exited", "worker_revived": True},
                  {"pilot_liveness": "exited", "claim_failure": "retry", "ticks": 2},
                  {"pilot_liveness": "exited", "claim_failure": "race", "ticks": 2},
                  {"pilot_liveness": "exited", "comment_lost": True, "ticks": 2},

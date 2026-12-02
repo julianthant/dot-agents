@@ -4407,6 +4407,98 @@ class LeaseWatchAcceptance(TestCase):
                 self.assertNotIn(self.start, [event[:2] for event in f.events])
                 self.assertFalse(f.cards)
 
+    def test_followup_appearing_during_seat_selection_defers_restart(self):
+        f = self.fleet
+        f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
+        runtime = f.orca
+
+        def race(*args):
+            result = runtime(*args)
+            if args[:2] == ("account", "list"):
+                f.add_replacement("#553: resume", follow_of="ctx_coder", task_listed=False)
+            return result
+
+        with patch.object(f, "orca", race):
+            try:
+                f.tick(31)
+            except tick.OrcaError:
+                pass
+        self.assertNotIn(self.start, [event[:2] for event in f.events], f.lines)
+        self.assertFalse(f.sent())
+
+    def test_missing_repo_uses_worktree_and_conflicting_repo_defers(self):
+        for spec in ("Role: load the worker skill.",
+                     "/goal Implement julianthant/hr-relay#553.\n" + pick.claim_line("dot-agents", 553, "a" * 40)):
+            with self.subTest(spec=spec), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.ticket["lease"] = f.now
+                f.spec = spec
+                f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
+                github = f.git
+                f.git = lambda *args: ("https://github.com/julianthant/dot-agents.git\n"
+                                      if args[-3:] == ("remote", "get-url", "origin") else github(*args))
+                f.tickets_error = lambda rows=None: [f.ticket] if rows is None else [
+                    dict(f.ticket, repo="dot-agents", stage="Needs you")]
+                with patch.object(tick, "github_state", return_value=[]) as agent_issues:
+                    try:
+                        f.tick(31)
+                    except tick.OrcaError:
+                        pass
+                self.assertNotIn(self.start, [event[:2] for event in f.events], f.lines)
+                self.assertFalse(f.sent())
+                if spec.startswith("Role:"):
+                    agent_issues.assert_called_with("agent-issues")
+                else:
+                    agent_issues.assert_not_called()
+                    self.assertIn("conflicting", f.lines[0].lower())
+
+    def test_watch_defers_when_terminal_and_release_owners_disagree(self):
+        f = self.fleet
+        f.checkpoint_failure()
+        f.ticket["stage"] = "Handed off"
+        runtime = f.orca
+
+        def disagreement(*args):
+            reply = runtime(*args)
+            if args[:2] == ("orchestration", "worker-show"):
+                reply["terminalResource"] = {"ownerDispatchId": f.dispatch, "terminalHandle": f.terminal}
+                reply["projection"]["resource"] = {"ownerDispatchId": "ctx_other", "releaseState": "released"}
+            return reply
+
+        with patch.object(f, "orca", disagreement), self.assertRaises(tick.OrcaError):
+            f.tick()
+        self.assertNotIn(self.start, [event[:2] for event in f.events])
+        self.assertIn("owner", f.lines[0])
+
+    def test_fresh_title_refreshes_before_adopting_an_existing_candidate(self):
+        f = self.fleet
+        f.title, f.spec, f.started_retry = "#553 coder restart of ctx_coder", "restart brief", False
+        pending_restart(f, task="task_old", retry=False, leased=True, fresh_title=f.title, fresh_spec=f.spec)
+        runtime, listings = f.orca, []
+        duplicate = {"id": "task_duplicate", "task_title": f.title, "spec": f.spec}
+
+        def race(*args):
+            reply = runtime(*args)
+            if args[:2] == ("orchestration", "task-list"):
+                listings.append(args)
+                if len(listings) >= 2:
+                    reply["tasks"].append(duplicate)
+            return reply
+
+        with patch.object(f, "orca", race), self.assertRaises(tick.OrcaError):
+            f.tick()
+        self.assertIn("2 Tasks match", f.lines[0])
+        self.assertFalse(f.sent())
+        self.assertIsNotNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
+
+    def test_transcript_without_messages_is_unavailable(self):
+        exact = {"dispatchId": "ctx_coder", "provider": "grok", "source": "transcript", "sourceExact": True}
+        for transcript in (None, {}, {"messages": None}, {"messages": {}}, {"messages": []}):
+            with self.subTest(transcript=transcript), patch.object(
+                    tick, "watch_host_call", return_value={**exact, "transcript": transcript}):
+                expected = False if transcript == {"messages": []} else None
+                self.assertIs(tick.grok_turn_observed("ctx_coder"), expected)
+
 
 if not TextTestRunner(verbosity=2).run(TestLoader().loadTestsFromTestCase(LeaseWatchAcceptance)).wasSuccessful():
     sys.exit(1)

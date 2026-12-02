@@ -37,15 +37,19 @@ Use the spec lens: does this SHA deliver the issue?
 4. CI: the task run is green at that exact SHA (`gh run list --commit <sha>`). Name any skipped
    check that matters and the check that would prove it.
 5. Evidence the issue asks for (measurements, screenshots, a live proof) is present and
-   believable. Missing evidence is blocking.
+   believable. Missing evidence is blocking. When task CI cannot perform a live check (native
+   Windows, headed Electron, live dry run, copy proof or a footprint bench), it blocks only if
+   the issue's `Gate:` line names it. List other outstanding live checks under
+   `Post-merge checks:` in the verdict.
 
 Coding-standards findings are non-blocking unless a check (lint, type check, test) would have
 caught them.
 
 ## Verdict
 
-Write the verdict once. It holds only the fixed marker line and numbered findings: no Orca error
-text, terminal handles, request ids or local paths. Its first line is exactly
+Write the verdict once. Include the fixed marker line, numbered findings and any
+`Post-merge checks:` list. Omit Orca error text, terminal handles, request ids and local paths.
+Its first line is exactly
 `REVIEW VERDICT: PUSH <full sha>` or `REVIEW VERDICT: FIX <full sha>`. Then numbered findings, blocking first, each with `file:line`
 and what would fix it; mark non-blocking ones as such.
 

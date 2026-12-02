@@ -146,10 +146,12 @@ On `REVIEW VERDICT: PUSH <sha>` for your current head, or on a green current hea
 ticket has `Reviewer: none`:
 1. If the issue's `Gate:` line names a gate, ask the orchestrator (see Questions) with what you
    would show for the copy proof, live dry run or operator preview. Wait for the reply and
-   follow it before continuing.
+   follow it before continuing. If the issue has no `Gate:` line, land on PUSH without asking.
 2. Set the card to **Merging**. Check that the remote PR head is the reviewed SHA:
    `gh pr view <pr> --json headRefOid --jq .headRefOid`. If it isn't, stop and ask the orchestrator.
 3. Write the draft PR's body with the `pr` skill: the issue's title, a body ending `Closes #<n>`.
+   If the verdict includes a `Post-merge checks:` list, copy it to an acceptance note on the
+   issue before marking the PR ready. State that any failed check reopens the issue.
    Mark it ready with `gh pr ready <pr>` and turn on auto-merge pinned to that SHA:
    `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
    method). Never merge by hand.

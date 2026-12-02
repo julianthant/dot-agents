@@ -2680,10 +2680,11 @@ def watch_pass(args, db, actions, errors, reads):
                 fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
         if not github_poller.SHA.fullmatch(head):
             raise OrcaError("worker branch HEAD unavailable")
-        restart_key = (run, host, worktree, role, head)
-        prior = db.execute("SELECT dispatch FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
-                           restart_key).fetchone()
-        if prior:
+        confirmed_limit = usage and why.startswith("usage limit (")
+        restart_key = None if confirmed_limit else (run, host, worktree, role, head)
+        if restart_key and db.execute(
+                "SELECT 1 FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
+                restart_key).fetchone():
             restart_evidence()
             slug = issue_slug(ticket)
             fleet_seat.comment_once(command, slug, number,
@@ -2801,7 +2802,8 @@ def watch_pass(args, db, actions, errors, reads):
             if fresh_task:
                 state["pending"].update(fresh_title=restart_title, fresh_spec=restart_spec)
             with db:
-                db.execute("INSERT INTO watch_restarts VALUES (?,?,?,?,?,?)", (*restart_key, dispatch))
+                if restart_key:
+                    db.execute("INSERT INTO watch_restarts VALUES (?,?,?,?,?,?)", (*restart_key, dispatch))
                 save(terminal, state)
 
         try:
@@ -2823,8 +2825,9 @@ def watch_pass(args, db, actions, errors, reads):
             raise OrcaError(str(e)) from e
         except StartNotApplied as e:
             with db:
-                db.execute("DELETE FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=? AND dispatch=?",
-                           (*restart_key, dispatch))
+                if restart_key:
+                    db.execute("DELETE FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=? AND dispatch=?",
+                               (*restart_key, dispatch))
                 state["pending"] = {"why": why, "crash": crash}
                 if retry and not fresh_task and re.search(r"retry|not.startable|Task .*ready", str(e), re.I):
                     state["fresh_task"] = True
@@ -3194,7 +3197,8 @@ def watch_pass(args, db, actions, errors, reads):
                     limit = USAGE_REPORT.search(detail)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF
-                    if pending and pending["why"].startswith("usage limit"):
+                    # This pending reason was saved after rechecking the live screen.
+                    if pending and pending["why"].startswith("usage limit ("):
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"

@@ -1199,7 +1199,8 @@ def review_fixture():
 
 
 
-def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False):
+def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False,
+                                followup=None):
     ticket, state = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
@@ -1217,6 +1218,17 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
     workers = [{"dispatchId": "coder", "taskId": "task", "runId": "run", "dispatchStatus": "dispatched",
                 "agentTerminalHandle": "coder-pane", "projection": {"liveness": {"verdict": "live"}}}]
     starts, notices = [], []
+    coder = "coder"
+
+    def enter_followup():
+        nonlocal coder
+        coder = "followup-coder"
+        tasks[0] = {"id": "followup-task", "task_title": f"REVIEW VERDICT: FIX {sha}"}
+        workers[0].update(dispatchId=coder, taskId="followup-task")
+
+    if followup == "card":
+        enter_followup()
+        ticket["agent"] = "coder codex/gpt-6.2-sol/medium @seat · reviewer claude-opus-5-5 medium @other"
 
     def orca(*argv):
         match argv[:2]:
@@ -1229,11 +1241,14 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
                 worker = next((w for w in workers if w["taskId"] == argv[3]), None)
                 return {"dispatch": {"id": worker["dispatchId"], "status": "dispatched"} if worker else None}
             case "orchestration", "worker-show":
-                assert argv[3] == "coder", argv
-                return {"dispatch": {"id": "coder", "runId": "run", "taskId": "task", "status": "dispatched",
-                                     "assigneeHandle": "coder-pane"},
-                        "worker": {"worktreeId": "tree", "startOptions": {
-                            "launch": {"effective": {"model": "gpt-6.2-sol"}}}}}
+                assert argv[3] == coder, argv
+                active = workers[0]
+                worker = {"worktreeId": "tree"}
+                if coder == "coder":
+                    worker["startOptions"] = {"launch": {"effective": {"model": "gpt-6.2-sol"}}}
+                return {"dispatch": {"id": coder, "runId": "run", "taskId": active["taskId"],
+                                     "status": "dispatched", "assigneeHandle": "coder-pane"},
+                        "worker": worker}
             case "worktree", "show":
                 return {"worktree": {"id": "tree", "path": "/fixture", "branch": ticket["branch"]}}
             case "account", "list":
@@ -1244,7 +1259,7 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
                 assert argv[argv.index("--model") + 1] != "gpt-6.2-sol"
                 spec = argv[argv.index("--spec") + 1]
                 assert all(value in spec for value in ("reviewer skill", "julianthant/hr-relay#41", head[0],
-                                                       "origin/development", "coder"))
+                                                       "origin/development", "Dispatch " + coder))
                 if lost:
                     raise sweep.OrcaError("lost reviewer receipt")
                 tasks.append({"id": f"review-task{len(starts)}", "task_title": argv[argv.index("--task-title") + 1],
@@ -1300,6 +1315,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
             comments.append(dict(comments[0], id=124, body=f"REVIEW VERDICT: FIX {sha}"))
             sweep.review_tick(args, db)
             head[0] = "c" * 40
+            if followup == "recorded":
+                enter_followup()
             comments.append(dict(comments[0], id=125, body=f"Review request: {head[0]}"))
             sweep.review_tick(args, db)
             comments.append(dict(comments[0], id=126, body=f"REVIEW VERDICT: PUSH {head[0]}"))
@@ -1326,6 +1343,8 @@ check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)
 check_worker_review_request("success", lost=True)
 check_worker_review_request("success", rerequest=True)
+check_worker_review_request("success", rerequest=True, followup="recorded")
+check_worker_review_request("success", followup="card")
 
 
 def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, comment_lost=False,

@@ -3240,9 +3240,25 @@ def watch_pass(args, db, actions, errors, reads):
     cfg = fleet_seat.account_usage.load_config()
     holds_path = Path(args.holds or fleet_seat.HOLDS)
     holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
-    due = {handle: why for _, handle, why in fleet_seat.due(cfg, "local", now)}
     tasks = {t["id"]: t for t in runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]}
     cards = {t["number"]: t for t in tickets()}
+    agent_cards = None
+
+    def card_for(number, repo=None):
+        nonlocal agent_cards
+        card = cards.get(number)
+        if repo != "dot-agents":
+            return card
+        if card and card["repo"] == repo:
+            return card
+        if agent_cards is None:
+            agent_cards = {t["number"]: {**t, "repo": repo} for t in tickets(rows=github_state("agent-issues"))}
+        return agent_cards.get(number)
+
+    def task_repo(task):
+        found = re.search(r"julianthant/(hr-relay|dot-agents)\s*#\d+", task.get("spec") or "")
+        return found[1] if found else None
+
     grok_starting = set()
     # Fill publishes a card's Agent once a Grok worker's first turn is seen; until then its coder Task is starting.
     grok_starting.update(t["id"] for t in tasks.values() if (m := re.fullmatch(r"#(\d+) coder", t.get("task_title") or ""))
@@ -3251,6 +3267,8 @@ def watch_pass(args, db, actions, errors, reads):
     saved = dict(db.execute("SELECT terminal,state FROM watch WHERE run=?", (run,)))
     db.execute("CREATE TABLE IF NOT EXISTS watch_replaced (run TEXT, dispatch TEXT, PRIMARY KEY(run,dispatch))")
     replaced = {row[0] for row in db.execute("SELECT dispatch FROM watch_replaced WHERE run=?", (run,))}
+    db.execute("CREATE TABLE IF NOT EXISTS watch_restarts (run TEXT, host TEXT, worktree TEXT, role TEXT, head TEXT,"
+               " dispatch TEXT, PRIMARY KEY(run,host,worktree,role,head))")
     released_history = ReleasedDispatchHistory(db, run)
 
     def history_of(dispatch):
@@ -3277,10 +3295,47 @@ def watch_pass(args, db, actions, errors, reads):
             review_card(ticket, name, agent or ticket["agent"] or "")
             ticket["stage"] = name
 
+    def expired(ticket, state, *, after_nudge=False):
+        lease = ticket["lease"]
+        if lease is None:
+            lease = state.get("lease_seen", now)
+        if after_nudge:
+            lease = max(lease, state.get("lease_nudge", 0))
+        return now - max(lease, state.get("started_at", 0)) > LEASE_SECONDS
+
+    def unverifiable_missing(show, host):
+        if watch_liveness(show) != "unverifiable":
+            return False
+        resource = show.get("terminalResource") or {}
+        handle = resource.get("terminalHandle") or show["dispatch"].get("assigneeHandle") or ""
+        return handle.startswith("term_") and handle not in fleet_seat.live_handles(host)
+
+    def lease_attention(ticket, dispatch, terminal, state, reason):
+        if state.get("lease_attention") == reason:
+            return
+        request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/{reason}"))
+        runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
+                "--subject", f"#{ticket['number']}: {reason}",
+                "--body", f"Dispatch {dispatch} needs attention after its Lease expired.",
+                "--retry-request", request)
+        stage(ticket, "Needs you")
+        state["lease_attention"] = reason
+        save(terminal, state)
+        actions.append({"issue": ticket["number"], "dispatch": dispatch, "reported": reason})
+
     def issue_of(task_id):
         task = tasks.get(task_id) or {}
-        found = re.search(r"#(\d+)", task.get("task_title") or "") or re.search(r"hr-relay ?#(\d+)", task.get("spec") or "")
+        found = re.search(r"#(\d+)", task.get("task_title") or "") or re.search(
+            r"(?:hr-relay|dot-agents)\s*#(\d+)", task.get("spec") or "")
         return task, int(found[1]) if found else None
+
+    def task_card(task, number):
+        return card_for(number, task_repo(task))
+
+    def task_review(ticket, number):
+        if number is None or (ticket and cards.get(number) is not ticket):
+            return {}
+        return review_state(db, run, number) or {}
 
     def phase(ticket, state, title):
         for name in (state.get("previous_stage"), ticket and ticket["stage"]):
@@ -3310,24 +3365,26 @@ def watch_pass(args, db, actions, errors, reads):
             d = history_of(up)["dispatch"]
         return None
 
-    def replacement_for(w, show, number, fresh_handoff, recorded_coder, role):
+    def replacement_for(w, show, number, fresh_handoff, recorded_coder, role, leased):
         dispatch, task_id = w["dispatchId"], w["taskId"]
         worktree = show["worker"]["worktreeId"]
         created = tasks.get(task_id, {}).get("created_at")
+        host = worker_host(w)
+        repo = task_repo(tasks.get(task_id) or {})
         for other in roster:
             found, other_task_id = other["dispatchId"], other["taskId"]
-            local = found in task_of
-            if found == dispatch or found in replaced or (local and other_task_id == task_id):
+            same_host = worker_host(other) == host
+            if found == dispatch or found in replaced or other_task_id == task_id:
                 continue
-            if not local and other_task_id not in tasks:
+            if not same_host and other_task_id not in tasks:
                 if role == "coder" and found == recorded_coder:
                     return found
                 continue
             projection = other.get("projection") or {}
             resource = other.get("resource") or {}
             workspace_id = (projection.get("workspace") or {}).get("id") or resource.get("worktreeId")
-            same_tree = worktree and local and workspace_id == worktree
-            if local:
+            same_tree = worktree and same_host and workspace_id == worktree
+            if same_host:
                 newer = worker_order[found] < worker_order[dispatch]
             else:
                 # Orca appends paired Dispatches without timestamps after each local page.
@@ -3337,8 +3394,12 @@ def watch_pass(args, db, actions, errors, reads):
             live_on_tree = (same_tree and other["dispatchStatus"] == "dispatched"
                             and (projection.get("liveness") or {}).get("verdict") != "exited"
                             and resource.get("ownerDispatchId") in (None, found))
-            same_ticket = newer and number is not None and issue_of(other_task_id)[1] == number
-            if fresh_history or (role and (live_on_tree or same_ticket)):
+            other_task, other_number = issue_of(other_task_id)
+            other_repo = task_repo(other_task)
+            same_ticket = number is not None and other_number == number and (not other_repo or not repo or repo == other_repo)
+            active_peer = (leased and same_ticket and other["dispatchStatus"] == "dispatched"
+                           and (projection.get("liveness") or {}).get("verdict") != "exited")
+            if fresh_history or (role and (live_on_tree or active_peer or (newer and same_ticket))):
                 other_role = task_role(other_task_id)
                 if not other_role:
                     d = history_of(found)["dispatch"]
@@ -3371,9 +3432,11 @@ def watch_pass(args, db, actions, errors, reads):
 
     def restart(w, show, state, why, crash, *, fresh_handoff=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
+        host = worker_host(w)
         task, number = issue_of(task_id)
         title = task.get("task_title") or ""
-        ticket = cards.get(number)
+        ticket = task_card(task, number)
+        leased = bool(ticket and "lease" in ticket)
         pending = state.get("pending") or {}
         # A lost worker-start response may have launched the replacement already; never replay it.
         if pending.get("starting"):
@@ -3384,14 +3447,14 @@ def watch_pass(args, db, actions, errors, reads):
         usage = not crash and why != CHECKPOINT_HANDOFF
         # Recorded the moment the limit is seen: a held or replaced worker's account is still out of quota.
         if usage and state.get("account") and state.get("usage_handoff") != dispatch:
-            fleet_seat.record_usage_handoff(cfg, "local", state["account"], now, why)
+            fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
             state["usage_handoff"] = dispatch
             save(terminal, state)
-        review = (review_state(db, run, number) or {}) if number is not None else {}
+        review = task_review(ticket, number)
         if review.get("stage") == "Needs you":
             return
         observed_role = role_of(show["dispatch"])
-        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder"), observed_role):
+        if replacement := replacement_for(w, show, number, fresh_handoff, review.get("coder"), observed_role, leased):
             owed = {"coordinator": state["coordinator"]} if state.get("coordinator") else None
             save(terminal, owed, replaced_dispatch=dispatch)
             replaced.add(dispatch)
@@ -3399,7 +3462,7 @@ def watch_pass(args, db, actions, errors, reads):
             return
         report = failure_of(show)
         checkpoint = None
-        if (not crash and isinstance(report, dict) and report.get("provenance") == "worker_report"
+        if (not leased and not crash and isinstance(report, dict) and report.get("provenance") == "worker_report"
                 and report.get("outcome") == "failed" and report.get("reportPath")):
             worktree = show["worker"]["worktreeId"]
             tree = runtime("worktree", "show", "--worktree", "id:" + worktree)["worktree"]
@@ -3421,7 +3484,7 @@ def watch_pass(args, db, actions, errors, reads):
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "reported": "checkpoint restart limit"})
                 return
-        if usage and not state.get("account"):
+        if usage and not state.get("account") and (not leased or show["dispatch"]["status"] == "dispatched"):
             if state.get("escalated") != "account":
                 escalate(number, "limit account unknown", f"Dispatch {dispatch} must restart ({why}), but no hold "
                          "records its account, so another account cannot be proven. It was left running.")
@@ -3430,18 +3493,45 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, state)
                 actions.append({"issue": number, "dispatch": dispatch, "reported": "account"})
             return
+        worktree = show["worker"]["worktreeId"]
+        role = "reviewer" if (review.get("reviewer") or {}).get("dispatch") == dispatch else observed_role or "coder"
+        tree = None
+        restart_key = None
+        if leased:
+            tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
+            branch = tree["branch"].removeprefix("refs/heads/")
+            if tree["id"] != worktree or (ticket.get("branch") and ticket["branch"] != branch):
+                raise OrcaError("worker worktree or branch changed")
+            git = ("git", "-C", tree["path"], "rev-parse", "--verify", "refs/heads/" + branch)
+            head = (command(*git) if host == "local" else
+                    fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
+            if not github_poller.SHA.fullmatch(head):
+                raise OrcaError("worker branch HEAD unavailable")
+            restart_key = (run, host, worktree, role, head)
+            prior = db.execute("SELECT dispatch FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
+                               restart_key).fetchone()
+            if prior:
+                repo = f"{OWNER}/{ticket['repo']}"
+                fleet_seat.comment_once(command, repo, number,
+                                        f"Needs you. The {role} stopped again at branch HEAD `{head}`.",
+                                        f"lease-restart/{repo}/{number}/{role}/{head}")
+                stage(ticket, "Needs you")
+                actions.append({"issue": number, "dispatch": dispatch, "reported": "restart limit"})
+                return
         state["pending"] = {"why": why, "crash": crash}
         if not crash:
             state.setdefault("previous_stage", phase(ticket, state, title))
             stage(ticket, "Handed off")
         save(terminal, state)
-        launch = show["worker"]["startOptions"]["launch"]["effective"]
+        launch = (((show["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
         route = fleet_seat.effective_route(launch)
         if None in route:
-            route = followup_route(show, ticket, title)
+            if leased and role == "reviewer" and section(ticket["body"], "Reviewer"):
+                route = review_route(ticket["body"])
+            else:
+                route = followup_route(show, ticket, title)
         current_route = route
         body = (ticket or {}).get("body", "")
-        role = "reviewer" if (review.get("reviewer") or {}).get("dispatch") == dispatch else observed_role or "coder"
         candidates = (route,)
         coder_models = []
         allow_named = False
@@ -3452,12 +3542,13 @@ def watch_pass(args, db, actions, errors, reads):
                     route = named
                 coder_models = coder_models_for_review(db, ticket, review)
                 candidates, allow_named = review_seat(ticket, route, coder_models, False)
-            elif usage:
-                route = tuple(ticket.get("route") or route) if body else route
+            elif usage or leased:
+                if leased or body:
+                    route = tuple(ticket.get("route") or route)
                 candidates = fleet_seat.routes_for(role, route, section(body, "Tier"))
         elif role == "reviewer":
             coder_models = recorded_coder_models(db, review.get("repo"), number, review)
-        source = state["account"] if usage and current_route[0] != "grok" else None
+        source = state.get("account") if usage and current_route[0] != "grok" else None
         seats = dict(cfg, account=[r for r in cfg["account"] if r["id"] != source])
         owed = set(owed_restores(db)) - {f"watch:{run}:{terminal}"}
         if owed and route[0] == "codex":
@@ -3468,59 +3559,83 @@ def watch_pass(args, db, actions, errors, reads):
         note = (f"You replace Dispatch {dispatch}, which stopped: {why}."
                 + (f" Its handoff: {report['reportPath']}." if isinstance(report, dict) and report.get("reportPath") else "")
                 + (f" Its last report:\n{report['body'][:1500]}\n" if isinstance(report, dict) and report.get("body") else " ")
-                + "Read its handoff first if there is one; otherwise continue from the last commit on this branch."
+                + (f"Read the newest handoff and .work/progress-{number}.md in this worktree. "
+                   "Use the progress file and branch HEAD to continue where the predecessor stopped." if leased else
+                   "Read its handoff first if there is one; otherwise continue from the last commit on this branch.")
                 + (f"\n\nIts own resume note, never delivered:\n{state['note']['body']}" if state.get("note") else ""))
         if role == "coder":
             note += "\n\n" + fleet_seat.last_spec_line(task.get("spec"))
         # --retry-of names a failed Task's last attempt; after an Orca restart the Task can be ready again.
         retry = show["dispatch"]["status"] == "dispatched" or task.get("status") != "ready"
+        fresh_task = leased and (state.get("fresh_task") or not retry
+                                 or show["dispatch"]["status"] not in ("dispatched", "failed"))
+        restart_title = f"#{number} {role} restart of {dispatch}"
+        original_spec = (task.get("spec") or "").rstrip()
+        brief, _, claim_line = original_spec.rpartition("\n")
+        restart_spec = ((brief + "\n\n" + note) if role == "coder" and claim_line.startswith("Claim: ")
+                        else original_spec + "\n\n" + note)
 
         def prepare(account, selected, reason):
-            fresh = inspect_worker(dispatch)
+            fresh = watch_show(w)
             attempt = fresh["dispatch"]
             original = show["dispatch"]
             owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
             if (any(attempt.get(key) != original.get(key) for key in
                     ("id", "runId", "taskId", "assigneeHandle", "status", "lastFailure"))
-                    or attempt.get("assigneeHandle") != terminal
+                    or attempt.get("assigneeHandle") not in (None, terminal)
                     or owner not in (None, dispatch)
                     or (fresh.get("worker") or {}).get("worktreeId") != show["worker"]["worktreeId"]):
                 raise OrcaError("Dispatch identity changed before restart")
+            exited = watch_liveness(fresh) == "exited" if leased else worker_exited(fresh)
+            missing = crash and leased and unverifiable_missing(fresh, host)
+            if crash and (leased or attempt["status"] == "dispatched") and not (exited or missing):
+                raise OrcaError("worker is no longer exited or missing")
             if attempt["status"] == "dispatched":
-                if crash and not worker_exited(fresh):
-                    raise OrcaError("worker is no longer exited")
-                if usage and not crash:
-                    tail = runtime("terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                if usage:
+                    tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                     if f"usage limit ({screen_limit(tail, launch)})" != why:
                         raise OrcaError("usage limit changed before restart")
             if selected[:3] != current_route[:3] and (selected[0] == "codex" or len(selected) == 4 and selected[3]):
                 worktree = show["worker"]["worktreeId"]
-                tree = runtime("worktree", "show", "--worktree", "id:" + worktree)["worktree"]
-                if tree["id"] != worktree:
+                checkout = tree or watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
+                if checkout["id"] != worktree:
                     raise OrcaError("worker worktree changed")
-                worker_settings(Path(tree["path"]), selected if len(selected) == 4 else (*selected, None))
+                selected = selected if len(selected) == 4 else (*selected, None)
+                if host == "local":
+                    worker_settings(Path(checkout["path"]), selected)
+                else:
+                    remote_tree_settings(host, Path(checkout["path"]), checkout, selected)
             if show["dispatch"]["status"] == "dispatched":
-                # --retry-of takes a settled attempt, so fence the old one first.
-                stop = runtime("orchestration", "worker-stop", "--dispatch", dispatch, "--full")
+                # A vanished terminal cannot be closed, but its Dispatch still has to be fenced.
+                verb = "worker-abandon" if missing else "worker-stop"
+                stop = runtime("orchestration", verb, "--dispatch", dispatch, "--full")
+                if missing and stop.get("stopped") is False:
+                    raise OrcaError("missing worker Dispatch was not fenced")
                 actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})
             state["pending"].update(starting=True, dispatch=dispatch, task=task_id, number=number, title=title,
                                     worktree=show["worker"]["worktreeId"], route=selected, account=account["id"],
-                                    label=account["label"], note=note, retry=retry, role=role,
+                                    label=account["label"], note=note, retry=retry and not fresh_task, role=role,
+                                    host=host, repo=ticket and ticket["repo"], leased=leased,
                                     previous_model=current_route[1],
                                     fallback=fleet_seat.fallback_note(route, selected, reason))
+            if fresh_task:
+                state["pending"].update(fresh_title=restart_title, fresh_spec=restart_spec)
             if checkpoint:
                 state["pending"]["checkpoint"] = checkpoint
-            save(terminal, state)
+            with db:
+                if restart_key:
+                    db.execute("INSERT INTO watch_restarts VALUES (?,?,?,?,?,?)", (*restart_key, dispatch))
+                save(terminal, state)
 
         try:
-            started = fleet_seat.start(seats, role, number, "local", route, runtime=runtime,
+            start_args = (("--spec", restart_spec, "--task-title", restart_title) if fresh_task else
+                          ("--task", task_id, *(("--retry-of", dispatch) if retry else ())))
+            started = fleet_seat.start(seats, role, number, host, route, runtime=runtime,
                                    holds_path=holds_path, before_start=prepare, candidates=candidates,
                                    coder_models=coder_models, allow_named=allow_named,
                                    task_spec=task.get("spec"),
                                    prefer=(current_route, state["account"]) if state.get("account") and not usage else None,
-                                   worker_args=(
-                                       *actor, "--task", task_id, *(("--retry-of", dispatch) if retry else ()),
-                                       "--worktree", "id:" + show["worker"]["worktreeId"]))
+                                   worker_args=(*actor, *start_args, "--worktree", "id:" + worktree))
         except fleet_seat.NoSeat as e:
             actions.append({"issue": number, "dispatch": dispatch, "waiting for seat": e.reasons})
             if usage and ticket:
@@ -3529,9 +3644,14 @@ def watch_pass(args, db, actions, errors, reads):
         except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
             raise OrcaError(str(e)) from e
         except StartNotApplied as e:
-            # Nothing started: the next tick can try again.
-            state["pending"] = {"why": why, "crash": crash}
-            save(terminal, state)
+            with db:
+                if restart_key:
+                    db.execute("DELETE FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=? AND dispatch=?",
+                               (*restart_key, dispatch))
+                state["pending"] = {"why": why, "crash": crash}
+                if leased and retry and not fresh_task and re.search(r"retry|not.startable|Task .*ready", str(e), re.I):
+                    state["fresh_task"] = True
+                save(terminal, state)
             send_note(terminal, state)
             raise OrcaError(f"restart of {dispatch} not applied: {e}") from e
         if error := started.get("restore_error"):
@@ -3541,32 +3661,41 @@ def watch_pass(args, db, actions, errors, reads):
     def resume_start(terminal, state):
         """Adopt the retry Orca started for a lost worker-start response; otherwise ask the Run once."""
         p = state["pending"]
-        if p.get("task"):
-            new = (runtime("orchestration", "dispatch-show", "--task", p["task"], "--full").get("dispatch") or {}).get("id")
+        task_id = p.get("task")
+        if p.get("fresh_title"):
+            task_id = next((task["id"] for task in tasks.values() if task.get("task_title") == p["fresh_title"]
+                            and task.get("spec") == p["fresh_spec"]), None)
+        if task_id:
+            host = p.get("host", "local")
+            new = (runtime("orchestration", "dispatch-show", "--task", task_id, "--full").get("dispatch") or {}).get("id")
+            if host != "local" and new in (None, p["dispatch"]):
+                new = next((worker["dispatchId"] for worker in roster if worker["taskId"] == task_id
+                            and worker_host(worker) == host and worker["dispatchId"] != p["dispatch"]
+                            and worker["dispatchStatus"] == "dispatched"), None)
             if new and new != p["dispatch"]:
-                show = runtime("orchestration", "worker-show", "--dispatch", new, "--full")
+                show = watch_show({"dispatchId": new, "host": host, "runId": run, "taskId": task_id})
                 d, worker = show["dispatch"], show.get("worker") or {}
                 lineage = p["dispatch"] if p.get("retry", True) else None
                 if (d["id"] == new and d.get("retryOfDispatchId") == lineage and d["runId"] == run
-                        and d["taskId"] == p["task"] and worker.get("worktreeId") == p["worktree"]
+                        and d["taskId"] == task_id and worker.get("worktreeId") == p["worktree"]
                         and start_identity(worker)[0] == new):
                     adopt(terminal, state, *start_identity(worker))
                     return
         if state.get("escalated") != "start":
             escalate(p["number"], "restart unconfirmed",
                      f"Inspect the restart of Dispatch {p['dispatch']} in Run {run}, then clear its watch row.")
-            stage(cards.get(p["number"]), "Needs you")
+            stage(card_for(p["number"], p.get("repo")), "Needs you")
             state["escalated"] = "start"
             save(terminal, state)
             actions.append({"issue": p["number"], "dispatch": p["dispatch"], "reported": "start"})
 
     def adopt(terminal, state, new, handle, *, turn_observed=False):
         p = state["pending"]
-        number, route, ticket = p["number"], p["route"], cards.get(p["number"])
+        number, route, ticket = p["number"], p["route"], card_for(p["number"], p.get("repo"))
         with fleet_seat.edit_holds(holds_path) as edit:
             edit.pop(terminal, None)
             edit.setdefault(handle, dict(account=p["account"], label=p["label"], agent=route[0], model=route[1],
-                                         effort=route[2], host="local", at=int(now)))
+                                         effort=route[2], host=p.get("host", "local"), at=int(now)))
         if route[0] == "grok" and not turn_observed and not grok_turn_observed(new):
             grok_starting.add(p["task"])
             if state.get("escalated") != "turn":
@@ -3575,7 +3704,7 @@ def watch_pass(args, db, actions, errors, reads):
                 state["escalated"] = "turn"
                 save(terminal, state)
             return
-        review = review_state(db, run, number) if number is not None else None
+        review = task_review(ticket, number)
         if review and review.get("coder") == p["dispatch"]:
             assign_coder(review, new, handle)
             if review.get("agent"):
@@ -3587,18 +3716,25 @@ def watch_pass(args, db, actions, errors, reads):
             review = None
         row = {"relaunched": bool(state.get("relaunched") or p["crash"]), "account": p["account"],
                "note": {"to": new, "subject": f"#{number}: resume" if number else "resume", "body": p["note"]}}
+        if p.get("leased"):
+            row["started_at"] = int(now)
+            row["note"]["leased"] = True
+        if p.get("fresh_title"):
+            row.pop("note")
         if checkpoint := p.get("checkpoint") or state.get("checkpoint"):
             row["checkpoint"] = checkpoint
         if p.get("coordinator"):
             row["coordinator"] = p["coordinator"]
         role = p.get("role") or ("reviewer" if "review" in p["title"] else "coder")
-        if role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
+        if "note" in row and role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
             row["note"]["claim_issue"] = number
         if ticket:
             # The card leaves Handed off only once the resume note has a receipt.
             row["card"] = {"number": number, "stage": (state.get("card") or {}).get("stage") or phase(ticket, state, p["title"]),
                            "agent": card_agent(ticket["agent"], role == "reviewer", p["label"], route if p.get("fallback") else None),
                            "role": role, "fallback": p.get("fallback"), "dispatch": new}
+            if p.get("leased"):
+                row["card"]["repo"] = ticket["repo"]
         # One transaction: an interruption leaves either the predecessor row (adopted again) or the new row.
         with db:
             if role == "coder" and ticket and not ticket.get("research"):
@@ -3608,6 +3744,10 @@ def watch_pass(args, db, actions, errors, reads):
                 db.execute("INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (run, number, json.dumps(review)))
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))
             db.execute("INSERT OR REPLACE INTO watch VALUES (?,?,?)", (run, handle, json.dumps(row)))
+            if p.get("leased"):
+                db.execute("INSERT OR IGNORE INTO watch_replaced VALUES (?,?)", (run, p["dispatch"]))
+        if p.get("leased"):
+            replaced.add(p["dispatch"])
         saved.pop(terminal, None)
         saved[handle] = json.dumps(row)
         actions.append({"issue": number, "restarted": p["dispatch"], "as": new, "why": p["why"], "account": p["label"]})
@@ -3654,6 +3794,7 @@ def watch_pass(args, db, actions, errors, reads):
                 note["sending"] = True
                 save(handle, row)
                 receipt = runtime("orchestration", "send", *actor, "--to", "dispatch:" + note["to"],
+                                  *(("--type", "question") if note.get("leased") else ()),
                                   "--subject", note["subject"], "--body", note["body"],
                                   "--retry-request", note["request"])
             row.pop("note")
@@ -3711,7 +3852,7 @@ def watch_pass(args, db, actions, errors, reads):
             actions.append({"note": receipt.get("delivery"), "to": note["to"]})
         if row.get("card"):
             card = row["card"]
-            ticket = cards.get(card["number"])
+            ticket = card_for(card["number"], card.get("repo"))
             stage(ticket, card["stage"], card["agent"])
             if ticket and card.get("role"):
                 repo = f"{OWNER}/{ticket['repo']}"
@@ -3752,19 +3893,19 @@ def watch_pass(args, db, actions, errors, reads):
         actions.append({"issue": number, "dispatch": dispatch, "pane": terminal, "was": old})
         return state if moved is None else moved
 
-    def card_hold(ticket, title, show):
+    def card_hold(ticket, title, show, host):
         """The hold a live worker lost with its old pane (the picker prunes dead handles), from the seat its card names."""
         parts = ((ticket or {}).get("agent") or "").split(" · ")
         reviewer = "review" in title
         if reviewer and len(parts) < 2:
             return None
         _, at, label = parts[1 if reviewer else 0].rpartition("@")
-        rows = [r for r in cfg["account"] if at and r.get("host", "local") == "local" and r.get("label") == label.strip()]
-        if at and label.strip() == fleet_seat.ANTIGRAVITY["label"]:
+        rows = [r for r in cfg["account"] if at and r.get("host", "local") == host and r.get("label") == label.strip()]
+        if at and host == "local" and label.strip() == fleet_seat.ANTIGRAVITY["label"]:
             rows.append(fleet_seat.ANTIGRAVITY)
         if not rows:
             return None
-        launch = show["worker"]["startOptions"]["launch"]["effective"]
+        launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
         route = fleet_seat.effective_route(launch)
         try:
             route = followup_route(show, ticket, title) if None in route else route
@@ -3772,7 +3913,7 @@ def watch_pass(args, db, actions, errors, reads):
             return None
         row = next((r for r in rows if r.get("agent") == route[0]), None)
         return row and dict(account=row["id"], label=row["label"], agent=route[0], model=route[1], effort=route[2],
-                            host="local", at=int(now))
+                            host=host, at=int(now))
 
     def restore_prompt(ticket, state, title):
         """The forwarded prompt was answered: give the card back so review_tick reads the coder's report."""
@@ -3784,11 +3925,30 @@ def watch_pass(args, db, actions, errors, reads):
             state.pop(key, None)
         actions.append({"issue": ticket and ticket["number"], "prompt cleared": True})
 
+    roster = []
+    for w in pass_workers(run, getattr(args, "workers", None)):
+        if w["runId"] != run:
+            if worker_host(w) == "local":
+                raise OrcaError("worker-list returned a different Run")
+            continue
+        if worker_host(w) == "local" and not (((w.get("projection") or {}).get("host") or {}).get("kind")):
+            raise OrcaError("worker-list row has no projected host")
+        roster.append(w)
+    roster_by_dispatch = {w["dispatchId"]: w for w in roster}
+    worker_order = {w["dispatchId"]: pos for pos, w in enumerate(roster)}
+    task_of = {w["dispatchId"]: w["taskId"] for w in roster}
+    due = {}
+    for host in sorted({"local", *(worker_host(w) for w in roster)}):
+        try:
+            due.update(((host, handle), why) for _, handle, why in fleet_seat.due(cfg, host, now))
+        except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            errors.append({"host": host, "handoff check": str(error)})
+
     # The retry of a lost start is listed first and hides the old row from the loop below.
     for terminal, raw in list(saved.items()):
         state = json.loads(raw)
         try:
-            if (state.get("pending") or {}).get("starting") and state["pending"].get("task"):
+            if (state.get("pending") or {}).get("starting"):
                 resume_start(terminal, state)
             elif state.get("coordinator") or state.get("note") or state.get("card"):
                 send_note(terminal, state)
@@ -3796,98 +3956,106 @@ def watch_pass(args, db, actions, errors, reads):
             errors.append({"terminal": terminal, "error": str(e)})
 
     seen_terminals, seen_tasks = set(), set()
-    # Remote Dispatches can supersede a local worker, but the watch only controls local workers.
-    roster, workers = [], []
-    for w in pass_workers(run, getattr(args, "workers", None)):
-        if w.get("server") or w.get("host") not in (None, "local"):
-            if w.get("runId") == run:
-                roster.append(w)
-            continue
-        if w["runId"] != run:
-            raise OrcaError("worker-list returned a different Run")
-        host = ((w.get("projection") or {}).get("host") or {}).get("kind")
-        if not host:
-            raise OrcaError("worker-list row has no projected host")
-        roster.append(w)
-        if host == "local":
-            workers.append(w)
-    roster_by_dispatch = {w["dispatchId"]: w for w in roster}
-    worker_order = {w["dispatchId"]: pos for pos, w in enumerate(workers)}
-    task_of = {w["dispatchId"]: w["taskId"] for w in workers}
     research = research_root()
     candidates = []
     live_reads = {}
-    for w in workers:
+    for w in roster:
         terminal, dispatch, task_id = w["agentTerminalHandle"], w["dispatchId"], w["taskId"]
         task, number = issue_of(task_id)
+        host = worker_host(w)
+        if host != "local" and (not task or number is None):
+            continue
+        try:
+            ticket = task_card(task, number)
+        except (OrcaError, ValueError, KeyError, TypeError) as error:
+            errors.append({"dispatch": dispatch, "error": str(error)})
+            continue
+        if host != "local" and not (ticket and "lease" in ticket):
+            continue
         if (task_id in grok_starting or re.fullmatch(r"#\d+ research", task.get("task_title") or "")
-                or (cards.get(number) or {}).get("research")):
+                or (ticket or {}).get("research")):
             continue
         owner = (w.get("resource") or {}).get("ownerDispatchId")
         # worker-list is newest first: act only on the current attempt of each pane and Task.
-        if not terminal or (owner and owner != dispatch):
+        if (not terminal and not (ticket and "lease" in ticket)) or (owner and owner != dispatch):
             # Without a pane record, or on a pane handed to another Task's follow-up, this is still its Task's
             # newest attempt; an owner in the same Task is listed later as that attempt.
             if not (owner and owner != dispatch and task_of.get(owner) == task_id):
                 seen_tasks.add(task_id)
             continue
         # A newer attempt on a pane a follow-up took is still its Task's current one: record both first.
-        history = terminal in seen_terminals or task_id in seen_tasks
-        seen_terminals.add(terminal)
+        pane = (host, terminal) if terminal else None
+        history = (pane is not None and pane in seen_terminals) or task_id in seen_tasks
+        if pane:
+            seen_terminals.add(pane)
         seen_tasks.add(task_id)
         if history or dispatch in replaced:
             continue
         state = json.loads(saved.get(terminal) or "null")
         unwatched = state is None
         live = w["dispatchStatus"] == "dispatched"
-        if not live and unwatched and (w["dispatchStatus"] != "failed" or w.get("workerState") == "stopped"):
+        handed_off = ticket and ticket["stage"] == "Handed off"
+        if not live and unwatched and not handed_off and (w["dispatchStatus"] != "failed" or w.get("workerState") == "stopped"):
             continue
-        ticket = cards.get(number)
-        review = (review_state(db, run, number) or {}) if number is not None else {}
+        review = task_review(ticket, number)
         named = {review.get("coder"), review.get("expected"), (review.get("reviewer") or {}).get("dispatch")}
-        if not live and unwatched and not (ticket and (ticket["stage"] in ACTIVE or dispatch in named)):
+        in_work = ticket and (ticket["stage"] in ACTIVE or ("lease" in ticket and ticket["stage"] == "Merging"))
+        if not live and unwatched and not (ticket and (in_work or dispatch in named)):
             continue  # Only a ticket still in work can have a current crash.
-        candidates.append((w, task, number, state))
+        candidates.append((w, task, number, ticket, state))
         if live:
-            live_reads[dispatch] = reads.submit(inspect_worker, dispatch)
+            live_reads[dispatch] = reads.submit(watch_show, w)
 
-    for w, task, number, state in candidates:
+    for w, task, number, ticket, state in candidates:
         terminal, dispatch = w["agentTerminalHandle"], w["dispatchId"]
+        host = worker_host(w)
         live = dispatch in live_reads
         unwatched = state is None
         state = state or {}
         title = task.get("task_title") or ""
-        ticket = cards.get(number)
         try:
             facts = released_history.cached(w)
-            if facts and facts["finished"] and not (state.get("pending") or state.get("handoff")):
+            if (facts and facts["finished"] and not (state.get("pending") or state.get("handoff"))
+                    and not (ticket and ticket["stage"] == "Handed off")):
                 restore_prompt(ticket, state, title)
                 keep = state.get("coordinator") or state.get("note") or state.get("card")
                 save(terminal, state if keep else None)
                 continue
-            show = live_reads[dispatch].result() if live else inspect_worker(dispatch)
+            show = live_reads[dispatch].result() if live else watch_show(w)
             attempt = show["dispatch"]
             if (attempt["id"], attempt["runId"], attempt["taskId"]) != (dispatch, run, w["taskId"]):
                 raise OrcaError("Dispatch identity changed")
             if attempt["status"] != w["dispatchStatus"]:
                 continue  # The inventory crossed a transition. Let the next pass classify the new state.
+            actual_terminal = attempt.get("assigneeHandle")
+            if terminal and actual_terminal and terminal != actual_terminal:
+                continue
+            if not terminal:
+                terminal = actual_terminal or dispatch
+                w = {**w, "agentTerminalHandle": terminal}
+                state = json.loads(saved.get(terminal) or "{}")
+                unwatched = not state
             worktree = (show.get("worker") or {}).get("worktreeId") or ""
             if Path(worktree.partition("::")[2]).parent == research:
                 continue
             released_history.remember(w, show)
-            if not live and number is not None and number not in cards and not state.get("coordinator"):
+            if not live and number is not None and not ticket and not state.get("coordinator"):
                 # The issue is closed: its handoffs and crashes have nothing left to restart on.
                 save(terminal, None, replaced_dispatch=dispatch)
                 replaced.add(dispatch)
                 actions.append({"issue": number, "dispatch": dispatch, "skipped": "issue closed"})
                 continue
             if live and (show.get("worker") or {}).get("state") == "stop_unknown":
-                # Orca lost the stopped worker's process: no pane to read and nothing to restart from here.
-                save(terminal, {"coordinator": state["coordinator"]} if state.get("coordinator") else None)
-                continue
+                if not ticket or "lease" not in ticket:
+                    save(terminal, {"coordinator": state["coordinator"]} if state.get("coordinator") else None)
+                    continue
+            leased = bool(ticket and "lease" in ticket)
+            if leased and ticket["lease"] is None and "lease_seen" not in state:
+                state["lease_seen"] = int(now)
+                save(terminal, state)
             if live:
                 state = follow_pane(terminal, dispatch, number, state)
-                if terminal not in holds and (rebuilt := card_hold(ticket, title, show)):
+                if terminal not in holds and (rebuilt := card_hold(ticket, title, show, host)):
                     with fleet_seat.edit_holds(holds_path) as edit:
                         holds[terminal] = edit.setdefault(terminal, rebuilt)
                     actions.append({"issue": number, "dispatch": dispatch, "hold restored": rebuilt["label"]})
@@ -3898,16 +4066,21 @@ def watch_pass(args, db, actions, errors, reads):
             report = failure_of(show)
             reported = isinstance(report, dict) and report.get("provenance") == "worker_report"
             stopped = (show.get("worker") or {}).get("state") == "stopped"
-            exited = worker_exited(show)
+            verdict = watch_liveness(show)
+            exited = verdict == "exited" if leased else worker_exited(show)
             pending = state.get("pending")
+            if leased and ticket["stage"] == "Needs you" and not state.get("prompt"):
+                continue
             # A limit restart waiting for a seat stops the worker only if the limit is still on screen.
             if pending and not (live and pending["why"].startswith("usage limit") and not pending.get("starting")):
+                if leased and pending["crash"] and not expired(ticket, state):
+                    continue
                 restart(w, show, state, pending["why"], pending.get("crash", False))
                 continue
             if not live:
                 checkpoint = reported and report.get("outcome") == "failed" and report.get("reportPath")
-                if reported and (state.get("handoff") or checkpoint):
-                    detail = " ".join(report.get(key) or "" for key in ("subject", "body"))
+                if (reported and (state.get("handoff") or checkpoint)) or (leased and ticket["stage"] == "Handed off"):
+                    detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
                     limit = USAGE_REPORT.search(detail)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF
@@ -3921,7 +4094,18 @@ def watch_pass(args, db, actions, errors, reads):
                     keep = state.get("coordinator") or state.get("note") or state.get("card")
                     save(terminal, state if keep else None)
                     continue
-                exited = True
+                if not leased:
+                    exited = True
+            if leased and (exited or verdict == "unverifiable"):
+                if not expired(ticket, state):
+                    continue
+                if exited or unverifiable_missing(show, host):
+                    restart(w, show, state, "its agent exited" if exited else "its terminal is missing", True)
+                else:
+                    lease_attention(ticket, dispatch, terminal, state, "worker liveness unverifiable")
+                continue
+            if leased and not live:
+                continue
             if exited:
                 if not state.get("relaunched"):
                     restart(w, show, state, "its agent exited", True)
@@ -3934,8 +4118,15 @@ def watch_pass(args, db, actions, errors, reads):
                 continue
             term = show.get("terminal") or {}
             wait = (show.get("observation") or {}).get("agentWait") or term.get("agentWait")
-            launch = show["worker"]["startOptions"]["launch"]["effective"]
-            tail = runtime("terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+            launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
+            tail = []
+            if not leased or terminal.startswith("term_"):
+                try:
+                    tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    if not leased:
+                        raise
+                    errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
             hooks = codex_prompt(tail)
             prompt = wait or (hooks if hooks and hooks.lower().lstrip().startswith("hooks need review") else None)
             hit = screen_limit(tail, launch)
@@ -3960,15 +4151,32 @@ def watch_pass(args, db, actions, errors, reads):
                     state["prompt"] = key
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "forwarded": prompt})
-            elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get(terminal)):
+            elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
+                    request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))
+                    if leased:
+                        near = state.setdefault("handoff_reason", near)
+                        save(terminal, state)
                     runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch,
+                            *(("--type", "question", "--retry-request", request) if leased else ()),
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
                     state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, title))
                     stage(ticket, "Handed off")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})
+            elif leased:
+                if verdict != "live" or not expired(ticket, state, after_nudge=True):
+                    continue
+                if state.get("lease_nudge"):
+                    lease_attention(ticket, dispatch, terminal, state, "worker Lease expired after nudge")
+                    continue
+                runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch, "--type", "question",
+                        "--subject", f"#{number}: still working?", "--body", LEASE_NUDGE,
+                        "--retry-request", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/lease-nudge")))
+                state["lease_nudge"] = int(now)
+                save(terminal, state)
+                actions.append({"issue": number, "dispatch": dispatch, "nudged": "Lease expired"})
             else:
                 digest = hashlib.sha256("\n".join(tail).encode()).hexdigest()
                 if state.get("screen") != digest:

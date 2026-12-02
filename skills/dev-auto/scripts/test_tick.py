@@ -2782,6 +2782,7 @@ class Fleet:
         self.seat_routes = None
         self.head = "a" * 40
         self.next_start = ("ctx_restart", "term_restart")
+        self.fresh_spec = None
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
         self.title = "#553 coder"
         self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
@@ -2931,17 +2932,21 @@ class Fleet:
                 assert args[args.index("--on") + 1] == self.host
             if self.start_error:
                 raise self.start_error
-            if args[args.index("--task") + 1] == "task_follow":
+            if "--spec" in args:
+                self.fresh_spec = args[args.index("--spec") + 1]
+                assert "--retry-of" not in args and "--task" not in args, args
+                assert self.status in ("failed", "completed"), args
+            elif args[args.index("--task") + 1] == "task_follow":
                 # The follow-up Task retries in its own pane's worktree.
                 assert args[args.index("--retry-of") + 1] == "ctx_follow" and self.follow_status == "failed", args
                 self.follow_status, self.followups = "retried", []
                 return full_start("ctx_follow2", "term_follow2")
-            # The same Task retries: no second same-titled Task for review discovery to refuse.
-            assert args[args.index("--task") + 1] == "task_coder"
-            # Orca refuses --retry-of for a ready Task (task_not_startable).
-            assert ("--retry-of" not in args) if self.task_status == "ready" else args[args.index("--retry-of") + 1] == self.dispatch
+            else:
+                # The same Task retries unless Orca already made it ready.
+                assert args[args.index("--task") + 1] == "task_coder"
+                assert ("--retry-of" not in args) if self.task_status == "ready" else args[args.index("--retry-of") + 1] == self.dispatch
+                assert "--task-title" not in args and self.status == "failed", args
             self.started_retry = "--retry-of" in args
-            assert "--spec" not in args and "--task-title" not in args and self.status == "failed", args
             assert args[args.index("--worktree") + 1] == "id:repo::/wt"
             self.dispatch, self.terminal = self.next_start
             self.status, self.state, self.liveness, self.failure = "dispatched", "ready", "live", None
@@ -4085,6 +4090,29 @@ for progressed in (False, True):
             assert f.cards[-1][0] == "Needs you"
             f.tick(31)
             assert len(f.comments) == 1
+
+# A handoff can settle successfully. Orca cannot retry its completed Task.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket.update(lease=f.now, stage="Handed off")
+    f.status, f.state, f.liveness = "completed", "succeeded", "exited"
+    assert ("orchestration", "worker-start") in f.tick()
+    assert f.fresh_spec.startswith("/goal Implement julianthant/hr-relay#553")
+    assert f.fresh_spec.endswith(f.claim_line)
+    assert "newest handoff" in f.fresh_spec and ".work/progress-553.md" in f.fresh_spec
+    assert f.cards[-1][0] == "Coding" and not f.notes
+
+# A safe retry refusal gives the predecessor a fresh Task on the next pass.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket.update(lease=f.now)
+    f.status, f.state, f.liveness = "failed", "failed", "exited"
+    f.start_error = tick.StartNotApplied("Task is not startable with this retry")
+    with check.assertRaises(tick.OrcaError):
+        f.tick(31)
+    f.start_error = None
+    assert ("orchestration", "worker-start") in f.tick()
+    assert f.fresh_spec.endswith(f.claim_line) and ".work/progress-553.md" in f.fresh_spec
 
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)

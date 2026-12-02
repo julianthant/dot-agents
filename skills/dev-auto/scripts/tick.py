@@ -4114,7 +4114,7 @@ def watch_pass(args, db, actions, errors, reads):
             wait = (show.get("observation") or {}).get("agentWait") or term.get("agentWait")
             launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
             tail = (watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
-                    if actual_terminal else [])
+                    if terminal.startswith("term_") else [])
             hooks = codex_prompt(tail)
             prompt = wait or (hooks if hooks and hooks.lower().lstrip().startswith("hooks need review") else None)
             hit = screen_limit(tail, launch)

@@ -1261,7 +1261,7 @@ def review_fixture():
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False,
-                                followup=None, skip_case=None):
+                                followup=None, skip_case=None, search_lag=False):
     ticket, _ = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
@@ -1359,7 +1359,18 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
             return ""
         if argv[:3] == ("gh", "api", f"repos/julianthant/hr-relay/git/matching-refs/heads/{ticket['branch']}"):
             return head[0]
+        if search_lag and any(f"repos/julianthant/hr-relay/commits/{head[0]}/check-runs?" in arg
+                              for arg in argv):
+            return json.dumps([{"check_runs": [{
+                "head_sha": head[0], "status": "completed", "conclusion": conclusion,
+                "details_url": "https://github.com/julianthant/hr-relay/actions/runs/42/job/43",
+            }]}])
+        if search_lag and argv[:3] == ("gh", "api", "repos/julianthant/hr-relay/actions/runs/42"):
+            return json.dumps({"head_sha": head[0], "head_branch": ticket["branch"], "status": "completed",
+                               "conclusion": conclusion, "path": ".github/workflows/development.yml", "event": "push"})
         if argv[:3] == ("gh", "run", "list"):
+            if search_lag:
+                return "[]"
             return json.dumps([{"headSha": head[0], "headBranch": ticket["branch"], "status": "completed",
                                 "conclusion": conclusion}])
         raise AssertionError(argv)
@@ -1422,6 +1433,7 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
 
 
 check_worker_review_request("success")
+check_worker_review_request("success", search_lag=True)
 check_worker_review_request("success", no_seat=True)
 check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)

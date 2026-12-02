@@ -1191,18 +1191,31 @@ check.assertEqual([t["number"] for t, a, _ in plan if a], [484])
 # A task report needs the current remote branch SHA and its own successful task workflow.
 review_ticket = {"number": 41, "branch": "task/ui/header", "repo": "hr-relay"}
 sha = "a" * 40
-def green_check(head, conclusion, body=sha):
-    cached = [{"head_branch": "task/ui/header", "status": "completed", "conclusion": conclusion}]
-    with patch.object(sweep.github_poller, "read", side_effect=[{"hr-relay": {"task/ui/header": head}}, cached]), \
-            patch.object(sweep, "command", side_effect=[
-        head, json.dumps([{"headSha": head, "headBranch": "task/ui/header", "status": "completed",
-                              "conclusion": conclusion}])]) as git:
-        result = sweep.green_report(review_ticket, body)
-        check.assertEqual(git.call_count, 2 if head == body and conclusion == "success" else 0)
+def fallback_ci(head, conclusion):
+    with patch.object(sweep, "command", side_effect=[
+        head, sweep.OrcaError("check runs unavailable"),
+        json.dumps([{"headSha": head, "headBranch": "task/ui/header", "status": "completed",
+                     "conclusion": conclusion}])]) as git:
+        result = sweep.review_ci(review_ticket, sha)
+        check.assertEqual(git.call_count, 3 if head == sha else 1)
         return result
-assert green_check(sha, "success") == sha
-assert green_check(sha, "failure") is None
-assert green_check("b" * 40, "success") is None
+assert fallback_ci(sha, "success") is True
+assert fallback_ci(sha, "failure") is False
+assert fallback_ci("b" * 40, "success") is None
+
+# A green check for a different workflow or event must not satisfy dot-agents task CI.
+agent_ticket = dict(review_ticket, repo="dot-agents")
+agent_checks = json.dumps([{"check_runs": [{
+    "head_sha": sha,
+    "details_url": "https://github.com/julianthant/dot-agents/actions/runs/42/job/43",
+}]}])
+for workflow, event, expected in (("tests.yml", "pull_request", True), ("tests.yml", "push", None),
+                                  ("unrelated.yml", "pull_request", None)):
+    run = json.dumps({"head_sha": sha, "head_branch": agent_ticket["branch"], "event": event,
+                      "path": f".github/workflows/{workflow}", "status": "completed", "conclusion": "success"})
+    with patch.object(sweep, "command", side_effect=[sha, agent_checks, run, "[]"]) as git:
+        assert sweep.review_ci(agent_ticket, sha) is expected
+        assert git.call_count == (3 if expected else 4)
 
 
 def review_fixture():
@@ -1215,7 +1228,7 @@ def review_fixture():
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False,
-                                followup=None, skip_case=None):
+                                followup=None, skip_case=None, search_lag=False):
     ticket, _ = review_fixture()
     head = [sha]
     # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
@@ -1313,23 +1326,33 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
             return ""
         if argv[:3] == ("gh", "api", f"repos/julianthant/hr-relay/git/matching-refs/heads/{ticket['branch']}"):
             return head[0]
+        if argv[:5] == ("gh", "api", "--paginate", "--slurp",
+                        f"repos/julianthant/hr-relay/commits/{head[0]}/check-runs?filter=all&per_page=100"):
+            if not search_lag or conclusion is None:
+                return '[{"check_runs": []}]'
+            return json.dumps([{"check_runs": [{
+                "head_sha": head[0],
+                "status": "in_progress" if conclusion == "pending" else "completed",
+                "conclusion": None if conclusion == "pending" else conclusion,
+                "details_url": "https://github.com/julianthant/hr-relay/actions/runs/42/job/43",
+            }]}])
+        if search_lag and argv[:3] == ("gh", "api", "repos/julianthant/hr-relay/actions/runs/42"):
+            return json.dumps({"head_sha": head[0], "head_branch": ticket["branch"],
+                               "status": "in_progress" if conclusion == "pending" else "completed",
+                               "conclusion": None if conclusion == "pending" else conclusion,
+                               "path": ".github/workflows/development.yml", "event": "push"})
         if argv[:3] == ("gh", "run", "list"):
+            if search_lag:
+                return "[]"
             return json.dumps([{"headSha": head[0], "headBranch": ticket["branch"], "status": "completed",
                                 "conclusion": conclusion}])
         raise AssertionError(argv)
-
-    def snapshot(source, **query):
-        if source == "heads":
-            return {"hr-relay": {ticket["branch"]: head[0]}}
-        assert source == "runs" and query["sha"] == head[0]
-        return [{"head_branch": ticket["branch"], "status": "completed", "conclusion": conclusion}]
 
     with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, ExitStack() as stack:
         stack.enter_context(patch.object(sweep, "tickets", return_value=[ticket]))
         stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "supervisor"], "run")))
         stack.enter_context(patch.object(sweep, "runtime", side_effect=orca))
         stack.enter_context(patch.object(sweep, "command", side_effect=github))
-        stack.enter_context(patch.object(sweep.github_poller, "read", side_effect=snapshot))
         stack.enter_context(patch.object(sweep, "worker_settings"))
         card_write = stack.enter_context(patch.object(sweep, "review_card"))
         stack.enter_context(patch.object(pick, "STATE", sweep.Path(tmp)))
@@ -1364,18 +1387,23 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
         assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
         assert no_seat or len(seat_start.call_args_list) == len(starts)
         assert card_write.call_count == (0 if lost else len(starts))
+        not_green = conclusion in ("failure", "pending")
         expected_skip = (skip_case or ("already reviewed" if verdict else None)
-                         or ("Task CI is not green for this SHA" if conclusion == "failure" else None))
+                         or ("Task CI is not green for this SHA" if not_green else None)
+                         or ("CI unknown" if conclusion is None else None))
         if expected_skip:
             assert [args[1]["reason"] for args, _ in logs.call_args_list if args[0] == "review skip"] == [expected_skip] * 3
     assert len(starts) == (1 + rerequest if conclusion == "success" and not (verdict or no_seat or skip_case) else 0)
     assert not no_seat or seat_start.call_args_list, "the green request never reached seat choice"
-    assert len(notices) == (1 if conclusion == "failure" or no_seat else 0)  # a seat wait posts its notice
+    assert len(notices) == (1 if not_green or no_seat else 0)  # a seat wait posts its notice
     if notices and not no_seat:
         assert sha in notices[0] and "not green" in notices[0]
 
 
 check_worker_review_request("success")
+check_worker_review_request("success", search_lag=True)
+check_worker_review_request("pending", search_lag=True)
+check_worker_review_request(None, search_lag=True)
 check_worker_review_request("success", no_seat=True)
 check_worker_review_request("failure")
 check_worker_review_request("success", verdict=True)

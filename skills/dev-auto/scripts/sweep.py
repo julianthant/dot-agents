@@ -1479,28 +1479,53 @@ USAGE_REPORT = re.compile(r"\b(?:(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+l
                           re.IGNORECASE)
 
 
-def green_report(ticket, body):
-    name = ticket["repo"]
-    repo = f"{OWNER}/{name}"
+def review_ci(ticket, sha):
+    repo = f"{OWNER}/{ticket['repo']}"
     branch = ticket["branch"]
-    head = github_state("heads")[name].get(branch)
-    if head not in re.findall(r"(?i)\b[0-9a-f]{40}\b", body):
+    workflow, event = github_poller.task_workflow(ticket["repo"])
+    try:
+        current = command("gh", "api", f"repos/{repo}/git/matching-refs/heads/{branch}", "--jq",
+                          f'.[] | select(.ref == "refs/heads/{branch}") | .object.sha').strip()
+    except (OrcaError, OSError, subprocess.TimeoutExpired):
         return None
-    workflow, event = github_poller.task_workflow(name)
-    cached = github_state("runs", repo=name, sha=head, workflow=workflow, event=event)
-    if not cached or (cached[0]["head_branch"], cached[0]["status"], cached[0]["conclusion"]) != (
-            branch, "completed", "success"):
+    if current != sha:
         return None
-    # The report would start a reviewer or advance to merge. Recheck the exact head once.
-    current = command("gh", "api", f"repos/{repo}/git/matching-refs/heads/{branch}", "--jq",
-                      f'.[] | select(.ref == "refs/heads/{branch}") | .object.sha').strip()
-    if current != head:
+
+    def result(run):
+        status, conclusion = run.get("status"), run.get("conclusion")
+        if status == "completed":
+            if conclusion == "success":
+                return True
+            if conclusion in ("failure", "timed_out", "startup_failure"):
+                return False
+        if status in ("queued", "in_progress", "pending", "requested", "waiting"):
+            return False
         return None
-    runs = json.loads(command("gh", "run", "list", "--repo", repo, "--branch", branch, "--commit", head,
-                              "--workflow", workflow, "--event", event, "--limit", "1",
-                              "--json", "headSha,headBranch,status,conclusion"))
-    if runs and runs[0] == {"headSha": head, "headBranch": branch, "status": "completed", "conclusion": "success"}:
-        return head
+
+    # Check runs expose workflow IDs even when Actions hasn't indexed the SHA for filtered search.
+    try:
+        pages = json.loads(command("gh", "api", "--paginate", "--slurp",
+                                   f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100"))
+        url = re.compile(rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/\d+")
+        ids = {int(match[1]) for page in pages for check in page["check_runs"] if check["head_sha"] == sha
+               and (match := url.fullmatch(check.get("details_url") or ""))}
+        for run_id in sorted(ids, reverse=True):
+            run = json.loads(command("gh", "api", f"repos/{repo}/actions/runs/{run_id}"))
+            if ((run.get("head_sha"), run.get("head_branch"), run.get("event")) == (sha, branch, event)
+                    and github_poller.workflow_matches(run, workflow)):
+                return result(run)
+    except (OrcaError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+        pass
+
+    try:
+        runs = json.loads(command("gh", "run", "list", "--repo", repo, "--branch", branch, "--commit", sha,
+                                  "--workflow", workflow, "--event", event, "--limit", "1",
+                                  "--json", "headSha,headBranch,status,conclusion"))
+        if runs and (runs[0].get("headSha"), runs[0].get("headBranch")) == (sha, branch):
+            return result(runs[0])
+    except (OrcaError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 SONNET_ADVISOR = ("claude", "claude-sonnet-5-5", "medium", "opus")
@@ -1708,7 +1733,10 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
     if reviewer_tasks and any(w.get("runId") == run and w["taskId"] in reviewer_tasks
                               and w["dispatchStatus"] == "dispatched" for w in pass_workers(run, inventory)):
         return skip("reviewer already dispatched")
-    if not green_report(ticket, sha):
+    ci = review_ci(ticket, sha)
+    if ci is None:
+        return skip("CI unknown")
+    if not ci:
         fleet_seat.comment_once(command, repo, number, f"Task CI is not green for {sha}.",
                                 f"review-request-{request_id}")
         return skip("Task CI is not green for this SHA")

@@ -416,6 +416,22 @@ def overlap(left, right):
                for a in map(root, left) for b in map(root, right))
 
 
+CEILING = 1500  # lines per file; two live tickets never share a longer one (tickets skill, T3)
+
+
+def over_ceiling(repo_path, ref, paths):
+    """Files under the owned paths at ref with more than CEILING lines."""
+    found = subprocess.run(["git", "-C", str(repo_path), "grep", "-I", "-c", "", ref, "--", *paths],
+                           capture_output=True, text=True, timeout=90) if paths else None
+    if not found or found.returncode == 1:  # 1: no text file under the paths
+        return set()
+    if found.returncode:
+        raise OrcaError(f"git grep {ref} failed: {found.stderr.strip()[:300]}")
+    # Each line is `<ref>:<path>:<count>`; the empty pattern matches every line.
+    return {line[len(ref) + 1:].rpartition(":")[0] for line in found.stdout.splitlines()
+            if int(line.rpartition(":")[2]) > CEILING}
+
+
 def fill_plan(tickets, seat, issue=None):
     """Readiness and a seat per ticket. The Area rule and total cap are admission, which `seat.claim` alone decides."""
     held = []
@@ -742,6 +758,15 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
             t["skip"].append("task branch exists")
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
+        elif not t.get("live") and (rivals := [l for l in issues if l.get("live") and l["number"] != t["number"]
+                                                and overlap(l["paths"], t["paths"])]):
+            try:
+                big = over_ceiling(repo_path, t["base"], t["paths"])
+            except (OrcaError, subprocess.SubprocessError) as e:
+                t["skip"].append(f"owned file sizes unknown: {e}")
+                continue
+            t["skip"].extend(f"live #{l['number']} owns over-ceiling {f}" for l in rivals
+                             for f in sorted(big) if overlap([f], l["paths"]))
 
     def seat(ticket, extra, state=snapshot, *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}

@@ -516,6 +516,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
     picker = stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     start = stack.enter_context(patch.object(sweep, "launch"))
+    ceiling = stack.enter_context(patch.object(sweep, "over_ceiling", return_value=set()))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     sweep.fill_tick(args)
     check.assertIn("reconcile from its owning Run different", output.getvalue())
@@ -526,6 +527,29 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     check.assertNotIn("src/unrelated", starts[0]["overlap_note"])
     check.assertEqual(picker.call_args.kwargs["holds"][0]["account"], "held")
     check.assertEqual(sorted(CLAIMS), [40, 41, 51])
+
+    # A shared file over the size ceiling refuses the second ticket while the first is live, naming both.
+    for n in (41, 51):
+        del CLAIMS[n]
+    start.reset_mock()
+    ceiling.return_value = {"src/occupied/file"}
+    sweep.fill_tick(args)
+    check.assertEqual([call.args[1]["number"] for call in start.call_args_list], [ticket["number"]])
+    check.assertIn('"issue": 41, "reason": "live #40 owns over-ceiling src/occupied/file"', output.getvalue())
+
+# The ceiling counts every line at the base ref, globs included; no file under the paths is no file over it.
+with TemporaryDirectory() as tmp:
+    sh = lambda *a: subprocess.run(["git", *a], cwd=tmp, check=True, capture_output=True)
+    sh("init", "--quiet")
+    for name, lines in (("src/a/long.ts", 1501), ("src/a/edge.ts", 1500), ("src/b/long.ts", 1501)):
+        (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+        (Path(tmp) / name).write_text("\n" * lines)
+    sh("add", ".")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "files")
+    check.assertEqual(sweep.over_ceiling(tmp, "HEAD", ["src/a/**"]), {"src/a/long.ts"})
+    check.assertEqual(sweep.over_ceiling(tmp, "HEAD", ["src/c"]), set())
+    with check.assertRaises(sweep.OrcaError):
+        sweep.over_ceiling(tmp, "origin/missing", ["src"])
 
 # Two production starters race against real origins: fill (sweep) and a hand `seat.py claim` + `seat.py start`. Every
 # claim goes through Git. Orca sees one worker-start even when both same-Area refs appear before admission.

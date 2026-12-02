@@ -821,8 +821,8 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
     if trees["truncated"] or terms["truncated"]:
         raise OrcaError("incomplete Orca inventory")
     agents = {term["worktreeId"] for term in terms["terminals"] if term.get("agentIdentity")}
+    research = research_root() if host == "local" else None
     if counts is not None:
-        research = research_root() if host == "local" else None
         counts[host] = len({term["worktreeId"] for term in terms["terminals"]
                             if term.get("agentIdentity") and (
                                 (term.get("branch") or "").removeprefix("refs/heads/").startswith("task/")
@@ -831,6 +831,11 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
     for tree in trees["worktrees"]:
         branch = (tree["branch"] or "").removeprefix("refs/heads/")
         if not branch.startswith("task/"):
+            path = Path(tree.get("path") or "")
+            if not branch and research and path.parent == research and tree["id"] in agents:
+                for t in repo_issues:
+                    if t.get("research") and path.name.startswith(f"issue-{t['number']}-"):
+                        t["busy"] = t["live"] = True
             continue
         # Only hr-relay worktrees link directly to the scheduling repository's issue numbers.
         linked = tree.get("linkedIssue") if repo == "hr-relay" else None
@@ -903,15 +908,41 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
 
     snapshot = scan(issues)
     holds_path = (args.holds or fleet_seat.HOLDS).resolve()
+
+    def expired_provisional(held):
+        return (held.get("admitted") is False and type(held.get("time")) is int
+                and snapshot[2] - held["time"] >= fleet_seat.PROVISIONAL_CLAIM_TTL)
+
+    def release_stale(ticket, held, remote, scanned):
+        if ticket.get("live"):
+            return False
+        hosts = {"local", held.get("host") or "local", *cfg.get("hosts", {})}
+        for host in sorted(hosts - set(scanned)):
+            path = paths.get(host) or Path(fleet_seat.account_usage.host_checkout(host, repo))
+            inventory(path, [ticket], repo, emit, host)
+            if ticket.get("live"):
+                return False
+        with fleet_seat.host_lock("claim-admission"):
+            fleet_seat.release_claim(claim_git, ticket["number"], held["sha"], remote)
+        emit("released provisional claim", {"issue": ticket["number"], "repo": held["repo"]})
+        return True
+
     # A claim this Run's fill made whose card has no Agent yet is a start still to confirm: resume it.
     pending = {}
     for t in issues:
         n = t["number"]
-        if n not in claims or t.get("agent") or args.dry_run or (args.issue and n != args.issue):
+        if n not in claims or args.dry_run or (args.issue and n != args.issue):
             continue
         try:
             held = fleet_seat.read_claim(claim_git, n, claim_remote)
-            if not held or held.get("admitted") is not True or held.get("starter") != "tick" or held.get("issue") != n:
+            if not held or held.get("issue") != n or held.get("repo") != "hr-relay":
+                continue
+            if expired_provisional(held):
+                if release_stale(t, held, claim_remote, snapshot[0]):
+                    del claims[n]
+                    t.pop("claimed", None)
+                continue
+            if t.get("agent") or held.get("admitted") is not True or held.get("starter") != "tick":
                 continue
             host = held.get("host", "local")
             pending[n] = held
@@ -930,6 +961,20 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             launch(db, path, t, host, args, holds_path, held, reserved=reservations(holds_path, pending, snapshot, n))
         except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
             emit("pending", {"issue": n, "reason": str(e)})
+
+    if repo == "dot-agents" and not args.dry_run and not args.issue:
+        # Hand claims on dot-agents use its native issue numbers and are absent from the HR Relay snapshot.
+        native = fleet_seat.claim_remote(claim_git, repo)
+        for n in fleet_seat.read_claims(claim_git, native):
+            try:
+                held = fleet_seat.read_claim(claim_git, n, native)
+                if not held or held.get("repo") != repo or held.get("issue") != n or not expired_provisional(held):
+                    continue
+                body = command("gh", "issue", "view", str(n), "-R", f"{OWNER}/{repo}", "--json", "body", "--jq", ".body")
+                if branch := re.search(r"\btask/[\w-]+/[\w-]+", section(body, "Branch")):
+                    release_stale(dict(number=n, branch=branch[0], repo=repo), held, native, ())
+            except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
+                emit("pending", {"issue": n, "repo": repo, "reason": str(e)})
 
     refs = set(command("git", "-C", str(repo_path), "for-each-ref", "--format=%(refname:short)",
                        "refs/heads", "refs/remotes/origin").splitlines())

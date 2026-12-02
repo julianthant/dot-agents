@@ -946,11 +946,12 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     CLAIMS.clear()
 
 # A stale provisional ref is released only after a complete inventory finds no worker holding the ticket.
-for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dry run", "legacy"):
+for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dry run", "legacy", "native", "native live"):
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         CLAIMS.clear()
-        held = fake_claim(None, "hr-relay", 51, starter="hand", area="fleet")
+        repo = "dot-agents" if state.startswith("native") else "hr-relay"
+        held = fake_claim(None, repo, 51, starter="hand", area="fleet")
         held.update(admitted=False, time=9 if state == "fresh" else 0)
         if state == "legacy":
             del held["admitted"]
@@ -959,12 +960,19 @@ for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dr
             if host == "Juzzark-WSL" and state == "remote unavailable":
                 raise OSError("offline")
             for t in items:
-                if (state, host) in (("live", "local"), ("remote live", "Juzzark-WSL")):
+                if (state, host) in (("live", "local"), ("remote live", "Juzzark-WSL"), ("native live", "local")):
                     t["live"] = True
             return set()
 
+        def command(*argv):
+            if argv[-3:] == ("remote", "get-url", "origin"):
+                return f"https://github.com/julianthant/{repo}.git"
+            if argv[:3] == ("gh", "issue", "view"):
+                return "Branch: task/fleet/claim-admission"
+            return git(*argv)
+
         stack.enter_context(patch.object(tick.time, "time", return_value=600))
-        stack.enter_context(patch.object(tick, "command", git))
+        stack.enter_context(patch.object(tick, "command", command))
         stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None)]))
         stack.enter_context(patch.object(tick, "inventory", side_effect=scan_claim))
         stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
@@ -981,6 +989,13 @@ for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dr
             check.assertEqual(release.call_args.args[1:], (51, held["sha"], "hr-relay"))
             start.assert_called_once()
             check.assertTrue(start.call_args.args[-1]["admitted"])
+        elif state.startswith("native"):
+            check.assertEqual(decisions, {})
+            if state == "native":
+                check.assertEqual(release.call_args.args[1:], (51, held["sha"], "dot-agents"))
+            else:
+                release.assert_not_called()
+            start.assert_not_called()
         else:
             check.assertEqual(decisions, {51: "claimed"})
             release.assert_not_called()

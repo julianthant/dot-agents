@@ -511,6 +511,7 @@ class ClaimRefused(ClaimTaken):
 
 REPOS = ("hr-relay", "dot-agents")
 TOTAL_TICKETS = 10
+PROVISIONAL_CLAIM_TTL = 10 * 60
 
 
 def claim_ref(issue):
@@ -588,8 +589,15 @@ def live_claims(git, open_issues=None):
         listed = read_claims(git, remote)
         still = (open_issues or list_open_issues)(repo) if listed else set()
         listed = {n: sha for n, sha in listed.items() if n in still}
-        if listed:
-            git("fetch", "--no-tags", remote, *map(claim_ref, listed))
+        while listed:
+            try:
+                git("fetch", "--no-tags", remote, *map(claim_ref, listed))
+                break
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                current = {n: sha for n, sha in read_claims(git, remote).items() if n in still}
+                if current == listed:
+                    raise
+                listed = current
         live.extend(dict(claim_fields(git, sha), repo=repo, issue=n) for n, sha in listed.items())
     return live
 
@@ -621,20 +629,23 @@ def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
 
     ref = claim_ref(issue)
     sha = commit(body)
-    cleanup = True
+    push_error = None
     try:
+        git("push", "--quiet", remote, f"{sha}:{ref}")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        push_error = e  # The read-back decides whether the push took effect.
+
+    cleanup = True
+    # All starts use one controller. Keep validation, admission and refusal cleanup under the same lock.
+    with host_lock("claim-admission"):
         try:
-            git("push", "--quiet", remote, f"{sha}:{ref}")
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            pass  # The read-back decides whether the push took effect.
-        held = read_claim(git, issue, remote)
-        if not held:
-            raise RuntimeError(f"#{issue}: claim push failed")
-        if held["sha"] != sha:
-            cleanup = False
-            raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
-        # All starts use one controller. Serialize the fresh scan and admission write across its processes.
-        with host_lock("claim-admission"):
+            held = read_claim(git, issue, remote)
+            if not held:
+                details = (getattr(push_error, "stderr", None) or str(push_error)).strip() if push_error else ""
+                raise RuntimeError(f"#{issue}: claim push failed" + (f": {details}" if details else "")) from push_error
+            if held["sha"] != sha:
+                cleanup = False
+                raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
             live = live_claims(git, open_issues)
             admitted = [c for c in live if c.get("admitted") is not False]
             provisional = sorted((c for c in live if c.get("admitted") is False),
@@ -657,14 +668,13 @@ def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
                 if git("ls-remote", remote, ref).split() != [accepted, ref]:
                     raise
             return dict(record, sha=accepted)
-    except Exception as exc:
-        if not cleanup:
+        except Exception as exc:
+            if cleanup:
+                try:
+                    release_claim(git, issue, sha, remote)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as release_error:
+                    exc.add_note(f"release {ref} {sha} pending: {release_error}")
             raise
-        try:
-            release_claim(git, issue, sha, remote)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as release_error:
-            exc.add_note(f"release {ref} {sha} pending: {release_error}")
-        raise
 
 
 def owned_claim(git, issue, sha, remote="origin", *, repo=None):

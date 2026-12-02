@@ -2509,6 +2509,38 @@ class LeaseWatchAcceptance(TestCase):
         self.assertEqual(f.dispatch, "ctx_restart")
         self.assertFalse(f.sent())
 
+    def test_needs_you_parks_a_legacy_note_without_card_or_pending_start(self):
+        f = self.fleet
+        f.tick()
+        f.ticket["stage"] = "Needs you"
+        note = {"to": f.dispatch, "subject": "#553: resume", "body": "Read the latest handoff."}
+        with f.db:
+            f.db.execute("INSERT OR REPLACE INTO watch VALUES (?,?,?)",
+                         ("run", f.terminal, json.dumps({"note": note})))
+        self.assertNotIn(("orchestration", "send"), f.tick(31))
+        raw, = f.db.execute("SELECT state FROM watch WHERE terminal=?", (f.terminal,)).fetchone()
+        self.assertEqual(json.loads(raw)["note"], note)
+
+    def test_unverifiable_screen_failure_is_visible_after_attention_was_recorded(self):
+        f = self.fleet
+        f.liveness = "unverifiable"
+        f.tick(31)
+        self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")])
+        f.ticket["stage"] = "Coding"
+        orca = f.orca
+
+        def screen_unavailable(*args):
+            if args[:2] == ("terminal", "read"):
+                raise sweep.OrcaError("screen read failed")
+            return orca(*args)
+
+        with patch.object(f, "orca", side_effect=screen_unavailable):
+            self.assertNotIn(self.start, f.tick())
+        self.assertFalse(f.sent())
+        actions = json.loads(f.lines[0].split(None, 1)[1])
+        self.assertIsInstance(actions, list)
+        self.assertIn({"issue": 553, "dispatch": f.dispatch, "screen unavailable": "screen read failed"}, actions)
+
     def test_needs_you_parks_preclaim_brief_without_reading_or_restarting_worker(self):
         f = self.fleet
         f.spec = f.spec.splitlines()[0]
@@ -2672,11 +2704,6 @@ class LeaseWatchAcceptance(TestCase):
                 expected = False if transcript == {"messages": []} else None
                 self.assertIs(sweep.grok_turn_observed("ctx_coder"), expected)
 
-
-suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
-                  for case in (SweepCleanPassAcceptance, LeaseWatchAcceptance))
-if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
-    sys.exit(1)
 
 # An expired lease on a live worker gets one nudge even if its screen changes.
 with TemporaryDirectory() as tmp:
@@ -3550,50 +3577,148 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert len(list((root / "research").glob("issue-762-*"))) == 1
     assert json.loads(args.holds.read_text())["research-pane"]["account"] == "grok-seat"
 
-# The deepening audit: one read-only session every three days while the cleanup Area is open, one file per
-# top-level src/ directory of hr-relay at origin/development; it opens no tickets.
-with TemporaryDirectory() as tmp, ExitStack() as stack:
-    root = Path(tmp)
-    sh = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
-    for name in ("hr-relay", "dot-agents"):
-        sh("init", "--quiet", "--bare", "-b", "development", f"julianthant/{name}.git")
-        sh("clone", "--quiet", f"julianthant/{name}.git", name)
-    for area in ("backend", "frontend"):
-        (root / "hr-relay/src" / area).mkdir(parents=True)
-        (root / "hr-relay/src" / area / "a.ts").write_text("x\n")
-    (root / "hr-relay/README.md").write_text("x\n")
-    sh("add", ".", cwd=root / "hr-relay")
-    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "src", cwd=root / "hr-relay")
-    sh("push", "--quiet", "origin", "HEAD:development", cwd=root / "hr-relay")
-    starts, open_areas = [], []
-    stack.enter_context(patch.object(sweep, "AUDIT_STAMP", root / "state/deepening.json"))
-    (root / "state").mkdir()
-    stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda: [{"area": a} for a in open_areas]))
-    stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "term_anchor"], "run_fleet")))
-    stack.enter_context(patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}))
-    stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=lambda cfg, role, issue, host, route, **kw: (
-        starts.append(dict(role=role, issue=issue, **kw)) or dict(dispatch="ctx_audit", route=route))))
-    output = stack.enter_context(redirect_stdout(io.StringIO()))
-    (root / "no-origin").mkdir()
-    sh("init", "--quiet", "no-origin")
-    checkouts = [root / "no-origin", root / "dot-agents", root / "hr-relay"]
-    open_areas[:] = ["Foundation"]
-    sweep.audit_tick(None, checkouts, NOW := 1_800_000_000)
-    check.assertEqual(starts, [])
-    check.assertIn("no open issue in Simplify the core", output.getvalue())
-    open_areas.append("Simplify the core")
-    sweep.audit_tick(None, checkouts, NOW)
-    check.assertEqual([(s["role"], s["issue"]) for s in starts], [("research", None)])
-    worker = starts[0]["worker_args"]
-    spec = worker[worker.index("--spec") + 1]
-    out = root / "state/deepening/2027-01-15"
-    check.assertTrue(out.is_dir())
-    check.assertIn(f"write {out}/<area>.md", spec)
-    check.assertIn("Areas: backend, frontend.", spec)
-    check.assertIn(f"read src/<area> and write {out}/<area>.md", spec)
-    check.assertIn("open no issues or tickets", spec)
-    check.assertEqual(worker[worker.index("--worktree") + 1], f"path:{root / 'hr-relay'}")
-    sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600 - 1)
-    check.assertEqual(len(starts), 1)
-    sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600)
-    check.assertEqual(len(starts), 2)
+class TicketRulesAcceptance(TestCase):
+    def fill_with_shared_paths(self, tmp, *, rival_live=False, ceiling=True, inventory_delay=False):
+        root = Path(tmp)
+        args = SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json")
+        first, second = [dict(base, number=n, branch=f"task/a/lane{n}", base="origin/main", agent=None)
+                         for n in (51, 52)]
+        fetched = False
+        operations = []
+        CLAIMS.clear()
+        self.addCleanup(CLAIMS.clear)
+
+        def git(*argv):
+            verb = argv[3]
+            operations.append(verb)
+            nonlocal fetched
+            if verb == "remote":
+                return "https://github.com/julianthant/hr-relay.git"
+            if verb == "for-each-ref":
+                return ""
+            if verb == "fetch":
+                fetched = True
+                return ""
+            if verb == "ls-remote":
+                return "abc refs/heads/main"
+            if verb == "rev-parse":
+                return "abc"
+            if verb == "ls-tree":
+                if not fetched:
+                    raise sweep.OrcaError("unknown origin/main")
+                return sweep.CEILINGS
+            if verb == "show":
+                return json.dumps({"files": {"src/a/long.ts": 2338} if ceiling else {}})
+            raise AssertionError(argv)
+
+        def scan(path, items, repo, emit, host, counts):
+            if rival_live or (51 in CLAIMS and not inventory_delay):
+                items[0].update(live=True, busy=True)
+            return set()
+
+        with (patch.object(sweep, "command", side_effect=git),
+              patch.object(sweep, "tickets", side_effect=lambda fresh=False: [dict(first), dict(second)]),
+              patch.object(sweep, "inventory", side_effect=scan),
+              patch.object(sweep, "supervisor", return_value=([], "own")),
+              patch.object(pick, "pick", return_value=(account, [])),
+              patch.object(sweep, "launch") as launch, redirect_stdout(io.StringIO())):
+            decisions = sweep.fill_tick(args)
+        return [call.args[1]["number"] for call in launch.call_args_list], decisions, operations
+
+    def test_refresh_refuses_shared_over_ceiling_file_before_second_claim(self):
+        for inventory_delay in (False, True):
+            with self.subTest(inventory_delay=inventory_delay), TemporaryDirectory() as tmp:
+                starts, decisions, _ = self.fill_with_shared_paths(tmp, inventory_delay=inventory_delay)
+                self.assertEqual(starts, [51])
+                self.assertEqual(decisions[52], "live #51 owns over-ceiling src/a/long.ts")
+                self.assertEqual(set(CLAIMS), {51})
+
+    def test_fetches_new_base_before_reading_size_guard(self):
+        with TemporaryDirectory() as tmp:
+            starts, _, operations = self.fill_with_shared_paths(tmp, rival_live=True, ceiling=False)
+        self.assertEqual(starts, [52])
+        self.assertLess(operations.index("fetch"), operations.index("ls-tree"))
+
+    def test_audit_uses_and_removes_detached_development_worktree(self):
+        # The deepening audit: one read-only session every three days while the cleanup Area is open, one file per
+        # top-level src/ directory of hr-relay at origin/development; it opens no tickets.
+        with TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            sh = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+            for name in ("hr-relay", "dot-agents"):
+                sh("init", "--quiet", "--bare", "-b", "development", f"julianthant/{name}.git")
+                sh("clone", "--quiet", f"julianthant/{name}.git", name)
+            for area in ("backend", "frontend"):
+                (root / "hr-relay/src" / area).mkdir(parents=True)
+                (root / "hr-relay/src" / area / "a.ts").write_text("x\n")
+            (root / "hr-relay/README.md").write_text("x\n")
+            sh("add", ".", cwd=root / "hr-relay")
+            sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "src", cwd=root / "hr-relay")
+            sh("push", "--quiet", "origin", "HEAD:development", cwd=root / "hr-relay")
+            (root / "hr-relay/README.md").write_text("local branch\n")
+            sh("checkout", "-b", "different", cwd=root / "hr-relay")
+            sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "local", cwd=root / "hr-relay")
+            starts, open_areas = [], []
+            worker_state = {"dispatch": {"id": "ctx_audit", "runId": "run_fleet", "status": "dispatched"},
+                            "projection": {"liveness": {"verdict": "live"}}}
+            stack.enter_context(patch.object(sweep, "inspect_worker", return_value=worker_state))
+            stack.enter_context(patch.object(sweep, "AUDIT_STAMP", root / "state/deepening.json"))
+            (root / "state").mkdir()
+            stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda: [{"area": a} for a in open_areas]))
+            stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "term_anchor"], "run_fleet")))
+            stack.enter_context(patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}))
+            def start(cfg, role, issue, host, route, **kw):
+                kw.get("before_start", lambda *_: None)(None, route, None)
+                starts.append(dict(role=role, issue=issue, **kw))
+                return dict(dispatch="ctx_audit", route=route)
+
+            start_mock = stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=start))
+            output = stack.enter_context(redirect_stdout(io.StringIO()))
+            (root / "no-origin").mkdir()
+            sh("init", "--quiet", "no-origin")
+            checkouts = [root / "no-origin", root / "dot-agents", root / "hr-relay"]
+            open_areas[:] = ["Foundation"]
+            sweep.audit_tick(None, checkouts, NOW := 1_800_000_000)
+            check.assertEqual(starts, [])
+            check.assertIn("no open issue in Simplify the core", output.getvalue())
+            open_areas.append("Simplify the core")
+            out = root / "state/deepening/2027-01-15"
+
+            def fenced(*args, **kw):
+                kw["before_start"](None, None, None)
+                raise sweep.RunSenderFenced("coordinator changed")
+
+            start_mock.side_effect = fenced
+            with self.assertRaises(sweep.RunSenderFenced):
+                sweep.audit_tick(None, checkouts, NOW)
+            self.assertEqual(list(out.iterdir()), [])
+            start_mock.side_effect = start
+            sweep.audit_tick(None, checkouts, NOW)
+            check.assertEqual([(s["role"], s["issue"]) for s in starts], [("research", None)])
+            worker = starts[0]["worker_args"]
+            spec = worker[worker.index("--spec") + 1]
+            check.assertTrue(out.is_dir())
+            check.assertIn(f"write {out}/<area>.md", spec)
+            check.assertIn("Areas: backend, frontend.", spec)
+            check.assertIn(f"read src/<area> and write {out}/<area>.md", spec)
+            check.assertIn("open no issues or tickets", spec)
+            path = Path(worker[worker.index("--worktree") + 1].removeprefix("path:"))
+            check.assertNotEqual(path, root / "hr-relay")
+            development_sha = sh("rev-parse", "origin/development", cwd=root / "hr-relay").stdout.decode().strip()
+            check.assertEqual(sh("rev-parse", "HEAD", cwd=path).stdout.decode().strip(), development_sha)
+            check.assertIn(development_sha, spec)
+            check.assertEqual(sh("branch", "--show-current", cwd=path).stdout, b"")
+            sweep.audit_tick(None, checkouts, NOW + 1)
+            check.assertTrue(path.exists())
+            worker_state["dispatch"]["status"] = "completed"
+            worker_state["projection"]["liveness"]["verdict"] = "exited"
+            sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600 - 1)
+            check.assertFalse(path.exists())
+            check.assertEqual(len(starts), 1)
+            sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600)
+            check.assertEqual(len(starts), 2)
+
+suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
+                  for case in (SweepCleanPassAcceptance, LeaseWatchAcceptance, TicketRulesAcceptance))
+if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+    sys.exit(1)

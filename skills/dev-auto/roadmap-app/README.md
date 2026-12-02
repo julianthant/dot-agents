@@ -57,10 +57,10 @@ plutil -replace StandardErrorPath -string "$backup/roadmap.log" "$serve"
 
 tick="$backup/new-dev-auto.plist"
 cp "$backup/com.relay.dev-auto.plist" "$tick"
-plutil -replace ProgramArguments.1 -string "$release/skills/dev-auto/scripts/tick.py" "$tick"
+plutil -replace ProgramArguments.1 -string "$release/skills/dev-auto/scripts/sweep.py" "$tick"
 ```
 
-Pause manual ticks and worker starts. Unload the three old jobs and take the
+Pause manual sweeps and worker starts. Unload the three old jobs and take the
 render plist out of the LaunchAgents directory so it stays unloaded after
 login. Keep the existing Run, anchor, account settings and state directory.
 
@@ -81,8 +81,8 @@ curl -fsS http://127.0.0.1:8790/status | jq -e 'all(.sources[]; .stale == false)
 curl -fsS "http://$(tailscale ip -4):8790/data.json" | jq -e '.githubFetchedAt != null'
 ```
 
-After the worker checks below pass, install the updated tick plist and resume
-manual operation. Check the next tick and the board before resuming worker starts.
+After the worker checks below pass, install the updated sweep plist and resume
+manual operation. Check the next sweep and the board before resuming worker starts.
 
 ```sh
 cp "$tick" "$agents/com.relay.dev-auto.plist"

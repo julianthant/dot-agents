@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, TextTestRunner, defaultTestLoader
 from unittest.mock import patch
 
-import tick
+import sweep
 
 URL = "https://github.com/julianthant/hr-relay/actions/runs/{}"
 SWEEP = 180  # launchd StartInterval
@@ -33,7 +33,7 @@ def harness(tmp):
         run, attempt = re.fullmatch(r"repos/julianthant/hr-relay/actions/runs/(\d+)/attempts/(\d+)", args[2]).groups()
         state.detail_reads.append((int(run), int(attempt)))
         if int(run) not in state.attempts:
-            raise tick.OrcaError("gh api failed: HTTP 404")
+            raise sweep.OrcaError("gh api failed: HTTP 404")
         return json.dumps(state.attempts[int(run)][int(attempt)])
 
     def runtime(*args):
@@ -61,19 +61,19 @@ def harness(tmp):
     def tick_once(now, dispatched=""):
         state.dispatched = dispatched
         output = io.StringIO()
-        with (patch.object(tick, "FULL_RUN_STAMP", root / "full-run.json"),
-              patch.object(tick.fleet_seat, "HOLDS", root / "holds.json"),
-              patch.object(tick.github_poller, "read", side_effect=read), patch.object(tick, "command", command),
-              patch.object(tick, "runtime", runtime),
-              patch.object(tick, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
-              patch.object(tick.fleet_seat, "start", side_effect=start),
-              patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
+        with (patch.object(sweep, "FULL_RUN_STAMP", root / "full-run.json"),
+              patch.object(sweep.fleet_seat, "HOLDS", root / "holds.json"),
+              patch.object(sweep.github_poller, "read", side_effect=read), patch.object(sweep, "command", command),
+              patch.object(sweep, "runtime", runtime),
+              patch.object(sweep, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
+              patch.object(sweep.fleet_seat, "start", side_effect=start),
+              patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}),
               redirect_stdout(output)):
             try:
-                tick.signal_tick(state.opts, root / "hr-relay")
-            except tick.OrcaError:
-                pass  # scheduled_tick logs a failed step and runs the next one
-            tick.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
+                sweep.signal_tick(state.opts, root / "hr-relay")
+            except sweep.OrcaError:
+                pass  # scheduled_sweep logs a failed step and runs the next one
+            sweep.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
         state.signal_log.extend(json.loads(line.partition(" ")[2])
                                 for line in output.getvalue().splitlines() if line.startswith("signal "))
 
@@ -104,8 +104,8 @@ with TemporaryDirectory() as tmp:
     assert len(h.starts) == 1, h.starts
     started = h.starts[0]
     assert started["role"] == "research" and started["issue"] is None and started["host"] == "local"
-    assert started["route"] == tuple(tick.fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
-    assert started["candidates"] == tick.fleet_seat.routes_for("loop_worker", started["route"])
+    assert started["route"] == tuple(sweep.fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    assert started["candidates"] == sweep.fleet_seat.routes_for("loop_worker", started["route"])
     assert started["worker_args"][:4] == ["--from", "term_anchor", "--run", "run_fleet"]
     assert started["worker_args"][-2:] == ["--worktree", "path:" + str(h.root / "hr-relay")]
     assert "signal" in spec_of(started) and "111 attempt 1" in spec_of(started) and "julianthant/hr-relay" in spec_of(started)
@@ -135,11 +135,11 @@ with TemporaryDirectory() as tmp:
     h = harness(tmp)
     h.tick(0, dispatched=URL.format(301))
     h.attempts[301] = {1: attempt("completed", "failure")}
-    h.fail = tick.fleet_seat.NoSeat(["busy"])
-    h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(302))
+    h.fail = sweep.fleet_seat.NoSeat(["busy"])
+    h.tick(sweep.FULL_RUN_SECONDS, dispatched=URL.format(302))
     assert [e["run"] for e in h.pending()] == [301, 302] and len(h.starts) == 1
     h.attempts[302] = {1: attempt("in_progress")}
-    h.tick(tick.FULL_RUN_SECONDS + SWEEP)
+    h.tick(sweep.FULL_RUN_SECONDS + SWEEP)
     assert len(h.starts) == 2 and "301 attempt 1" in spec_of(h.starts[1])
     assert [e["run"] for e in h.pending()] == [302]
 
@@ -162,10 +162,10 @@ with TemporaryDirectory() as tmp:
 with TemporaryDirectory() as tmp:
     h = harness(tmp)
     h.tick(0, dispatched=URL.format(601))
-    h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(602))
+    h.tick(sweep.FULL_RUN_SECONDS, dispatched=URL.format(602))
     h.attempts[602] = {1: attempt("completed", "failure")}
-    h.tick(tick.FULL_RUN_SECONDS + SWEEP)
-    h.tick(tick.FULL_RUN_SECONDS + 2 * SWEEP)
+    h.tick(sweep.FULL_RUN_SECONDS + SWEEP)
+    h.tick(sweep.FULL_RUN_SECONDS + 2 * SWEEP)
     assert len(h.starts) == 1 and "602 attempt 1" in spec_of(h.starts[0])
     assert [e["run"] for e in h.pending()] == [601]
 
@@ -195,7 +195,7 @@ assert re.search(r"(?s)stated coverage", skill) and "#1350" in skill
 
 class SignalStartRecovery(TestCase):
     def test_known_no_start_reconciles_before_retrying(self):
-        for error in (tick.fleet_seat.NoSeat(["busy"]), tick.StartNotApplied("refused")):
+        for error in (sweep.fleet_seat.NoSeat(["busy"]), sweep.StartNotApplied("refused")):
             with self.subTest(error=type(error).__name__), TemporaryDirectory() as tmp:
                 h = harness(tmp)
                 h.tick(0, dispatched=URL.format(701))
@@ -234,10 +234,10 @@ class SignalStartRecovery(TestCase):
                 h.tick(0, dispatched=URL.format(703))
                 h.attempts[703] = {1: attempt("completed", "failure")}
                 h.fail = subprocess.TimeoutExpired("orca", 900)
-                h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(704))
+                h.tick(sweep.FULL_RUN_SECONDS, dispatched=URL.format(704))
                 h.attempts[704] = {1: attempt("completed", "failure")}
                 h.malformed_reply = reply
-                h.tick(tick.FULL_RUN_SECONDS + SWEEP)
+                h.tick(sweep.FULL_RUN_SECONDS + SWEEP)
                 self.assertEqual(len(h.starts), 2)
                 self.assertIn("704 attempt 1", spec_of(h.starts[-1]))
                 self.assertEqual([entry["run"] for entry in h.pending()], [703])

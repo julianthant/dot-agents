@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: python3 test_seat.py
-      - run: python3 test_tick.py
+      - run: python3 test_sweep.py
       - run: python3 test_signal.py
       - run: python3 test_retro.py
       - run: python3 test_roadmap.py

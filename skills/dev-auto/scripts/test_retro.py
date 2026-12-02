@@ -1,5 +1,6 @@
 import argparse
 import io
+import json
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -18,7 +19,7 @@ class WeeklyRetro(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.starts, self.fail = [], None
+        self.starts, self.fail, self.config = [], None, {}
 
     def tick(self, now):
         def start(cfg, role, issue, host, route, **kw):
@@ -32,12 +33,21 @@ class WeeklyRetro(TestCase):
         with (patch.object(tick, "RETRO_STAMP", self.root / "retro.json"),
               patch.object(tick, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
               patch.object(tick.fleet_seat, "start", side_effect=start),
-              patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
+              patch.object(tick.fleet_seat.account_usage, "load_config", side_effect=self.load_config),
               redirect_stdout(io.StringIO())):
             try:
                 tick.retro_tick(opts, self.root / "hr-relay", now)
             except (tick.OrcaError, tick.fleet_seat.NoSeat):
                 pass  # scheduled_tick logs a failed step and runs the next one
+
+    def load_config(self):
+        if isinstance(self.config, BaseException):
+            raise self.config
+        return self.config
+
+    def spec(self, n):
+        args = self.starts[n]["worker_args"]
+        return args[args.index("--spec") + 1]
 
     def test_one_retro_worker_a_week(self):
         self.tick(NOW)
@@ -68,6 +78,37 @@ class WeeklyRetro(TestCase):
             self.tick(NOW)
         self.tick(NOW + 180)
         self.assertEqual(len(self.starts), 1)
+
+    def test_bad_config_fails_the_phase_and_keeps_the_week(self):
+        self.config = SystemExit("account x: agent sdk needs key_file")
+        # The harness swallows OrcaError; call retro_tick directly to see SystemExit become one.
+        with (patch.object(tick, "RETRO_STAMP", self.root / "retro.json"),
+              patch.object(tick.fleet_seat.account_usage, "load_config", side_effect=self.load_config),
+              redirect_stdout(io.StringIO()), self.assertRaisesRegex(tick.OrcaError, "retro account config")):
+            tick.retro_tick(argparse.Namespace(), self.root, NOW)
+        self.assertFalse((self.root / "retro.json").exists())
+        self.tick(NOW + 180)
+        self.config = {}
+        self.tick(NOW + 360)
+        self.assertEqual(len(self.starts), 1)
+
+    def test_supervisor_failure_keeps_the_week(self):
+        with (patch.object(tick, "RETRO_STAMP", self.root / "retro.json"),
+              patch.object(tick, "supervisor", side_effect=tick.OrcaError("no anchor")),
+              patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
+              redirect_stdout(io.StringIO()), self.assertRaises(tick.OrcaError)):
+            tick.retro_tick(argparse.Namespace(), self.root, NOW)
+        self.tick(NOW + 180)
+        self.assertEqual(len(self.starts), 1)
+
+    def test_previous_issue_reaches_the_next_brief(self):
+        self.tick(NOW)
+        self.assertIn("no previous retro issue", self.spec(0))
+        stamp = self.root / "retro.json"
+        stamp.write_text(json.dumps({**json.loads(stamp.read_text()), "issue": 91}))  # the worker records its issue
+        self.tick(NOW + 7 * DAY)
+        self.assertIn("previous retro issue is julianthant/dot-agents#91", self.spec(1))
+        self.assertEqual(json.loads(stamp.read_text())["issue"], 91)
 
 
 if not TextTestRunner().run(defaultTestLoader.loadTestsFromTestCase(WeeklyRetro)).wasSuccessful():

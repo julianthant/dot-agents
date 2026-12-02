@@ -3340,7 +3340,7 @@ def watch_pass(args, db, actions, errors, reads):
         if not attempt or attempt["id"] != w["dispatchId"] or attempt["status"] not in statuses:
             raise OrcaError("worker is no longer the current attempt of its Task")
 
-    def current_watch(w, original, ticket):
+    def current_watch(w, original, ticket, action="watch action"):
         fresh = watch_show(w, ticket["repo"] if ticket else "hr-relay")
         attempt, prior = fresh["dispatch"], original["dispatch"]
         resources = (fresh.get("terminalResource"), (fresh.get("projection") or {}).get("resource"))
@@ -3348,7 +3348,7 @@ def watch_pass(args, db, actions, errors, reads):
                 or watch_terminal(w, fresh) != watch_terminal(w, original)
                 or (fresh.get("worker") or {}).get("worktreeId") != (original.get("worker") or {}).get("worktreeId")
                 or any((resource or {}).get("ownerDispatchId") not in (None, w["dispatchId"]) for resource in resources)):
-            raise OrcaError("Dispatch evidence changed before watch action")
+            raise OrcaError(f"Dispatch identity changed before {action}")
         require_task_owner(w, (attempt["status"],))
         return fresh
 
@@ -3648,7 +3648,7 @@ def watch_pass(args, db, actions, errors, reads):
                         else original_spec + "\n\n" + note)
 
         def prepare(account, selected, reason):
-            fresh, missing = restart_evidence() if leased else (current_watch(w, show, ticket), False)
+            fresh, missing = restart_evidence() if leased else (current_watch(w, show, ticket, "restart"), False)
             attempt = fresh["dispatch"]
             original = show["dispatch"]
             owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
@@ -3683,9 +3683,10 @@ def watch_pass(args, db, actions, errors, reads):
                 # A vanished terminal cannot be closed, but its Dispatch still has to be fenced.
                 verb = "worker-abandon" if missing else "worker-stop"
                 stop = watch_host_call(host if missing else "local", "orchestration", verb, "--dispatch", dispatch, "--full")
-                if (stop.get("dispatchId"), stop.get("state"), stop.get("alreadySettled")) != (
-                        dispatch, "abandoned" if missing else "stopped", False
-                ) or stop.get("stale", None if missing else False) is not False:
+                expected_state = "abandoned" if missing else "stopped"
+                if (stop.get("dispatchId") != dispatch or stop.get("state") != expected_state
+                        or stop.get("alreadySettled") is not False
+                        or stop.get("stale", None if missing else False) is not False):
                     raise OrcaError("worker Dispatch was not fenced by this watch attempt")
                 require_task_owner(w, ("failed",))
                 actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})
@@ -3768,9 +3769,9 @@ def watch_pass(args, db, actions, errors, reads):
                 if p.get("leased"):
                     raise OrcaError("current Task attempt does not match the pending restart")
         if state.get("escalated") != "start":
-            if p.get("leased"):
-                original = {"dispatchId": p["dispatch"], "host": p["host"], "runId": run, "taskId": p["task"]}
-                observed = watch_show(original, p["repo"])
+            if p.get("task"):
+                original = {"dispatchId": p["dispatch"], "host": p.get("host", "local"), "runId": run, "taskId": p["task"]}
+                observed = watch_show(original, p.get("repo") or "hr-relay")
                 require_task_owner(original, (observed["dispatch"]["status"],))
             escalate(p["number"], "restart unconfirmed",
                      f"Inspect the restart of Dispatch {p['dispatch']} in Run {run}, then clear its watch row.")
@@ -3789,6 +3790,10 @@ def watch_pass(args, db, actions, errors, reads):
         if route[0] == "grok" and not turn_observed and not grok_turn_observed(new):
             grok_starting.add(p["task"])
             if state.get("escalated") != "turn":
+                attempt = inspect_worker(new)["dispatch"]
+                successor = {"dispatchId": new, "host": p.get("host", "local"), "runId": run, "taskId": attempt["taskId"]}
+                observed = watch_show(successor, p.get("repo") or "hr-relay")
+                require_task_owner(successor, (observed["dispatch"]["status"],))
                 escalate(number, "Grok restart unconfirmed", f"Orca has no observed turn for Dispatch {new}.")
                 stage(ticket, "Needs you")
                 state["escalated"] = "turn"

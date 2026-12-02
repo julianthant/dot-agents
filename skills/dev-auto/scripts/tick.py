@@ -3918,7 +3918,10 @@ def signal_tick(opts, checkout):
         try:
             if saved_title or entry.get("starting"):
                 actor, run = supervisor(opts)
-                reply = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")
+                try:
+                    reply = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")
+                except AttributeError as e:
+                    raise OrcaError("malformed signal task-list envelope") from e
                 tasks = reply.get("tasks") if isinstance(reply, dict) and not reply.get("truncated") else None
                 if not isinstance(tasks, list) or not all(
                         isinstance(task, dict) and isinstance(task.get("task_title"), str) for task in tasks):

@@ -40,6 +40,8 @@ def harness(tmp):
         assert args[:2] == ("orchestration", "task-list") and "--run" in args, args
         state.lookups.append(args)
         if state.malformed_reply is not None:
+            if isinstance(state.malformed_reply, Exception):
+                raise state.malformed_reply
             return state.malformed_reply
         return {"tasks": [{"task_title": title} for title in state.tasks]}
 
@@ -226,7 +228,7 @@ class SignalStartRecovery(TestCase):
 
     def test_malformed_task_list_keeps_later_runs_moving(self):
         for reply in ({"tasks": None}, {"tasks": [None]}, {"tasks": [{}]}, {"tasks": {}}, [],
-                      {"tasks": [], "truncated": True}):
+                      {"tasks": [], "truncated": True}, AttributeError("invalid envelope")):
             with self.subTest(reply=reply), TemporaryDirectory() as tmp:
                 h = harness(tmp)
                 h.tick(0, dispatched=URL.format(703))
@@ -239,7 +241,9 @@ class SignalStartRecovery(TestCase):
                 self.assertEqual(len(h.starts), 2)
                 self.assertIn("704 attempt 1", spec_of(h.starts[-1]))
                 self.assertEqual([entry["run"] for entry in h.pending()], [703])
-                self.assertIn({"run": 703, "reason": "malformed or incomplete signal task-list reply"}, h.signal_log)
+                reason = ("malformed signal task-list envelope" if isinstance(reply, AttributeError)
+                          else "malformed or incomplete signal task-list reply")
+                self.assertIn({"run": 703, "reason": reason}, h.signal_log)
 
     def test_reconciliation_uses_the_saved_title(self):
         with TemporaryDirectory() as tmp:

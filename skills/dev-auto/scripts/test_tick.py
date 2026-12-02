@@ -4684,18 +4684,38 @@ for target, expected in ((0, "ticket target reached"), (1, "no seat")):
             picker.assert_not_called()
 
 # The named seat can disappear after planning. The locked start picks the next seat and publishes the route it ran.
-with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
+with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp)
+    opts = SimpleNamespace(anchor="term_fallback", run="run", repo_paths=[root])
     planned = dict(base, number=57, base="origin/main", sha="sha", body="Tier: backend",
                    route=("codex", "gpt-6.2-sol", "high", None))
-    settings, edits = [], []
+    settings, edits, starts, sends, send_attempts = [], [], [], [], []
+    run_state = {"owner": opts.anchor}
+
+    def prepare(_, route):
+        run_state["owner"] = "term_fill"
+        settings.append(route)
+
     def rpc(*args):
+        if args[:2] == ("orchestration", "send"):
+            sender = option(args, "--from")
+            send_attempts.append(sender)
+            if sender == "term_watch":
+                run_state["owner"] = "term_replacement"
+            if sender != run_state["owner"]:
+                return {"ok": False, "error": {"code": "consumer_fenced", "message": "Nothing changed.",
+                                               "data": {"effectsApplied": False}}}
+            sends.append(sender)
+            return {"ok": True, "result": {"delivery": "queued"}}
         if args[:2] == ("orchestration", "worker-start"):
             assert args[args.index("--agent") + 1:args.index("--full")] == (
                 "claude", "--model", "claude-opus-5-5", "--effort", "medium")
             assert settings == [("claude", "claude-opus-5-5", "medium", None)]
-            return full_start("start", "term")
-        return {
+            starts.append(option(args, "--from"))
+            return {"ok": True, "result": full_start("start", "term")}
+        result = {
+            ("orchestration", "run-show"): {"run": {"id": "run", "coordinator_handle": run_state["owner"]}},
+            ("terminal", "list"): {"terminals": [{"handle": run_state["owner"]}], "truncated": False},
             ("worktree", "create"): {"worktree": {"id": "wt", "path": str(root), "branch": planned["branch"]}},
             ("orchestration", "task-create"): {"task": {"id": "task", "spec": option(args, "--spec") if "--spec" in args else None}},
             ("account", "list"): {"claude": {"activeAccountId": "seat"}},
@@ -4704,7 +4724,27 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
                 "dispatch": {"id": "start", "taskId": "task", "runId": "run", "assigneeHandle": "term"},
                 "worker": {"state": "ready", "worktreeId": "wt"}},
         }[args[:2]]
+        return {"ok": True, "result": result}
+
+    def watch_with_takeover(args, db):
+        actor, _ = tick.supervisor(args)
+        run_state["owner"] = "term_watch"
+        tick.runtime("orchestration", "send", *actor, "--to", "dispatch:coder",
+                     "--subject", "hand off now", "--body", "Please hand off.")
+
+    def fill_with_takeover(args, db):
+        tick.launch(db, root, planned, "local", args, root / "holds.json",
+                    fake_claim(None, "hr-relay", planned["number"], starter="tick"))
+
+    def run_command(args, **kwargs):
+        assert args[0] == tick.ORCA
+        response = rpc(*args[1:])
+        return subprocess.CompletedProcess(args, 0 if response["ok"] else 1, json.dumps(response), "")
+
+    command = tick.command
     def cmd(*args):
+        if args[0] == tick.ORCA:
+            return command(*args)
         if args[0] == "gh":
             edits.append(args)
             return ""
@@ -4712,13 +4752,24 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
             return planned["branch"]
         return "sha" if "rev-parse" in args else ""
     slots = Mock(side_effect=[(None, ["capacity full"]), (account, [])])
-    with (patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", rpc),
-          patch.object(tick, "command", cmd), patch.object(tick, "worker_settings", side_effect=lambda _, r: settings.append(r)),
-          patch.object(tick, "project_fields", return_value=("p", [("agent", None)], ("s", "waiting"))),
-          patch.object(pick, "pick", slots), patch.object(pick, "STATE", root),
-          patch.object(pick, "live_handles", return_value=set()), patch.object(pick.account_usage, "load_config", return_value={})):
-        tick.launch(db, root, planned, "local", SimpleNamespace(repo_path=root), root / "holds.json",
-                    fake_claim(None, "hr-relay", planned["number"], starter="tick"))
+    stack.enter_context(patch.dict(tick.os.environ, {}, clear=True))
+    stack.enter_context(patch.object(tick, "SNAPSHOT", root / "issues.json"))
+    stack.enter_context(patch.object(tick.subprocess, "run", side_effect=run_command))
+    stack.enter_context(patch.object(tick, "command", cmd))
+    stack.enter_context(patch.object(tick, "worker_settings", side_effect=prepare))
+    stack.enter_context(patch.object(tick, "project_fields", return_value=("p", [("agent", None)], ("s", "waiting"))))
+    stack.enter_context(patch.object(pick, "pick", slots))
+    stack.enter_context(patch.object(pick, "STATE", root))
+    stack.enter_context(patch.object(pick, "live_handles", return_value=set()))
+    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+    stack.enter_context(patch.object(tick, "watch_tick", side_effect=watch_with_takeover))
+    stack.enter_context(patch.object(tick, "fill_tick", side_effect=fill_with_takeover))
+    for phase in ("review_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick"):
+        stack.enter_context(patch.object(tick, phase))
+    output = stack.enter_context(redirect_stdout(io.StringIO()))
+    status = tick.scheduled_tick(opts)
+    assert (status, starts, sends, send_attempts) == (
+        0, ["term_fill"], ["term_replacement"], ["term_watch", "term_replacement"]), output.getvalue()
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
     assert edits[-1][-1].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")

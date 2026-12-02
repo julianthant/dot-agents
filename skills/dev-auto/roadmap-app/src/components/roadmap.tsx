@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
 
 export function IssueLink({ i, children, className }: { i: Issue; children?: ReactNode; className?: string }) {
-  return <a href={issueUrl(i.n)} {...ext} className={cn('hover:underline', className)}>{children ?? i.t}</a>
+  return <a href={issueUrl(i.n, i.repo)} {...ext} className={cn('hover:underline', className)}>{children ?? i.t}</a>
 }
 
 // One open ticket. Shape carries the state too: solid = moving, "!" = needs you, x = blocked, hollow = ready.
@@ -35,7 +35,7 @@ export function Legend({ className }: { className?: string }) {
 
 // The PR stage names its pull request and carries its checks on the dot.
 export function StageTrack({ m, i, compact }: { m: Model; i: Issue; compact?: boolean }) {
-  const cur = m.stageOf(i), you = m.needsYou(i), pr = i.now ? i.now.pr : m.prByIssue.get(i.n)
+  const cur = m.stageOf(i), you = m.needsYou(i), pr = cur === 3 ? i.now ? i.now.pr : m.prByIssue.get(i.n) : null
   const prDot = pr && (pr.checks === 'green' ? 'border-done bg-done ring-done-bg' : pr.checks === 'failing' ? 'border-blk bg-blk ring-3 ring-blk-bg' : 'border-run bg-run ring-3 ring-run-bg')
   return (
     <div className="inline-flex items-start" aria-label={`Stage ${pr && cur === 3 ? `PR ${pr.n}, checks ${pr.checks}` : STAGES[cur]}`} role="group">
@@ -56,9 +56,6 @@ export function StageTrack({ m, i, compact }: { m: Model; i: Issue; compact?: bo
     </div>
   )
 }
-
-const PHASE: Record<string, string> = { Coding: 'coding', 'CI running': 'waiting on CI', Reviewing: 'in review', Fixing: 'fixing', 'Needs you': 'waiting on you', 'Handed off': 'handed off', Merging: 'merging', Queued: 'queued' }
-export const phase = (i: Issue) => (i.agent ? PHASE[i.agent] ?? i.agent.toLowerCase() : 'working')
 
 export function Who({ i, inline }: { i: Issue; inline?: boolean }) {
   const ps = people(i.who)
@@ -105,7 +102,7 @@ function Details({ m, i }: { m: Model; i: Issue }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={k} />
         {fs && (i.kids > 0 ? <span className="text-xs text-muted-foreground">{i.kidsDone}/{i.kids} tickets done{fs.running ? ` · ${fs.running} in progress` : ''}</span> : <span className="text-xs text-muted-foreground">not ticketed yet</span>)}
-        {!fs && i.agent && <span className="text-xs text-muted-foreground">{phase(i)} · updated {ago(i.updated)} ago</span>}
+        {!fs && i.agentLabel && <span className="text-xs text-muted-foreground">{i.agentLabel} · updated {ago(i.updated)} ago</span>}
         {!fs && leaseTime && <span className="text-xs text-muted-foreground">Lease <time dateTime={leaseTime}>{ago(leaseTime)} ago</time></span>}
       </div>
       {inFlight && <StageTrack m={m} i={i} />}
@@ -160,9 +157,9 @@ export function StatusBadge({ kind }: { kind: Kind }) {
 // Stacked status bar: done, in progress, needs you, blocked, ready. Width = share of all items.
 export type Tally = { total: number; done: number; running: number; you: number; blocked: number; ready: number; remaining: number }
 export function StatusBar({ t, className }: { t: Tally; className?: string }) {
-  const seg = [['done', t.done, 'bg-done'], ['in progress', t.running, 'bg-run'], ['needs you', t.you, 'bg-you'], ['blocked', t.blocked, 'bg-blk/55'], ['ready', t.ready, 'bg-faint/50']] as const
+  const seg = [['done', t.done, 'bg-done'], ['in progress', t.running, 'bg-run'], ['waiting for the operator', t.you, 'bg-you'], ['blocked', t.blocked, 'bg-blk/55'], ['ready', t.ready, 'bg-faint/50']] as const
   return (
-    <div role="img" aria-label={`${t.done} of ${t.total} done, ${t.running} in progress, ${t.you} need you, ${t.blocked} blocked, ${t.ready} ready`}
+    <div role="img" aria-label={`${t.done} of ${t.total} done, ${t.running} in progress, ${t.you} waiting for the operator, ${t.blocked} blocked, ${t.ready} ready`}
       className={cn('flex h-2 w-full gap-px overflow-hidden rounded-full bg-muted', className)}>
       {seg.map(([k, n, c]) => n > 0 && <span key={k} className={c} style={{ flexGrow: n, flexBasis: 0, minWidth: 3 }} />)}
     </div>
@@ -202,7 +199,7 @@ export function Counts({ m }: { m: Model }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-sm">
       {c(m.inFlight.length, 'in flight')}
-      {c(m.inFlight.filter(m.needsYou).length, 'waiting on you', m.inFlight.some(m.needsYou) ? 'text-you' : undefined)}
+      {c(m.inFlight.filter(m.needsYou).length, 'waiting for the operator', m.inFlight.some(m.needsYou) ? 'text-you' : undefined)}
       {c(m.blockedTickets.length, 'blocked')}
       {c(m.readyTickets.length, 'ready')}
       <span className="h-5 w-px self-center bg-border" />
@@ -226,19 +223,22 @@ function NowWho({ i }: { i: Issue }) {
 
 function NowStatus({ m, i }: { m: Model; i: Issue }) {
   const kind = m.needsYou(i) ? 'you' : i.now?.warning ? 'blk' : i.now?.status === 'working' ? 'run' : 'ready'
-  return <><Dot kind={kind} />{i.now?.status}</>
+  const status = i.now?.status
+  const showStatus = status && (!i.agentLabel || (status !== 'working' && status.toLowerCase() !== i.agentLabel.toLowerCase()))
+  return <><Dot kind={kind} />{i.agentLabel}{showStatus && <>{i.agentLabel && ' · '}{status}</>}</>
 }
 
 export function NowTable({ m, track = true }: { m: Model; track?: boolean }) {
-  if (!m.inFlight.length) return <Empty>No tickets in flight.</Empty>
+  if (!m.workerRows.length) return <Empty>No tickets in flight.</Empty>
   return (
     <>
     <ul className="grid md:hidden">
-      {m.inFlight.map((i) => {
+      {m.workerRows.map((i) => {
         return (
-          <li key={i.n} className="grid gap-1.5 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
+          <li key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="grid gap-1.5 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
             <IssueLink i={i} className="font-semibold [overflow-wrap:anywhere]">{i.t}</IssueLink>
-            <div className="text-xs text-muted-foreground">#{i.n}{m.msOf(i) && ` · ${m.msOf(i)}`} · <NowStatus m={m} i={i} /> · {ago(i.updated)}</div>
+            <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n}{m.msOf(i) && ` · ${m.msOf(i)}`} · <NowStatus m={m} i={i} /> · {ago(i.updated)}</div>
+            {i.now?.step && <p className="text-sm [overflow-wrap:anywhere]">{i.now.step}</p>}
             <StageTrack m={m} i={i} compact />
             <NowWho i={i} />
           </li>
@@ -251,17 +251,17 @@ export function NowTable({ m, track = true }: { m: Model; track?: boolean }) {
         <TableHead className="h-8 text-[11.5px]">Who</TableHead><TableHead className="h-8 text-[11.5px]">Status</TableHead><TableHead className="h-8 text-right text-[11.5px]">Updated</TableHead>
       </TableRow></TableHeader>
       <TableBody>
-        {m.inFlight.map((i) => {
-          const parent = i.parent ? m.by.get(i.parent) : undefined
+        {m.workerRows.map((i) => {
+          const parent = i.parent && !i.repo ? m.by.get(i.parent) : undefined
           return (
-            <TableRow key={i.n} className="align-top hover:bg-transparent">
+            <TableRow key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="align-top hover:bg-transparent">
               <TableCell className="max-w-[340px] whitespace-normal py-2.5">
                 <IssueLink i={i} className="font-semibold">{i.t}</IssueLink>
-                <div className="text-xs text-muted-foreground">#{i.n}{parent && ` · ${parent.t}`}{m.msOf(i) && ` · ${m.msOf(i)}`}</div>
+                <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n}{parent && ` · ${parent.t}`}{m.msOf(i) && ` · ${m.msOf(i)}`}</div>
               </TableCell>
               <TableCell className="py-2.5">{track ? <StageTrack m={m} i={i} /> : <span className="font-medium">{STAGES[m.stageOf(i)]}</span>}</TableCell>
               <TableCell className="py-2.5 whitespace-normal"><NowWho i={i} /></TableCell>
-              <TableCell className="py-2.5 whitespace-normal"><NowStatus m={m} i={i} /></TableCell>
+              <TableCell className="max-w-[300px] py-2.5 whitespace-normal"><NowStatus m={m} i={i} />{i.now?.step && <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{i.now.step}</p>}</TableCell>
               <TableCell className="py-2.5 text-right text-xs text-muted-foreground">{ago(i.updated)}</TableCell>
             </TableRow>
           )

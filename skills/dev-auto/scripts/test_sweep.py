@@ -1148,10 +1148,16 @@ with TemporaryDirectory() as tmp:
     root = Path(tmp)
     from urllib.parse import unquote_plus
     poller = roadmap.github_poller.Poller()
+
+    def fixture_issue_nodes(state, *_, query=None, **__):
+        if getattr(query, "keywords", {}).get("repo") == "dot-agents":
+            return []
+        return RM_OPEN if state == "OPEN" else RM_CLOSED
+
     with (patch.object(roadmap, "STATE", root / "roadmap.json"),
           patch.object(sweep, "SNAPSHOT", root / "issues.json"),
           patch.object(sweep, "PROJECT_CACHE", root / "project.json"),
-          patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: RM_OPEN if state == "OPEN" else RM_CLOSED),
+          patch.object(sweep, "issue_nodes", side_effect=fixture_issue_nodes),
           patch.object(sweep, "issue_page", side_effect=lambda state, since=None, *_, **kw: {
               "nodes": [] if since else RM_CLOSED, "pageInfo": {"hasNextPage": False, "endCursor": None}}),
           patch.object(roadmap, "github_query", lambda _: rm_answer(["api", "graphql"])["data"]),
@@ -1171,7 +1177,9 @@ with TemporaryDirectory() as tmp:
 
 built.pop("generated")
 check.assertIsNotNone(built.pop("githubFetchedAt"))
+check.assertEqual(built.pop("agentIssues"), [])
 for card in built["issues"]:
+    check.assertEqual(card.pop("agentLabel"), {11: "Writing code", 10: "Waiting to start"}.get(card["n"]))
     live = card.pop("now")
     if card["n"] == 11:
         check.assertEqual((live["stage"], live["pr"]["n"]), (3, 21))
@@ -1189,11 +1197,14 @@ check.assertEqual(built, {**ROADMAP_BEFORE, "tick": None})
 # Project writes read IDs from the roadmap, including when its field options change.
 with TemporaryDirectory() as tmp:
     reads = []
+    edits = []
     fields = {"fields": [{"name": "Agent", "id": "f_agent"},
-                         {"name": "Agent state", "id": "f_stage", "options": [{"name": "Coding", "id": "o_coding"}]}]}
+                         {"name": "Agent state", "id": "f_stage", "options": [{"name": "Coding", "id": "o_coding"}]},
+                         {"name": "Step", "id": "f_step"}]}
 
     def gh(*a):
         if a[1:3] == ("project", "item-edit"):
+            edits.append(a[-3:])
             return "{}"
         raise AssertionError(a)
 
@@ -1208,7 +1219,8 @@ with TemporaryDirectory() as tmp:
         sweep.review_card(card, "Coding", "coder")
         check.assertEqual(reads, ["project", "project"])
         fields["fields"][1]["options"].append({"name": "Fixing", "id": "o_fixing"})
-        sweep.review_card(card, "Fixing", "coder")
+        sweep.review_card(card, "Fixing", "coder", "Fixing failing CI on a1b2c3d")
+        check.assertEqual(edits[-1], ("f_step", "--text", "Fixing failing CI on a1b2c3d"))
         check.assertEqual(reads, ["project", "project", "project"])
     # A failed edit drops the cache through command(), so the next edit refetches.
     cache = Path(tmp) / "project.json"
@@ -1771,7 +1783,7 @@ class Fleet:
         self.select_error = None  # selecting the coordinator's account fails
         self.stop_lost = False  # worker-stop applies, but its reply is lost
         self.active = "coord"
-        self.events, self.cards, self.now = [], [], 1_795_389_500
+        self.events, self.cards, self.steps, self.now = [], [], [], 1_795_389_500
         self.comments = []
         self.seat_routes = None
         self.head = "a" * 40
@@ -2040,7 +2052,11 @@ class Fleet:
                 return json.dumps({"ok": True, "result": reply})
             return self.git(*args)
 
-        record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
+        def record(ticket, stage, agent, step=None):
+            self.cards.append((stage, agent))
+            ticket.update(agent=agent)
+            if step:
+                self.steps.append(step)
         out = io.StringIO()
         with patch.object(sweep, "supervisor", return_value=([], "run")), patch.object(sweep, "runtime", self.orca), \
                 patch.object(sweep, "command", self.git), \
@@ -2542,6 +2558,7 @@ class LeaseWatchAcceptance(TestCase):
         f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
         self.assertNotIn(self.start, f.tick(30))
         self.assertIn(self.start, f.tick(1))
+        self.assertIn("A new coding session is continuing after the previous session stopped.", f.steps)
         self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
 
     def test_inventory_handle_that_is_still_present_parks_without_restart(self):
@@ -2574,6 +2591,7 @@ class LeaseWatchAcceptance(TestCase):
             f.db.execute("INSERT OR REPLACE INTO watch VALUES (?,?,?)",
                          ("run", f.terminal, json.dumps({"note": note})))
         self.assertNotIn(("orchestration", "send"), f.tick(31))
+        self.assertEqual(f.steps[-1], "Waiting for the operator to resolve this ticket before work resumes.")
         raw, = f.db.execute("SELECT state FROM watch WHERE terminal=?", (f.terminal,)).fetchone()
         self.assertEqual(json.loads(raw)["note"], note)
 

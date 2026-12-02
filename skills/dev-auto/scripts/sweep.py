@@ -123,6 +123,7 @@ ISSUE_FIELDS = """number title body state stateReason updatedAt issueType {name}
     stage:fieldValueByName(name:"Agent state"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     area:fieldValueByName(name:"Area"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     lease:fieldValueByName(name:"Lease"){... on ProjectV2ItemFieldNumberValue{number}}
+    step:fieldValueByName(name:"Step"){... on ProjectV2ItemFieldTextValue{text}}
   }}"""
 # Open issues keep creation order so an update mid-read cannot skip one; closed issues come newest first.
 ISSUES_QUERY = """query($endCursor:String,$states:IssueState!,$since:DateTime) {
@@ -376,7 +377,7 @@ def stale_snapshot():
     edit_snapshot(lambda old: {**old, "fetched": 0})
 
 
-CARD_KEYS = {"Status": "status", "Agent": "agent", "Agent state": "stage", "Area": "area", "Lease": "lease"}
+CARD_KEYS = {"Status": "status", "Agent": "agent", "Agent state": "stage", "Area": "area", "Lease": "lease", "Step": "step"}
 
 
 def write_through(args):
@@ -439,6 +440,7 @@ def tickets(fresh=False, *, rows=None):
         result.append({
             "number": i["number"], "title": i["title"], "item": card.get("id"), "body": body,
             "agent": (card.get("agent") or {}).get("text"), "stage": stage,
+            "step": (card.get("step") or {}).get("text"),
             "status": (card.get("status") or {}).get("name"), "kind": (i["issueType"] or {}).get("name"),
             "assigned": bool(i["assignees"]["totalCount"] or (card.get("agent") or {}).get("text")),
             "busy": bool(i["closedByPullRequestsReferences"]["totalCount"] or stage not in (None, "Queued")),
@@ -608,6 +610,8 @@ def _project_fields(meta):
         f = fields[key]
         value = next(o["id"] for o in f["options"] if o["name"] == option) if option else None
         edits.append([f["id"], value])
+    if step := fields.get("Step"):
+        edits.append([step["id"], None])
     stage = fields["Agent state"]
     needs_you = next(o["id"] for o in stage["options"] if o["name"] == "Needs you")
     return project, edits, (stage["id"], needs_you)
@@ -623,9 +627,11 @@ def publish_start(number, rec):
     if rec.get("fallback"):
         agent = card_agent(agent, False, rec["label"], tier)
     project, fields, _ = project_fields()
-    for field, value in fields:
-        command("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"],
-                "--field-id", field, *(("--single-select-option-id", value) if value else ("--text", agent)))
+    edit = ("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"], "--field-id")
+    for field, value in fields[:3]:
+        command(*edit, field, *(("--single-select-option-id", value) if value else ("--text", agent)))
+    if fields[3:]:
+        command(*edit, fields[3][0], "--text", "Starting research." if rec.get("research") else "Starting work on the ticket.")
     if repo := rec.get("repo"):
         if note := rec.get("fallback"):
             fleet_seat.comment_once(command, repo, number, note, rec["dispatch"])
@@ -1424,9 +1430,11 @@ def startup_needs_you(number, rec, actor, prompt):
             "--subject", f"#{number} waiting for operator input", "--body", json.dumps(notice, ensure_ascii=False),
             "--retry-request", derived_request(rec, "notice:" + prompt))
     if rec.get("stage") != "Needs you":
-        project, _, (field, option) = project_fields()
-        command("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"],
-                "--field-id", field, "--single-select-option-id", option)
+        project, fields, (field, option) = project_fields()
+        edit = ("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"], "--field-id")
+        command(*edit, field, "--single-select-option-id", option)
+        if fields[3:]:
+            command(*edit, fields[3][0], "--text", "Waiting for the operator to answer the worker's startup prompt.")
         rec["stage"] = "Needs you"
     post_overlap_note(number, rec)
     log("waiting for operator input", notice)
@@ -1604,13 +1612,16 @@ def seat_wait(ticket, role, reasons, supervisor_for_wait, now):
     fleet_seat.wait_for_seat(command, issue_slug(ticket), ticket["number"], role, reasons, now, notify)
 
 
-def review_card(ticket, stage, agent):
+def review_card(ticket, stage, agent, step=None):
     def ids(meta):
         fields = meta["fields"]
         options = {o["name"]: o["id"] for o in fields["Agent state"]["options"]}
-        return meta["id"], fields["Agent"]["id"], fields["Agent state"]["id"], options[stage]
-    project, agent_field, stage_field, option = with_project(ids)
-    for field, flag, value in ((agent_field, "--text", agent), (stage_field, "--single-select-option-id", option)):
+        return meta["id"], fields["Agent"]["id"], fields["Agent state"]["id"], options[stage], fields.get("Step")
+    project, agent_field, stage_field, option, step_field = with_project(ids)
+    edits = [(agent_field, "--text", agent), (stage_field, "--single-select-option-id", option)]
+    if step and step_field:
+        edits.append((step_field["id"], "--text", step))
+    for field, flag, value in edits:
         command("gh", "project", "item-edit", "--project-id", project, "--id", ticket["item"],
                 "--field-id", field, flag, value)
 
@@ -1837,7 +1848,7 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
         log("seat restore pending", {"issue": number, "host": host, "reason": error})
     if ticket.get("item"):
         agent = card_agent(ticket.get("agent"), True, receipt["label"], receipt["route"])
-        review_card(ticket, "Reviewing", agent)
+        review_card(ticket, "Reviewing", agent, "Reviewing the changes after CI passed.")
     fleet_seat.clear_wait(repo, number, "reviewer")
 
 
@@ -2117,7 +2128,7 @@ def close_tick(args, db):
     trees = runtime("worktree", "list", "--repo", "path:" + str(repo), "--limit", "10000")
     if trees["truncated"]:
         raise OrcaError("incomplete Orca worktree inventory")
-    project, (_, (stage, _), (agent, _)), (_, needs_you) = project_fields()
+    project, (_, (stage, _), (agent, _), *step_fields), (_, needs_you) = project_fields()
     db.execute("CREATE TABLE IF NOT EXISTS sweep_cleanup (run TEXT, repo TEXT, issue INTEGER,"
                " workspace TEXT, claim TEXT, contained_head TEXT, PRIMARY KEY(run,repo,issue))")
     if "contained_head" not in {row[1] for row in db.execute("PRAGMA table_info(sweep_cleanup)")}:
@@ -2182,6 +2193,8 @@ def close_tick(args, db):
             note_swept_close(issue_repo, number)
             command(*edit, agent, "--clear")
             command(*edit, stage, "--clear")
+            if step_fields:
+                command(*edit, step_fields[0][0], "--text", "Finished cleaning up after the ticket closed.")
             with db:
                 db.execute("DELETE FROM sweep_cleanup WHERE run=? AND repo=? AND issue=?", key)
             log("closed", {"issue": number, "branch": branch, "head": sha})
@@ -2189,6 +2202,8 @@ def close_tick(args, db):
             log("Needs you", {"issue": number, "reason": str(e)})
             if ticket["stage"] != "Needs you":
                 command(*edit, stage, "--single-select-option-id", needs_you)
+            if step_fields:
+                command(*edit, step_fields[0][0], "--text", "Waiting for the operator to resolve a cleanup problem.")
             failures.append(number)
     if failures:
         raise OrcaError("cleanup incomplete for " + ", ".join(f"#{n}" for n in failures))
@@ -2412,16 +2427,21 @@ def watch_pass(args, db, actions, errors, reads):
         runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
                 "--subject", f"#{number}: {subject}" if number else subject, "--body", body)
 
-    def stage(ticket, name, agent=None):
-        if ticket and ticket.get("item") and (ticket["stage"] != name or agent):
-            review_card(ticket, name, agent or ticket["agent"] or "")
+    def stage(ticket, name, agent=None, *, step):
+        if ticket and ticket.get("item") and (ticket["stage"] != name or agent or ticket.get("step") != step):
+            review_card(ticket, name, agent or ticket["agent"] or "", step)
             ticket["stage"] = name
+            ticket["step"] = step
 
     parked = set()
 
     def park(ticket, dispatch, reason):
         if dispatch not in parked:
             parked.add(dispatch)
+            if reason != "Needs you":
+                stage(ticket, ticket["stage"], step="Work is paused because the worker's role could not be verified.")
+            elif not ticket.get("step"):
+                stage(ticket, "Needs you", step="Waiting for the operator to resolve this ticket before work resumes.")
             actions.append({"issue": ticket["number"], "dispatch": dispatch, "parked": reason})
 
     def expired(ticket, state, *, after_nudge=False):
@@ -2487,7 +2507,7 @@ def watch_pass(args, db, actions, errors, reads):
                 "--subject", f"#{ticket['number']}: {reason}",
                 "--body", f"Dispatch {dispatch} needs attention after its Lease expired.",
                 "--retry-request", request)
-        stage(ticket, "Needs you")
+        stage(ticket, "Needs you", step="Waiting for the operator to check on the unresponsive worker.")
         state["lease_attention"] = reason
         save(terminal, state)
         actions.append({"issue": ticket["number"], "dispatch": dispatch, "reported": reason})
@@ -2664,7 +2684,7 @@ def watch_pass(args, db, actions, errors, reads):
             if state.get("escalated") != "account":
                 restart_evidence()
                 escalate(number, "limit account unknown", f"Dispatch {dispatch} must restart ({why}), but no hold records its account.")
-                stage(ticket, "Needs you")
+                stage(ticket, "Needs you", step="Waiting for the operator to identify the account before restarting the worker.")
                 state["escalated"] = "account"
                 save(terminal, state)
             return
@@ -2690,13 +2710,13 @@ def watch_pass(args, db, actions, errors, reads):
                                     f"Needs you. The {role} stopped again at branch HEAD `{head}`.",
                                     f"lease-restart/{slug}/{number}/{role}/{head}")
             require_task_owner(w, (show["dispatch"]["status"],))
-            stage(ticket, "Needs you")
+            stage(ticket, "Needs you", step="Waiting for the operator after the worker stopped twice at the same commit.")
             actions.append({"issue": number, "dispatch": dispatch, "reported": "restart limit"})
             return
         state["pending"] = {"why": why, "crash": crash}
         if not crash:
             state.setdefault("previous_stage", phase(ticket, state, role))
-            stage(ticket, "Handed off")
+            stage(ticket, "Handed off", step="Waiting for a new session to continue from the handoff.")
         save(terminal, state)
         launch = (((show["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
         route = fleet_seat.effective_route(launch)
@@ -2876,7 +2896,7 @@ def watch_pass(args, db, actions, errors, reads):
                 require_task_owner(original, (observed["dispatch"]["status"],))
             escalate(p["number"], "restart unconfirmed",
                      f"Inspect the restart of Dispatch {p['dispatch']} in Run {run}, then clear its watch row.")
-            stage(card_for(p["number"], p.get("repo")), "Needs you")
+            stage(card_for(p["number"], p.get("repo")), "Needs you", step="Waiting for the operator to confirm the worker restarted.")
             state["escalated"] = "start"
             save(terminal, state)
             actions.append({"issue": p["number"], "dispatch": p["dispatch"], "reported": "start"})
@@ -2903,7 +2923,7 @@ def watch_pass(args, db, actions, errors, reads):
                 raise OrcaError(f"Grok turn evidence for Dispatch {new} is unavailable")
             if not observed:
                 escalate(number, "Grok restart unconfirmed", f"Orca has no observed turn for Dispatch {new}.")
-                stage(ticket, "Needs you")
+                stage(ticket, "Needs you", step="Waiting for the operator to confirm the new worker session is responding.")
                 state["escalated"] = "turn"
                 save(terminal, state)
                 return
@@ -2915,8 +2935,10 @@ def watch_pass(args, db, actions, errors, reads):
         if "note" in row and role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
             row["note"]["claim_issue"] = number
         if ticket:
+            activity = "review" if role == "reviewer" else "coding"
             row["card"] = {"number": number, "stage": phase(ticket, state, role),
                            "agent": card_agent(ticket["agent"], role == "reviewer", p["label"], route if p.get("fallback") else None),
+                           "step": f"A new {activity} session is continuing after the previous session stopped.",
                            "role": role, "fallback": p.get("fallback"), "dispatch": new, "repo": p["repo"]}
         with db:
             db.execute("DELETE FROM watch WHERE run=? AND terminal=?", (run, terminal))
@@ -2994,7 +3016,7 @@ def watch_pass(args, db, actions, errors, reads):
         if row.get("card"):
             card = row["card"]
             ticket = card_for(card["number"], card.get("repo"))
-            stage(ticket, card["stage"], card["agent"])
+            stage(ticket, card["stage"], card["agent"], step=card.get("step", "A new session is continuing the work."))
             if ticket and card.get("role"):
                 repo = issue_slug(ticket)
                 if note := card.get("fallback"):
@@ -3232,7 +3254,7 @@ def watch_pass(args, db, actions, errors, reads):
                 lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
                 continue
             if pending and not hit:
-                stage(ticket, phase(ticket, state, role))
+                stage(ticket, phase(ticket, state, role), step="The worker is responding again and continuing the work.")
                 for key in ("pending", "previous_stage"):
                     state.pop(key, None)
                 save(terminal, state)
@@ -3252,7 +3274,7 @@ def watch_pass(args, db, actions, errors, reads):
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
                     state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role))
-                    stage(ticket, "Handed off")
+                    stage(ticket, "Handed off", step="The worker is preparing a handoff for a new session.")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})
             else:

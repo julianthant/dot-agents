@@ -8,7 +8,7 @@ import { useRoadmapData } from '@/lib/use-data'
 // Now, the grid and the milestone cards at full width; below lg they split into tabs.
 function Cockpit({ m }: { m: Model }) {
   const now = (
-    <Panel id="h-now" title="Now" meta={`${m.inFlight.length} in flight`} right={m.inFlight.some(m.needsYou) && <span className="inline-flex items-center gap-1.5 text-you"><span className="size-[7px] rounded-full bg-you" />{m.inFlight.filter(m.needsYou).length} waiting on you</span>}>
+    <Panel id="h-now" title="Now" meta={`${m.workerRows.length} in flight`} right={m.workerRows.some(m.needsYou) && <span className="inline-flex items-center gap-1.5 text-you"><span className="size-[7px] rounded-full bg-you" />{m.workerRows.filter(m.needsYou).length} waiting for the operator</span>}>
       <NowTable m={m} />
     </Panel>
   )

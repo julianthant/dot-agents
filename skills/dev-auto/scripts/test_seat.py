@@ -769,14 +769,30 @@ with TemporaryDirectory() as temp:
             assert pick.main([*coder, "--claim", held["sha"], "--replaces", "done-dispatch",
                               "--retry-request", held["request"]]) == 1
         assert "drop --retry-of and --retry-request" in err.getvalue()
+        custom = "Continue the work from the progress file.\nKeep the existing scope.\n"
+        spec_file = root / "brief.txt"
+        spec_file.write_text(custom)
+        assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
+        reviewer = ["start", "--role", "reviewer", "--issue", "58", "--host", "local",
+                    "--route", "codex/gpt-6.2-sol/high"]
+        with patch("sys.stdin", io.StringIO(custom)):
+            assert pick.main([*reviewer, "--spec-file", "-"]) == 0
     replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
-    assert [k["request"] for k in starts] == [
+    assert len(starts) == 6, starts
+    assert [k["request"] for k in starts[:4]] == [
         held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
-    assert [k["replaces"] for k in starts[2:]] == ["done-dispatch"] * 2
-    for launch in starts[2:]:
+    assert [k["replaces"] for k in starts[2:4]] == ["done-dispatch"] * 2
+    for launch in starts[2:4]:
         brief = launch["worker_args"][launch["worker_args"].index("--spec") + 1]
-        assert brief.splitlines()[0] == "Role: load the worker skill."
+        assert brief.splitlines()[:2] == ["/goal Implement julianthant/hr-relay#58.", "Role: load the worker skill."]
         assert pick.last_spec_line(brief) == line
+    for launch, goal, skill, ending in (
+        (starts[4], "/goal Implement julianthant/hr-relay#58.", "worker", f"\n{line}\n"),
+        (starts[5], "/goal Review julianthant/hr-relay#58 and return the verdict.", "reviewer", ""),
+    ):
+        args = launch["worker_args"]
+        assert "--spec-file" not in args
+        assert args[args.index("--spec") + 1] == f"{goal}\nRole: load the {skill} skill.\n{custom}{ending}"
     # A checkout of another repository cannot claim for this one.
     with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
         pick.checkout_git(root / "relay", "dot-agents")

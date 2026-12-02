@@ -20,19 +20,23 @@ the Run. Mail it with no `--to` for a question, a park or a stop.
 
 ## Start
 
-0. Check your claim. Your brief ends with `Claim: julianthant/<repo> refs/claims/<n> <sha>`. Run
+0. If the brief has a `/goal <objective>` line, set that objective before starting work.
+   Use Codex's `create_goal` or Claude's session `SetGoal` tool, and confirm it is active with
+   `get_goal` or `GetGoal`, respectively. Reuse the same goal if it is already active.
+   If you cannot activate it, report the blocker before starting work.
+1. Check your claim. Your brief ends with `Claim: julianthant/<repo> refs/claims/<n> <sha>`. Run
    `git ls-remote https://github.com/julianthant/<repo>.git refs/claims/<n>`; if its first field
    is not that SHA, send `worker_done --outcome failed` with subject `claim mismatch` and stop:
    another starter holds the ticket.
-1. Read the issue from the roadmap's `GET /issues?number=<n>` and check that `stale` is false; for
+2. Read the issue from the roadmap's `GET /issues?number=<n>` and check that `stale` is false; for
    a repository the roadmap doesn't serve, use `gh issue view <n> --repo <owner/repo>`. Note its
    `Owned paths`, `Branch`, `Checks`, `Gate`, `Skills` and `Reviewer` lines.
-2. Read the repository's AGENTS.md, the nearest module instructions and the skills the issue names.
-3. If `.work/progress-<n>.md` exists, a session before you stopped: continue from its next step,
+3. Read the repository's AGENTS.md, the nearest module instructions and the skills the issue names.
+4. If `.work/progress-<n>.md` exists, a session before you stopped: continue from its next step,
    SHA, FIX round and phase instead of starting over, and read the handoff whose absolute path it
    records. Read the card's `Agent state`; if it differs from the recorded phase, set it to that
    phase.
-4. On a fresh start only (no progress file), set the card to **Coding** (see Card).
+5. On a fresh start only (no progress file), set the card to **Coding** (see Card).
 
 ## Progress
 

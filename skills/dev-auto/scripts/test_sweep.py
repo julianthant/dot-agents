@@ -2004,9 +2004,10 @@ class Fleet:
                                 status="dispatched" if live else "completed", liveness="live" if live else "exited",
                                 screen=screen, follow_of=follow_of, task_listed=task_listed)
 
-    def checkpoint_failure(self):
+    def checkpoint_failure(self, body="", *, subject=""):
         self.status, self.state, self.liveness = "failed", "failed", "exited"
-        self.failure = json.dumps({"provenance": "worker_report", "outcome": "failed", "reportPath": "/wt/.handoff-553.md"})
+        self.failure = json.dumps({"provenance": "worker_report", "outcome": "failed",
+                                   "reportPath": "/wt/.handoff-553.md", "subject": subject, "body": body})
 
     def follow_worker(self, dispatch):
         """Orca's worker record for a follow-up, omitted while it has none."""
@@ -2818,6 +2819,34 @@ with TemporaryDirectory() as tmp:
     assert json.loads(f.holds.read_text())["term_restart"]["host"] == f.host
     assert f.cards[-1][0] == "Coding" and "newest handoff" in f.notes[0]
 
+# Confirmed usage limits can rotate accounts repeatedly at the same branch HEAD.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    start = ("orchestration", "worker-start")
+    assert start in f.tick()
+    assert json.loads(f.holds.read_text())["term_restart"]["account"] == "x2"
+
+    f.next_start = ("ctx_restart2", "term_restart2")
+    f.seats, f.screen = ["x2", "x3"], CODEX_AT_LIMIT
+    assert start in f.tick(), f.lines
+    assert json.loads(f.holds.read_text())["term_restart2"]["account"] == "x3"
+    assert not f.db.execute("SELECT 1 FROM watch_restarts").fetchone()
+    assert not f.comments and f.cards[-1][0] == "Coding"
+
+# A checkpoint's incidental mention of limits does not bypass the same-HEAD guard.
+for subject, detail in (("", "No usage limit was reached."),
+                        ("Limit reached.", "The CI retry limit was reached.")):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        start = ("orchestration", "worker-start")
+        f.checkpoint_failure(detail, subject=subject)
+        assert start in f.tick()
+
+        f.next_start = ("ctx_restart2", "term_restart2")
+        f.checkpoint_failure(detail, subject=subject)
+        assert start not in f.tick(), f.lines
+        assert f.cards[-1][0] == "Needs you" and "restart limit" in f.lines[0]
+
 # A reboot death is retried once per branch head, even across Dispatches.
 for progressed in (False, True):
     with TemporaryDirectory() as tmp:
@@ -2837,6 +2866,7 @@ for progressed in (False, True):
         assert len(f.comments) == (0 if progressed else 1)
         if not progressed:
             assert f.cards[-1][0] == "Needs you"
+            assert "restart limit" in f.lines[0]
             f.tick(31)
             assert len(f.comments) == 1
 

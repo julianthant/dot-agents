@@ -695,7 +695,7 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
 
 # All tickets share a Project Area. Host capacity admits eleven disjoint claims while a fresh T3
 # conflict blocks the second owner of an oversized file, including a conflict created in this fill.
-for shared in (False, True):
+for shared, inventory_delay in ((False, False), (True, False), (True, True)):
     with TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         real_origins(root)
@@ -710,7 +710,7 @@ for shared in (False, True):
         def inventory(path, items, repo, emit, host, counts):
             counts[host] = len(starts)
             for t in items:
-                if t["number"] in starts:
+                if not inventory_delay and t["number"] in starts:
                     t["live"] = True
             return set()
         stack.enter_context(patch.object(sweep, "inventory", side_effect=inventory))

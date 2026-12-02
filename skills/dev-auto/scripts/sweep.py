@@ -430,8 +430,9 @@ def over_ceiling(repo_path, ref, paths):
     return {f for f in json.loads(git("show", f"{ref}:{CEILINGS}"))["files"] if overlap([f], paths)}
 
 
-def oversized_overlap(repo_path, ticket, issues):
-    rivals = [other for other in issues if other.get("live") and other["number"] != ticket["number"]
+def oversized_overlap(repo_path, ticket, issues, pending):
+    rivals = [other for other in issues if (other.get("live") or other["number"] in pending)
+              and other["number"] != ticket["number"]
               and overlap(other["paths"], ticket["paths"])]
     if not rivals:
         return []
@@ -769,7 +770,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
         elif not t.get("live"):
-            t["skip"].extend(oversized_overlap(repo_path, t, issues))
+            t["skip"].extend(oversized_overlap(repo_path, t, issues, pending))
 
     def seat(ticket, extra, state=snapshot, *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
@@ -835,7 +836,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
             if not candidate or not candidate[1] or candidate[1]["id"] != acct["id"] or candidate[1].get("host", "local") != host or any(
                 candidate[0].get(k) != ticket.get(k) for k in ("branch", "base", "route", "paths", "item", "research")):
                 raise OrcaError(f"#{n} readiness or seat changed")
-            if overlaps := oversized_overlap(repo_path, candidate[0], current):
+            if overlaps := oversized_overlap(repo_path, candidate[0], current, pending):
                 decisions[n] = overlaps[0]
                 emit("skip", {"issue": n, "reason": overlaps[0]})
                 continue

@@ -2537,8 +2537,9 @@ class LeaseWatchAcceptance(TestCase):
         with patch.object(f, "orca", side_effect=screen_unavailable):
             self.assertNotIn(self.start, f.tick())
         self.assertFalse(f.sent())
-        self.assertIn({"issue": 553, "dispatch": f.dispatch, "screen unavailable": "screen read failed"},
-                      json.loads(f.lines[0].split(None, 1)[1]))
+        actions = json.loads(f.lines[0].split(None, 1)[1])
+        self.assertIsInstance(actions, list)
+        self.assertIn({"issue": 553, "dispatch": f.dispatch, "screen unavailable": "screen read failed"}, actions)
 
     def test_needs_you_parks_preclaim_brief_without_reading_or_restarting_worker(self):
         f = self.fleet
@@ -3671,7 +3672,7 @@ class TicketRulesAcceptance(TestCase):
                 starts.append(dict(role=role, issue=issue, **kw))
                 return dict(dispatch="ctx_audit", route=route)
 
-            stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=start))
+            start_mock = stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=start))
             output = stack.enter_context(redirect_stdout(io.StringIO()))
             (root / "no-origin").mkdir()
             sh("init", "--quiet", "no-origin")
@@ -3681,11 +3682,21 @@ class TicketRulesAcceptance(TestCase):
             check.assertEqual(starts, [])
             check.assertIn("no open issue in Simplify the core", output.getvalue())
             open_areas.append("Simplify the core")
+            out = root / "state/deepening/2027-01-15"
+
+            def fenced(*args, **kw):
+                kw["before_start"](None, None, None)
+                raise sweep.RunSenderFenced("coordinator changed")
+
+            start_mock.side_effect = fenced
+            with self.assertRaises(sweep.RunSenderFenced):
+                sweep.audit_tick(None, checkouts, NOW)
+            self.assertEqual(list(out.iterdir()), [])
+            start_mock.side_effect = start
             sweep.audit_tick(None, checkouts, NOW)
             check.assertEqual([(s["role"], s["issue"]) for s in starts], [("research", None)])
             worker = starts[0]["worker_args"]
             spec = worker[worker.index("--spec") + 1]
-            out = root / "state/deepening/2027-01-15"
             check.assertTrue(out.is_dir())
             check.assertIn(f"write {out}/<area>.md", spec)
             check.assertIn("Areas: backend, frontend.", spec)
@@ -3693,8 +3704,9 @@ class TicketRulesAcceptance(TestCase):
             check.assertIn("open no issues or tickets", spec)
             path = Path(worker[worker.index("--worktree") + 1].removeprefix("path:"))
             check.assertNotEqual(path, root / "hr-relay")
-            check.assertEqual(sh("rev-parse", "HEAD", cwd=path).stdout,
-                              sh("rev-parse", "origin/development", cwd=root / "hr-relay").stdout)
+            development_sha = sh("rev-parse", "origin/development", cwd=root / "hr-relay").stdout.decode().strip()
+            check.assertEqual(sh("rev-parse", "HEAD", cwd=path).stdout.decode().strip(), development_sha)
+            check.assertIn(development_sha, spec)
             check.assertEqual(sh("branch", "--show-current", cwd=path).stdout, b"")
             sweep.audit_tick(None, checkouts, NOW + 1)
             check.assertTrue(path.exists())

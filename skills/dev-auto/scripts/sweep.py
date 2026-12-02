@@ -3476,7 +3476,8 @@ def audit_tick(opts, checkouts, now=None):
         cfg = fleet_seat.account_usage.load_config()
     except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
         raise OrcaError(f"audit account config: {e}") from None
-    spec = (f"/goal Write deepening candidates for each area of hr-relay at origin/development. Load the codebase-design "
+    spec = (f"/goal Write deepening candidates for each area of hr-relay from the checked-out commit {sha} "
+            "of origin/development. Load the codebase-design "
             "skill and use its vocabulary (module, interface, depth, seam, adapter). For each area below, read src/<area> and "
             f"write {out}/<area>.md, listing deepening candidates, largest files "
             f"first, each with its file and line count and the interface you would propose. Areas: {', '.join(areas)}. "
@@ -3500,7 +3501,7 @@ def audit_tick(opts, checkouts, now=None):
             candidates=fleet_seat.routes_for("loop_worker", route), before_start=prepare,
             worker_args=[*actor, "--task-title", title, "--spec", spec, "--worktree", "path:" + path])
     except Exception as e:
-        if not attempting or isinstance(e, StartNotApplied):
+        if not attempting or isinstance(e, (StartNotApplied, RunSenderFenced)):
             if (Path(path) / ".git").is_file():
                 checkout_git("local", checkout, "worktree", "remove", path)
             else:

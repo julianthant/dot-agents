@@ -39,9 +39,11 @@ assert x("plus", plus, M, [M, M, M], 0, 0) is None
 assert x("plus", plus, H, [M, M, M], 0, 0) == "capacity 3 + 2 over 4"
 assert x("plus", plus, M, [], 95, 0).startswith("5-hour 95%")
 # Operator 2026-11-28: Codex runs any effort until 100% weekly, one worker per account from one_ticket on.
-assert x("plus", plus, H, [], 0, 98) is None
+assert x("plus", plus, H, [], 0, 89) is None
 assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
-assert x("plus", plus, M, [M], 0, 90) == "weekly 90%: one worker until the weekly limit"
+# #89: at 10% weekly left or under, the Codex CLI swaps gpt-6.2-sol for GPT-6-Luna and the worker stalls.
+assert x("plus", plus, H, [], 0, 90) == "weekly 90%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
+assert x("plus", plus, M, [M], 0, 98) == "weekly 98%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, "gpt-6.2-luna:low", [], 0, 0).startswith("no weight")
 # Pro Lite runs one gpt-6.2-astra reviewer at a time and no coders, whatever its weekly (operator 2026-12-01).
 A = "gpt-6.2-astra:medium"
@@ -534,13 +536,24 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
         if live:
             assert "3 of 3 sessions" in receipt["fallback"], receipt
 
-# Manual reviews prefer recorded models and use the card to seed a legacy ticket's history.
-for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
+# #89: a manual reviewer avoids only models recorded at a coder's green report. A fill start's review row,
+# the card's Agent text and the Coder: line all name Opus here, yet none of them excludes it.
+import sqlite3
+import tick
+for recorded in (False, True):
     with TemporaryDirectory() as temp:
         root = Path(temp)
-        body = "Coder: codex / gpt-6.2-sol / high\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
+        body = "Coder: claude / claude-opus-5-5 / medium\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
         item = {"id": "card", "project": {"id": "project"},
                 "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
+        with sqlite3.connect(root / "starts.sqlite") as db, patch.object(tick, "record_hold"):
+            tick.record_fill_worker(db, 57, {"run": "run", "dispatch": "ctx", "terminal": "pane", "label": "seat",
+                                             "holds": "holds.json", "repo": "julianthant/hr-relay",
+                                             "route": ("claude", "claude-opus-5-5", "medium", None)}, "/tree")
+            if recorded:
+                with db:
+                    tick.remember_coder_models(db, "julianthant/hr-relay", 57, None, "claude-opus-5-5")
+        expected = ("codex", "gpt-6.2-astra", "medium") if recorded else ("claude", "claude-opus-5-5", "medium")
         edits = []
         def gh(*args):
             if args[:3] == ("gh", "issue", "view"):
@@ -553,27 +566,23 @@ for manual_coder, expected in ((False, "gpt-6.2-astra"), (True, "gpt-6.2-sol")):
         def launch(*args, **kwargs):
             if args[:2] == ("account", "list"):
                 return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
-            if args[:2] == ("orchestration", "task-list"):
-                return CLAIMED(57, "coder")
-            task = args[args.index("--task") + 1]
-            assert args[args.index("--model") + 1] == ("gpt-6.2-astra" if task == "coder" else expected), args
-            return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
+            if args[:2] == ("orchestration", "run-current"):
+                return {"runId": "run"}
+            assert args[args.index("--model") + 1] == expected[1], args
+            return {"dispatchId": "review", "effects": [{"kind": "terminal", "role": "agent", "id": "term-review"}]}
 
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch("tick.runtime", side_effect=launch),
               patch("tick.command", side_effect=gh), patch("tick.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
               patch.object(pick.account_usage, "load_config", return_value={}),
               patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
-              patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
-            if manual_coder:
-                assert pick.main(["start", "--role", "coder", "--issue", "57", "--claim", "c1", "--host", "local",
-                                  "--route", "codex/gpt-6.2-astra/medium", "--task", "coder"]) == 0
             assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
                               "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
-        assert json.loads(output.getvalue().splitlines()[-1])["route"] == [
-            "codex", expected, "xhigh" if manual_coder else "medium"]
-        assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
+        assert json.loads(output.getvalue().splitlines()[-1])["route"] == list(expected)
+        assert bool(edits) == recorded, edits
+        if recorded:
+            assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
 
 # A configured wait stops at that point even if a later entry would have capacity.
 with TemporaryDirectory() as temp:

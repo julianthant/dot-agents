@@ -19,7 +19,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import datetime
-from functools import cached_property
+from functools import cache, cached_property
 import hashlib
 import inspect
 import shlex
@@ -659,7 +659,7 @@ def tickets(fresh=False, *, rows=None):
             "blocked": bool(i["subIssues"]["totalCount"] or blockers), "blockers": blockers,
             "score": sum(b["state"] == "OPEN" for b in nodes(i["blocking"])),
             "route": coder_route(body), "paths": [] if research else owned_paths(body), "branch": branch,
-            "base": base, "research": research,
+            "base": base, "research": research, "area": (card.get("area") or {}).get("name"),
             "repo": "dot-agents" if dot else "hr-relay",
         })
     return result
@@ -679,6 +679,7 @@ def overlap(left, right):
 
 
 def fill_plan(tickets, seat, issue=None, owed=lambda: ()):
+    """Readiness and a seat per ticket. The Area rule and total cap are admission, which `seat.claim` alone decides."""
     held = []
     branches = set()
     for t in sorted(tickets, key=lambda t: (-t["score"], t["number"])):
@@ -693,6 +694,7 @@ def fill_plan(tickets, seat, issue=None, owed=lambda: ()):
         reason = next((reason for condition, reason in (
             (t["later"] or t.get("stage") == "Needs you", "needs operator"),
             (t["blocked"], f"blocked by {blockers}" if blockers else "has subtasks"),
+            (t.get("claimed"), "claimed"),
             (t["assigned"] or t["busy"] or t["status"] == "In Progress", "active work"),
             (not t["route"], "needs operator (missing coder route)"),
             (t["status"] != "Todo", "status is not Todo"),
@@ -746,20 +748,17 @@ def overlap_note(ticket, issues):
                 "If the PRs conflict, the PR that merges second resolves the conflict.\n\n" + "\n".join(matches))
 
 
-def post_overlap_note(db, number, rec):
+def post_overlap_note(number, rec):
     note = rec.get("overlap_note")
     if not note:
         return
     # The marker also covers a GitHub reply lost after the comment was created.
-    marker = "<!-- dev-auto-overlap-" + hashlib.sha256(rec["task"].encode()).hexdigest() + " -->"
+    marker = "<!-- dev-auto-overlap-" + hashlib.sha256(rec["claim"].encode()).hexdigest() + " -->"
     repo = f"{OWNER}/hr-relay"
     comments = command("gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments",
                        "--jq", f'.[] | select(.body | contains("{marker}")) | .id')
     if not comments.strip():
         command("gh", "issue", "comment", str(number), "-R", repo, "--body", f"{note}\n\n{marker}")
-    del rec["overlap_note"]
-    with db:
-        db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
 
 
 def runtime(*args, pin_local=True):
@@ -769,15 +768,6 @@ def runtime(*args, pin_local=True):
     if response.get("ok") is not True:
         raise OrcaError(str(response.get("error")))
     return response["result"]
-
-
-def reserve(db, number, receipt):
-    db.execute("CREATE TABLE IF NOT EXISTS starts (issue INTEGER PRIMARY KEY, receipt TEXT)")
-    try:
-        with db:
-            db.execute("INSERT INTO starts VALUES (?, ?)", (number, json.dumps(receipt)))
-    except sqlite3.IntegrityError as e:
-        raise OrcaError(f"issue #{number} already reserved") from e
 
 
 def project_meta():
@@ -807,21 +797,20 @@ def _project_fields(meta):
 record_hold = fleet_seat.record_hold
 
 
-def publish_start(db, number, rec):
+def publish_start(number, rec):
     tier = rec["route"]
     role = "research" if rec.get("research") else "coder"
     agent = f"{role} {tier[1]} {tier[2]}" + ("+advisor" if tier[3] else "") + " @" + rec["label"]
     if rec.get("fallback"):
         agent = card_agent(agent, False, rec["label"], tier)
-    for field, value in rec["fields"]:
-        command("gh", "project", "item-edit", "--project-id", rec["project"], "--id", rec["item"],
+    project, fields, _ = project_fields()
+    for field, value in fields:
+        command("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"],
                 "--field-id", field, *(("--single-select-option-id", value) if value else ("--text", agent)))
     if repo := rec.get("repo"):
         if note := rec.get("fallback"):
             fleet_seat.comment_once(command, repo, number, note, rec["dispatch"])
         fleet_seat.clear_wait(repo, number, role)
-    with db:
-        db.execute("UPDATE starts SET receipt='done' WHERE issue=?", (number,))
 
 
 def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
@@ -848,11 +837,25 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
         matches = [t for t in repo_issues if t["branch"] == branch or t["number"] == linked]
         for t in matches:
             t["occupied"] = True
+            t["tree"] = tree
             if tree["id"] in agents:
                 t["busy"] = t["live"] = True
         if not matches and tree["id"] in agents:
             emit("skip", {"branch": branch, "reason": "live worktree has no matching open issue with owned paths"})
     return {t["handle"] for t in terms["terminals"]}
+
+
+def base_sha(host, path, ticket):
+    """Fetch the ticket's base on the execution host; refuse when its task branch already exists on origin."""
+    ref = "refs/heads/" + ticket["base"].removeprefix("origin/")
+    wanted = ["refs/heads/" + ticket["branch"]] if ticket["branch"] else []
+    git = command if host == "local" else lambda *args: fleet_seat.account_usage.remote_output(host, path, args)
+    git("git", "-C", str(path), "fetch", "--no-tags", "origin", ref + ":refs/remotes/" + ticket["base"])
+    latest_refs = git("git", "-C", str(path), "ls-remote", "--heads", "origin", ref, *wanted)
+    sha = git("git", "-C", str(path), "rev-parse", "--verify", ticket["base"]).strip()
+    if latest_refs.split() != [sha, ref]:
+        raise OrcaError(f"#{ticket['number']} base changed or task branch already exists on origin")
+    return sha
 
 
 def fill_tick(args, db, *, issues=None, heads=None, emit=log):
@@ -862,51 +865,22 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
     if not m:
         raise OrcaError("target checkout must belong to julianthant/hr-relay or julianthant/dot-agents")
     repo = m[1]
-    previous = {}
-    if db and db.execute("SELECT name FROM sqlite_master WHERE name='starts'").fetchone():
-        previous = dict(db.execute("SELECT issue,receipt FROM starts"))
-        for n, receipt in previous.items():
-            if receipt == "done":
-                continue
-            try:
-                if receipt is None:
-                    raise OrcaError("legacy reservation without a receipt")
-                if args.dry_run:
-                    raise OrcaError("pending reservation (dry-run)")
-                rec = json.loads(receipt)
-                if not isinstance(rec, dict):
-                    raise ValueError("invalid reservation receipt")
-                if rec.get("not_applied"):
-                    drop_unapplied(db, n, rec)
-                elif "task" in rec:
-                    actor, run = supervisor(args)
-                    if rec["run"] != run:
-                        raise OrcaError(f"reconcile from its owning Run {rec['run']}")
-                    reconcile_start(db, n, rec, actor, getattr(args, "workers", None))
-                else:
-                    record_hold(rec)
-                    publish_start(db, n, rec)
-            except (OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-                emit("pending", {"issue": n, "reason": str(e)})
-        previous = dict(db.execute("SELECT issue,receipt FROM starts"))
+    claim_git = lambda *a: command("git", "-C", str(repo_path), *a)
+    # Snapshot tickets are hr-relay issues, whatever repository their code is in: their claims live there.
+    claim_remote = fleet_seat.claim_remote(claim_git, "hr-relay")
+    claims = fleet_seat.read_claims(claim_git, claim_remote)
+    open_issues = cache(fleet_seat.list_open_issues)
 
-    pending = {}
-    for number, receipt in previous.items():
-        if receipt != "done":
-            try:
-                rec = json.loads(receipt or "{}")
-                pending[number] = rec if isinstance(rec, dict) else {}
-            except ValueError:
-                pending[number] = {}
+    def mark_claimed(items):
+        for t in items:
+            if t["number"] in claims:
+                t["claimed"] = True
+        return items
 
-    def mark_pending(issues):
-        for t in issues:
-            if t["number"] in pending:
-                t["busy"] = True
-        return issues
-
-    issues = mark_pending([dict(t) for t in (tickets() if issues is None else issues) if t["repo"] == repo])
+    everything = [dict(t) for t in (tickets() if issues is None else issues)]
+    issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()
+    cap = cfg.get("total_target_tickets", fleet_seat.TOTAL_TICKETS)
     wsl = "Juzzark-WSL"
     targets = {"local": cfg.get("local_target_tickets", float("inf"))}
     paths = {"local": repo_path}
@@ -929,19 +903,46 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
         return live, counts, time.time()
 
     snapshot = scan(issues)
+    holds_path = (args.holds or fleet_seat.HOLDS).resolve()
+    # A claim this Run's fill made whose card has no Agent yet is a start still to confirm: resume it.
+    pending = {}
+    for t in issues:
+        n = t["number"]
+        if n not in claims or t.get("agent") or args.dry_run or (args.issue and n != args.issue):
+            continue
+        try:
+            held = fleet_seat.read_claim(claim_git, n, claim_remote)
+            if not held or held.get("starter") != "tick" or held.get("issue") != n:
+                continue
+            host = held.get("host", "local")
+            pending[n] = held
+            actor, run = supervisor(args)
+            if held.get("run") != run:
+                raise OrcaError(f"reconcile from its owning Run {held.get('run')}")
+            path = paths.get(host)
+            if not path:  # the start's host no longer takes new tickets; its worktree is still found there
+                path = Path(fleet_seat.account_usage.host_checkout(host, repo))
+                inventory(path, [t], repo, emit, host, {})
+            t = dict(t, overlap_note=overlap_note(t, issues))
+            if t.get("research") and (found := sorted(research_root().glob(f"issue-{n}-*"), key=os.path.getmtime)):
+                t["tree"] = {"path": str(found[-1])}
+            if not t.get("tree"):
+                t["sha"] = base_sha(host, path, t)
+            launch(db, path, t, host, args, holds_path, held, reserved=reservations(holds_path, pending, snapshot, n))
+        except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
+            emit("pending", {"issue": n, "reason": str(e)})
+
     refs = set(command("git", "-C", str(repo_path), "for-each-ref", "--format=%(refname:short)",
                        "refs/heads", "refs/remotes/origin").splitlines())
     repo_heads = (github_state("heads") if heads is None else heads)[repo]
     for t in issues:
         t["skip"] = []
-        if t["number"] in previous:
-            t["skip"].append("reserved or completed")
         if t["branch"] in refs or "origin/" + (t["branch"] or "") in refs or t["branch"] in repo_heads:
             t["skip"].append("task branch exists")
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
-    holds_path = (args.holds or fleet_seat.HOLDS).resolve()
-    def seat(ticket, extra, state=snapshot, reservations=pending.copy(), *, local_only=False):
+
+    def seat(ticket, extra, state=snapshot, *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
         available = {}
         now = state[2]
@@ -951,14 +952,10 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             handles = state[0][host]
             planned = [h for h in extra if h["host"] == host]
             held = [h for handle, h in all_holds.items() if handle in handles and h["host"] == host]
-            reserved = [rec for rec in reservations.values() if rec.get("host", "local") == host
-                        and rec.get("route") and rec.get("account")]
-            missing = sum(rec.get("terminal") not in handles for rec in reserved)
-            if state[1].get(host, 0) + len(planned) + missing >= targets[host]:
+            reserved = [rec for rec in reservations(holds_path, pending, state) if rec["host"] == host]
+            if state[1].get(host, 0) + len(planned) + len(reserved) >= targets[host]:
                 continue
             for rec in reserved:
-                if rec.get("terminal") in handles and rec["terminal"] in all_holds:
-                    continue
                 agent, model, effort = rec["route"][:3]
                 held.append(dict(account=rec["account"], agent=agent, model=model, effort=effort))
             available[host] = held + planned
@@ -999,12 +996,12 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             base=ticket["base"], host=host, agent=route[0], model=route[1], effort=route[2], advisor=route[3], account=acct["label"]))
         if not args.dry_run:
             # Refresh GitHub, ownership and the picker immediately before committing to side effects.
-            current = mark_pending([t for t in tickets(fresh=True) if t["repo"] == repo])
+            current = mark_claimed([t for t in tickets(fresh=True) if t["repo"] == repo])
             latest = scan(current)
             if host not in targets:
                 decisions[n] = "host unavailable"
                 continue
-            candidate = next(fill_plan(current, lambda r, extra, **opts: seat(r, extra, latest, pending, **opts),
+            candidate = next(fill_plan(current, lambda r, extra, **opts: seat(r, extra, latest, **opts),
                                        n, owed), None)
             # A failed WSL usage refresh can hide its seat while the Mac can still take other tickets.
             if candidate and candidate[2] in ("no seat", "ticket target reached", "coordinator account restore pending"):
@@ -1016,32 +1013,43 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             if not candidate or not candidate[1] or candidate[1]["id"] != acct["id"] or candidate[1].get("host", "local") != host or any(
                 candidate[0].get(k) != ticket.get(k) for k in ("branch", "base", "route", "paths", "item", "research")):
                 raise OrcaError(f"#{n} readiness or seat changed")
-            ref = "refs/heads/" + ticket["base"].removeprefix("origin/")
-            wanted = ["refs/heads/" + ticket["branch"]] if ticket["branch"] else []
-            path = paths[host]
-            git = command if host == "local" else lambda *args: fleet_seat.account_usage.remote_output(host, path, args)
-            git("git", "-C", str(path), "fetch", "--no-tags", "origin",
-                    ref + ":refs/remotes/" + ticket["base"])
-            latest_refs = git("git", "-C", str(path), "ls-remote", "--heads", "origin", ref, *wanted)
-            sha = git("git", "-C", str(path), "rev-parse", "--verify", ticket["base"]).strip()
-            if latest_refs.split() != [sha, ref]:
-                raise OrcaError(f"#{n} base changed or task branch already exists on origin")
+            sha = base_sha(host, paths[host], ticket)
+            _, run = supervisor(args)
             try:
-                launch(db, path, dict(candidate[0], sha=sha, overlap_note=overlap_note(ticket, current)),
-                       acct, args, holds_path)
+                held = fleet_seat.claim(claim_git, "hr-relay", n, area=ticket.get("area"), cap=cap,
+                                        open_issues=open_issues, starter="tick", run=run, host=host)
+            except fleet_seat.ClaimTaken as e:
+                # Another starter holds the ticket, or admission refused it: start nothing, write nothing, send nothing.
+                decisions[n] = str(e) if isinstance(e, fleet_seat.ClaimRefused) else "claimed"
+                emit("skip", {"issue": n, "reason": str(e)})
+                continue
+            claims[n] = held["sha"]
+            pending[n] = held
+            try:
+                launch(db, paths[host], dict(candidate[0], sha=sha, overlap_note=overlap_note(ticket, current)),
+                       host, args, holds_path, held, reserved=reservations(holds_path, pending, latest, n))
+            except Unclaimed:
+                del claims[n], pending[n]
+                raise
             except (OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-                if not db or not db.execute("SELECT name FROM sqlite_master WHERE name='starts'").fetchone():
-                    raise
-                row = db.execute("SELECT receipt FROM starts WHERE issue=?", (n,)).fetchone()
-                if not row or row[0] == "done":
-                    raise
-                pending[n] = json.loads(row[0])
                 emit("pending", {"issue": n, "reason": str(e)})
                 continue
         count += 1
     if not count:
         emit("fill", "no eligible start")
     return decisions
+
+
+def reservations(holds_path, pending, state, number=None):
+    """Seats that pending claims of this fill hold: recorded start requests whose worker is not live."""
+    requests = fleet_seat.account_usage.load_json(holds_path.with_name("seat-requests.json")) or {}
+    found = []
+    for n, held in pending.items():
+        rec = requests.get(held["request"])
+        if n == number or not rec or rec.get("terminal") in state[0].get(rec["host"], ()):
+            continue
+        found.append(rec)
+    return found
 
 
 def require_pane_less(run):
@@ -1220,11 +1228,10 @@ start_identity = fleet_seat.start_identity
 
 
 def owed_restores(db):
-    """Coordinator Codex accounts that fill, review or watch records still owe. While one is owed the active
+    """Coordinator Codex accounts that review or watch records still owe. While one is owed the active
     Codex account may be a worker seat, so another Codex selection would record that seat as the coordinator's."""
     owed = {}
-    for table, key, value in (("starts", "issue", "receipt"), ("reviews", "run || ':' || issue", "state"),
-                              ("watch", "run || ':' || terminal", "state")):
+    for table, key, value in (("reviews", "run || ':' || issue", "state"), ("watch", "run || ':' || terminal", "state")):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
             continue
         for k, raw in db.execute(f"SELECT {key},{value} FROM {table}"):
@@ -1242,8 +1249,13 @@ def restore_coordinator(prior):
         fleet_seat.restore("local", "codex", prior, runtime)
 
 
-def launch(db, repo_path, t, acct, args, holds_path):
-    project, fields, waiting_field = project_fields()
+class Unclaimed(OrcaError):
+    """A start failed before any worker-start was sent: the prepared worktree and Task are undone, the claim released."""
+
+
+def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
+    """Start the claimed ticket's worker, or confirm the start a lost reply left behind: every Orca write carries a
+    request id derived from the claim, so repeating the call replays it instead of starting a second worker."""
     number, route = t["number"], t["route"]
     research = t.get("research", False)
     role = "research" if research else "coder"
@@ -1255,12 +1267,9 @@ def launch(db, repo_path, t, acct, args, holds_path):
                 "with the report or its location to the coordinating Run. Report a failed outcome if you cannot finish.")
     else:
         spec = (HERE.parent / "references/coder-spec.md").read_text().format(**t)
+        spec += f"\n{fleet_seat.claim_line('hr-relay', number, claim['sha'])}\n"
     actor, run = supervisor(args)
-    if db.execute("SELECT name FROM sqlite_master WHERE name='starts'").fetchone() and db.execute(
-            "SELECT 1 FROM starts WHERE issue=?", (number,)).fetchone():
-        raise OrcaError(f"issue #{number} already reserved")
     import account_usage
-    host = acct.get("host", "local")
     remote = host != "local"
     if route[0] in fleet_seat.SLOT_AGENTS and not fleet_seat.mac_host(host):
         raise OrcaError(f"{route[0]} requires the local Mac")
@@ -1269,7 +1278,12 @@ def launch(db, repo_path, t, acct, args, holds_path):
     git = command if not remote else lambda *args: account_usage.remote_output(host, repo_path, args)
     tree_command = runtime if not remote else lambda *args: account_usage.host_orca(host, *args)
     branch = t["branch"]
-    if research:
+    wt = t.get("tree")
+    created = not wt
+    existing_refs = set()
+    if wt:
+        path = Path(wt["path"])
+    elif research:
         folder = research_root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = Path(tempfile.mkdtemp(prefix=f"issue-{number}-", dir=folder))
@@ -1281,9 +1295,13 @@ def launch(db, repo_path, t, acct, args, holds_path):
                      "--branch", branch, "--base-branch", t["base"], "--no-parent", "--setup", "skip")["worktree"]
         path = Path(wt["path"])
     settings_change = task = None
-    reserved = False
+    # A recorded request means an earlier attempt sent worker-start, whose worker may be running: until that start
+    # is reconciled, a failure keeps the claim, the Task and the worktree.
+    resumed = claim["request"] in (fleet_seat.account_usage.load_json(holds_path.with_name("seat-requests.json")) or {})
 
     def rollback(e):
+        if resumed:
+            raise OrcaError(f"#{number} claimed: resumed start for Task {task} pending, worktree {path} kept: {e}") from e
         left = ""
         if task:
             try:
@@ -1292,7 +1310,9 @@ def launch(db, repo_path, t, acct, args, holds_path):
                 left = f"; inspect uncancelled Task {task} ({cancel_error})"
         tree = f"rolled back worktree {path}"
         try:
-            if research:
+            if not created:
+                tree = f"kept worktree {path}"
+            elif research:
                 if (path / ".git").is_file():
                     git("git", "-C", str(repo_path), "worktree", "remove", str(path))
                 else:
@@ -1305,29 +1325,26 @@ def launch(db, repo_path, t, acct, args, holds_path):
         except (OSError, OrcaError, ValueError, subprocess.TimeoutExpired) as cleanup_error:
             log("prelaunch cleanup", {"issue": number, "worktree": str(path), "reason": str(cleanup_error)})
             tree = f"inspect prepared worktree {path}"
-        if reserved:
-            with db:
-                db.execute("DELETE FROM starts WHERE issue=?", (number,))
-        raise OrcaError(f"#{number}: {e}{left}; {tree}") from e
+        release_claim(args, number, claim)
+        raise Unclaimed(f"#{number}: {e}{left}; {tree}") from e
 
     try:
-        if research:
+        if research and created:
             git("git", "-C", str(repo_path), "worktree", "add", "--detach", str(path), t["sha"])
+        if research:
             wt = tree_command("worktree", "show", "--worktree", "path:" + str(path))["worktree"]
-            if Path(wt["path"]).resolve() != path or wt.get("isMainWorktree"):
+            if Path(wt["path"]).resolve() != path.resolve() or wt.get("isMainWorktree"):
                 raise OrcaError("Orca selected a different research worktree")
         actual_branch = git("git", "-C", str(path), "branch", "--show-current").strip()
         if (wt["branch"] or "").removeprefix("refs/heads/") != (branch or "") or actual_branch != (branch or ""):
             raise OrcaError("created worktree does not match the requested branch state")
-        if git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
+        if created and git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
             raise OrcaError("created worktree has a different base commit")
-        reserve(db, number, {"not_applied": True})
-        reserved = True
         task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} {role}",
-                       "--spec", spec, "--full")["task"]["id"]
-        rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path),
-                   route=route, project=project, item=t["item"], fields=fields, time=int(time.time()),
-                   holds=str(holds_path), waiting_field=waiting_field, research=research)
+                       "--spec", spec, "--full", "--retry-request", derived_request(claim, "task"))["task"]["id"]
+        rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path), item=t["item"],
+                   time=int(time.time()), holds=str(holds_path), research=research, stage=t.get("stage"),
+                   claim=claim["sha"], request=claim["request"])
         if t.get("repo"):
             rec["repo"] = f"{OWNER}/{t['repo']}"
         if t.get("overlap_note"):
@@ -1343,57 +1360,50 @@ def launch(db, repo_path, t, acct, args, holds_path):
             settings_change = remote_tree_settings(host, repo_path, wt, selected)
         elif not research:
             settings_change = worker_settings(path, selected)
-        rec.update(account=row["id"], label=row["label"], route=selected,
-                   fallback=fleet_seat.fallback_note(named, selected, reason))
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
         attempting = True
 
-    outstanding = []
-    for (raw,) in db.execute("SELECT receipt FROM starts WHERE issue!=? AND receipt IS NOT NULL AND receipt!='done'",
-                             (number,)):
-        try:
-            other = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(other, dict) and other.get("host", "local") == host and other.get("account") and other.get("route"):
-            outstanding.append(other)
     try:
         candidates = fleet_seat.routes_for(role, named, section(t.get("body", ""), "Tier"))
         if owed_restores(db):
             candidates = [r for r in candidates if r[0] != "codex"]
         started = fleet_seat.start(account_usage.load_config(), role, number, host, named, runtime=runtime, holds_path=holds_path,
-                               reserved=outstanding, before_start=prepare, candidates=candidates, worker_args=(
-                                   *actor, "--task", task, "--worktree", "path:" + str(path),
-                                   *(("--keep-open",) if not research else ())))
-        rec.update(dispatch=started["dispatch"], terminal=started["terminal"])
-        if error := started.get("restore_error"):
-            log("seat restore pending", {"issue": number, "host": host, "reason": error})
-        if started["route"][0] == "grok" and started["turn_observed"]:
-            rec["turn_observed"] = True
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
+                               reserved=reserved, before_start=prepare, candidates=candidates, request=claim["request"],
+                               worker_args=(*actor, "--task", task, "--worktree", "path:" + str(path),
+                                            *(("--keep-open",) if not research else ())))
     except StartNotApplied as e:
-        rec["not_applied"] = True
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
-        drop_unapplied(db, number, rec)
-        failure = OrcaError(f"#{number}: Orca confirmed no start effects; inspect prepared worktree {path}: {e}")
+        if resumed:
+            rollback(e)
+        # Orca confirmed no start effects: free the ticket and keep the prepared worktree for inspection.
+        with fleet_seat.edit_holds(holds_path.with_name("seat-requests.json")) as requests:
+            requests.pop(claim["request"], None)
+        release_claim(args, number, claim)
+        failure = Unclaimed(f"#{number}: Orca confirmed no start effects; inspect prepared worktree {path}: {e}")
         for note in getattr(e, "__notes__", ()):
             failure.add_note(note)
         raise failure from e
     except (OrcaError, OSError, ValueError, KeyError, fleet_seat.NoSeat, subprocess.TimeoutExpired) as e:
         if not attempting:
             rollback(e)
-        log("start receipt unavailable", {"issue": number, "task": task, "reason": str(e)})
-    reconcile_start(db, number, rec, actor, getattr(args, "workers", None))
+        raise OrcaError(f"#{number} claimed: start receipt unavailable for Task {task}: {e}") from e
+    if error := started.get("restore_error"):
+        log("seat restore pending", {"issue": number, "host": host, "reason": error})
+    rec.update(account=started["account"], label=started["label"], route=started["route"],
+               fallback=fleet_seat.fallback_note(named, started["route"], started.get("fallback")),
+               dispatch=started["dispatch"], terminal=started["terminal"],
+               turn_observed=started["route"][0] == "grok" and started.get("turn_observed"))
+    confirm_start(db, number, rec, actor)
 
 
-def drop_unapplied(db, number, rec):
-    """A start Orca confirmed never happened: restore the coordinator, then free the reservation."""
-    restore_coordinator(rec.get("coordinator"))
-    with db:
-        db.execute("DELETE FROM starts WHERE issue=?", (number,))
+def derived_request(claim, purpose):
+    return str(uuid.uuid5(uuid.UUID(claim["request"]), purpose))
+
+
+def release_claim(args, number, claim):
+    git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
+    try:
+        fleet_seat.release_claim(git, number, claim["sha"], fleet_seat.claim_remote(git, "hr-relay"))
+    except (OSError, OrcaError, subprocess.SubprocessError) as e:
+        log("claim release pending", {"issue": number, "reason": str(e)})
 
 
 def codex_prompt(tail):
@@ -1408,14 +1418,6 @@ def codex_prompt(tail):
             if tail[index].strip().lower() != "approaching rate limits" or choices:
                 return "\n".join([tail[index], *choices])
     return None
-
-
-def return_coordinator(db, number, rec):
-    if rec.get("coordinator"):
-        restore_coordinator(rec["coordinator"])
-        rec.pop("coordinator")
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
 
 
 def fleet_workers(run, *, include_remote=True):
@@ -1589,97 +1591,61 @@ def grok_turn_observed(dispatch):
                     for m in (read.get("transcript") or {}).get("messages", ())))
 
 
-def startup_needs_you(db, number, rec, actor, prompt):
+def startup_needs_you(number, rec, actor, prompt):
     notice = {"issue": number, "task": rec["task"], "dispatch": rec["dispatch"], "prompt": prompt}
-    if rec.get("notice") != notice:
-        runtime("orchestration", "send", *actor, "--to", "run:" + rec["run"], "--type", "status",
-                "--subject", f"#{number} waiting for operator input", "--body", json.dumps(notice, ensure_ascii=False))
-        rec.update(notice=notice, waiting_card=False)
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
-    if not rec.get("waiting_card"):
-        field, option = rec.get("waiting_field") or project_fields()[2]
-        command("gh", "project", "item-edit", "--project-id", rec["project"], "--id", rec["item"],
+    # Orca replays a send with the same request id, so a prompt is forwarded once however often fill sees it.
+    runtime("orchestration", "send", *actor, "--to", "run:" + rec["run"], "--type", "status",
+            "--subject", f"#{number} waiting for operator input", "--body", json.dumps(notice, ensure_ascii=False),
+            "--retry-request", derived_request(rec, "notice:" + prompt))
+    if rec.get("stage") != "Needs you":
+        project, _, (field, option) = project_fields()
+        command("gh", "project", "item-edit", "--project-id", project, "--id", rec["item"],
                 "--field-id", field, "--single-select-option-id", option)
-        rec["waiting_card"] = True
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?", (json.dumps(rec), number))
-    post_overlap_note(db, number, rec)
+        rec["stage"] = "Needs you"
+    post_overlap_note(number, rec)
     log("waiting for operator input", notice)
 
 
-def reconcile_start(db, number, rec, actor, inventory=None):
-    task, run = rec["task"], rec["run"]
+def confirm_start(db, number, rec, actor):
+    task, run, dispatch_id = rec["task"], rec["run"], rec["dispatch"]
     host = rec.get("host", "local")
     worker_rpc = runtime
     if host != "local":
         import account_usage
         worker_rpc = lambda *args: account_usage.host_orca(host, *args)
-    if rec.get("dispatch"):
-        return_coordinator(db, number, rec)
     try:
-        if host == "local":
-            lookup = runtime("orchestration", "dispatch-show", "--task", task, "--full")
-            dispatch_id = (lookup.get("dispatch") or {}).get("id")
-        else:
-            dispatch_id = rec.get("dispatch") or remote_start_dispatch(run, task, host, inventory)
-        if not dispatch_id:
-            raise OrcaError("no Dispatch is visible")
         show = runtime("orchestration", "worker-show", "--dispatch", dispatch_id, "--full")
         bound = show["dispatch"]
         if (bound["id"], bound["taskId"], bound["runId"]) != (dispatch_id, task, run):
             raise OrcaError("coordinator Dispatch identity changed")
-        path = rec.get("path")
-        if host != "local":
-            tree = worker_rpc("worktree", "show", "--worktree", "id:" + rec["worktree"])["worktree"]
-            if tree["id"] != rec["worktree"]:
-                raise OrcaError("worker worktree changed")
-            path = tree["path"]
-            if (show.get("worker") or {}).get("stage") == "server_record":
-                show = execution_worker_show(host, path, dispatch_id)
-        elif path is None:
-            tree = worker_rpc("worktree", "show", "--worktree", "id:" + rec["worktree"])["worktree"]
-            if tree["id"] != rec["worktree"]:
-                raise OrcaError("worker worktree changed")
-            path = tree["path"]
+        path = rec["path"]
+        if host != "local" and (show.get("worker") or {}).get("stage") == "server_record":
+            show = execution_worker_show(host, path, dispatch_id)
     except (OrcaError, OSError, ValueError, subprocess.TimeoutExpired) as e:
-        raise OrcaError(f"#{number} reserved: inspect Task {task} in Run {run}: {e}") from e
+        raise OrcaError(f"#{number} claimed: inspect Task {task} in Run {run}: {e}") from e
     dispatch = show["dispatch"]
     worker = show.get("worker") or {}
-    if ((dispatch["id"], dispatch["taskId"]) != (dispatch_id, task)
-            or worker.get("worktreeId") != rec["worktree"]):
-        raise OrcaError(f"#{number} reserved: unverified worker for Task {task}")
+    if (dispatch["id"], dispatch["taskId"]) != (dispatch_id, task) or worker.get("worktreeId") != rec["worktree"]:
+        raise OrcaError(f"#{number} claimed: unverified worker for Task {task}")
     terminal = dispatch.get("assigneeHandle")
-    if (bound.get("retryOfDispatchId") or dispatch.get("retryOfDispatchId")
-            or (rec.get("dispatch") and rec["dispatch"] != dispatch_id)):
-        raise OrcaError(f"#{number} reserved: Task {task} has a different attempt; inspect {dispatch_id}")
-    if rec.get("terminal") and rec["terminal"] != terminal:
-        raise OrcaError(f"#{number} reserved: assignee changed for Dispatch {dispatch_id}")
-    # The verified attempt has consumed the worker's selection; the coordinator's comes back before anything else can fail.
-    return_coordinator(db, number, rec)
-    if host != "local" and not rec.get("dispatch") and terminal:
-        with db:
-            db.execute("UPDATE starts SET receipt=? WHERE issue=?",
-                       (json.dumps(dict(rec, terminal=terminal, dispatch=dispatch_id)), number))
-    rec = dict(rec, terminal=terminal, dispatch=dispatch_id)
+    if bound.get("retryOfDispatchId") or dispatch.get("retryOfDispatchId"):
+        raise OrcaError(f"#{number} claimed: Task {task} has a different attempt; inspect {dispatch_id}")
+    if rec["terminal"] != terminal:
+        raise OrcaError(f"#{number} claimed: assignee changed for Dispatch {dispatch_id}")
     resource = (show.get("projection") or {}).get("resource") or {}
     released_failure = worker["state"] == "failed" and resource.get("terminalState") == "released"
-    if terminal and not released_failure:
+    if not released_failure:
         record_fill_worker(db, number, rec, path)
     grok = rec["route"][0] == "grok"
     if (grok and dispatch.get("status") != "completed" and not rec.get("turn_observed")
             and not grok_turn_observed(dispatch_id)):
-        startup_needs_you(db, number, rec, actor, "Orca has no observed Grok turn. Inspect the worker before retrying.")
+        startup_needs_you(number, rec, actor, "Orca has no observed Grok turn. Inspect the worker before retrying.")
         return
     if released_failure or dispatch.get("status") == "completed":
-        if terminal and (show.get("terminal") or {}).get("handle") == terminal and not released_failure:
-            post_overlap_note(db, number, rec)
+        if (show.get("terminal") or {}).get("handle") == terminal and not released_failure:
+            post_overlap_note(number, rec)
         log("already settled", {"issue": number, "task": task, "dispatch": dispatch_id, "state": worker["state"]})
-        with db:
-            db.execute("UPDATE starts SET receipt='done' WHERE issue=?", (number,))
         return
-    if not terminal:
-        raise OrcaError(f"#{number} reserved: inspect {dispatch_id}, worker state {worker['state']}")
     if rec["route"][0] == "codex":
         observed_terminal = show.get("terminal") or {}
         observation = show.get("observation") or {}
@@ -1687,18 +1653,18 @@ def reconcile_start(db, number, rec, actor, inventory=None):
         prompt = None
         if observed_terminal:
             if observed_terminal.get("handle") != terminal:
-                raise OrcaError(f"#{number} reserved: worker terminal identity changed")
+                raise OrcaError(f"#{number} claimed: worker terminal identity changed")
             tail = worker_rpc("terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
             prompt = codex_prompt(tail)
         if not observed_terminal and "agentWait" not in observation:
-            raise OrcaError(f"#{number} reserved: no Codex startup observation for {dispatch_id}")
+            raise OrcaError(f"#{number} claimed: no Codex startup observation for {dispatch_id}")
         if prompt or wait:
-            startup_needs_you(db, number, rec, actor, prompt or wait)
+            startup_needs_you(number, rec, actor, prompt or wait)
             return
     if worker["state"] != "ready" and not (grok and worker.get("stage") == "turn_start_unobserved"):
-        raise OrcaError(f"#{number} reserved: inspect {dispatch_id}, worker state {worker['state']}")
-    post_overlap_note(db, number, rec)
-    publish_start(db, number, rec)
+        raise OrcaError(f"#{number} claimed: inspect {dispatch_id}, worker state {worker['state']}")
+    post_overlap_note(number, rec)
+    publish_start(number, rec)
     log("started", {"issue": number, "dispatch": dispatch_id})
 
 
@@ -1720,18 +1686,15 @@ def fill(args, *, issues=None, heads=None, emit=log):
                 raise OrcaError("another tick is active; retry release after it finishes")
             log("fill", "another tick is active")
             return
+        if getattr(args, "release", None) is not None:
+            git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
+            remote = fleet_seat.claim_remote(git, "hr-relay")
+            held = fleet_seat.read_claim(git, args.release, remote)
+            if held:
+                fleet_seat.release_claim(git, args.release, held["sha"], remote)
+            log("released" if held else "no claim", {"issue": args.release})
+            return
         with sqlite3.connect(path) as db:
-            if getattr(args, "release", None) is not None:
-                deleted = 0
-                if db.execute("SELECT name FROM sqlite_master WHERE name='starts'").fetchone():
-                    row = db.execute("SELECT receipt FROM starts WHERE issue=?", (args.release,)).fetchone()
-                    if row and row[0] not in (None, "done"):
-                        restore_coordinator(json.loads(row[0]).get("coordinator"))
-                    with db:
-                        deleted = db.execute("DELETE FROM starts WHERE issue=? AND receipt IS NOT 'done'",
-                                             (args.release,)).rowcount
-                log("released" if deleted else "no pending reservation", {"issue": args.release})
-                return
             fill_tick(args, db)
 
 
@@ -3101,14 +3064,9 @@ def watch_pass(args, db, actions, errors, reads):
     tasks = {t["id"]: t for t in runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]}
     cards = {t["number"]: t for t in tickets()}
     grok_starting = set()
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='starts'").fetchone():
-        for (raw,) in db.execute("SELECT receipt FROM starts WHERE receipt IS NOT NULL AND receipt != 'done'"):
-            try:
-                rec = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and rec.get("run") == run and (rec.get("route") or [None])[0] == "grok":
-                grok_starting.add(rec.get("task"))
+    # Fill publishes a card's Agent once a Grok worker's first turn is seen; until then its coder Task is starting.
+    grok_starting.update(t["id"] for t in tasks.values() if (m := re.fullmatch(r"#(\d+) coder", t.get("task_title") or ""))
+                         and (c := cards.get(int(m[1]))) and not c["agent"] and (c["route"] or [None])[0] == "grok")
     db.execute("CREATE TABLE IF NOT EXISTS watch (run TEXT, terminal TEXT, state TEXT, PRIMARY KEY(run,terminal))")
     saved = dict(db.execute("SELECT terminal,state FROM watch WHERE run=?", (run,)))
     db.execute("CREATE TABLE IF NOT EXISTS watch_replaced (run TEXT, dispatch TEXT, PRIMARY KEY(run,dispatch))")
@@ -4119,7 +4077,7 @@ def main(argv=None):
     f = sub.add_parser("fill")
     f.add_argument("--dry-run", action="store_true")
     f.add_argument("--repo-path", type=Path, help="registered target repository checkout")
-    f.add_argument("--release", type=int, help="release one pending reservation after inspecting its Task, then exit")
+    f.add_argument("--release", type=int, help="delete one ticket's claim ref after inspecting its Task, then exit")
     f.add_argument("--issue", type=int, help="restrict the tick to one issue")
     f.add_argument("--holds", type=Path, help="existing fleet picker's holds.json when testing from a worktree")
     f.add_argument("--anchor", help="pane-less supervisor anchor from #549")
@@ -4167,8 +4125,8 @@ def main(argv=None):
         except (OSError, OrcaError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as e:
             ap.exit(1, f"review: {e}\n")
     if args.cmd == "fill":
-        if args.release is None and not args.repo_path:
-            f.error("fill requires --repo-path unless releasing a reservation")
+        if not args.repo_path:
+            f.error("fill requires --repo-path")
         if args.release is not None and (args.release <= 0 or args.dry_run or args.issue is not None):
             f.error("--release requires a positive issue number and cannot combine with --issue or --dry-run")
         try:

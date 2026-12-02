@@ -9,10 +9,24 @@ starting a reviewer helper runs it from its live Dispatch with the Orca
 environment intact. Fill, review and watch use the same start function.
 
 ```sh
-python3 scripts/seat.py start --role coder --issue 123 --host local \
+python3 scripts/seat.py claim --issue 123 --repo hr-relay --checkout /path/to/checkout
+python3 scripts/seat.py start --role coder --issue 123 --claim <sha> --checkout /path/to/checkout --host local \
   --route codex/gpt-6.2-sol/medium --worktree path:/path/to/worktree --spec-file brief.md
 python3 scripts/seat.py due --host local
 ```
+
+`claim` is the only admission point for a start. It reads every claim on both
+repositories whose issue is still open and refuses when one shares the ticket's
+Project Area or `total_target_tickets` (top level of `accounts.toml`, default
+10) claims are live. It then pushes the claim to the issue's repository and
+checks again with its own claim published; a starter that now sees a conflict
+deletes its claim and refuses. `claim` prints the claim's ref, SHA and request
+id, and exits 1 when another starter holds the ticket or admission refuses it.
+A coder start appends `Claim: julianthant/<repo> refs/claims/<n> <sha>` to the
+brief and starts with the claim's request id. With `--task` it starts only if
+that Task's brief already names the claim; `--retry-request` must be the
+claim's request, and `--retry-of` starts a new attempt keyed by the claim and
+the replaced Dispatch.
 
 Each start locks `~/.local/state/dev-auto/seat-<host>.lock` on the Mac, even
 for a paired host. It prunes dead holds on the target host, reads usage, applies
@@ -56,9 +70,13 @@ any are due.
 
 ## Fill and startup recovery
 
-Run `scripts/tick.py fill --repo-path <checkout> --dry-run` to see the plan.
-A routed Task or Bug can start when its branch and seat are available and its
-card is ready. Fill posts one comment on a newly started ticket if its owned
+Run `python3 scripts/tick.py fill --repo-path <checkout> --dry-run` to see the plan.
+A routed Task or Bug is ready when its branch and seat are available and its
+card is ready. It starts when its claim is admitted: no live claim on either
+repository shares its Project Area, and fewer than `total_target_tickets`
+claims are live (see Account picker). A claim stays live until its issue
+closes or the claim is deleted.
+Fill posts one comment on a newly started ticket if its owned
 paths overlap live work. The comment names the live tickets and their
 overlapping paths. The PR that merges second resolves any conflict.
 A real tick fetches the selected issue's base and verifies the new checkout's
@@ -71,18 +89,37 @@ sends its `worker_done` report to the owning Run for the orchestrator to
 act on. The review tick skips it. The detached checkout stays available
 for inspecting findings and can be removed after the report is handled.
 
-Fill records the Orca Task before calling worker-start. On an uncertain
-response, rerun fill from the same coordinating Run. It looks up the existing
-Dispatch and verifies its Run, Task and worktree before recording the hold and
-Project fields. If Orca still cannot establish the outcome, inspect the
-reported Task with `orca orchestration dispatch-show --task <task> --full`.
-A missing Dispatch keeps that issue pending while other issues can fill
-other available seats. After inspecting the Task and confirming a replacement
-would be safe, run `scripts/tick.py fill --release <issue>` to clear just its
-pending reservation. Release exits without launching anything. Preparation errors and an explicit no-effects refusal leave no issue reservation. A
-preparation error after the Task exists cancels that Task, and the error names
-the worktree (and the Task, if the cancel failed). Inspect any prepared
-worktree before reusing or removing it.
+Before any start, fill claims the ticket through the same admission: it pushes
+a new parentless commit to `refs/claims/<issue>` on the issue's repository
+(hr-relay for every fill ticket, whichever repository its code is in) without
+force. The commit message holds the repository, issue, Area, the time, a
+nonce, the starter (`tick`, its Run and host) and a request id. A rejected push means another starter holds the
+ticket, so fill starts, writes and sends nothing for it. After the push, fill
+reads the ref back and starts only on its own claim. Hand starts claim too:
+`seat.py start --role coder` refuses without `--claim <sha>` of a claim it
+reads on `--checkout`'s origin (see Account picker). `git ls-remote
+https://github.com/julianthant/<repo>.git 'refs/claims/*'` lists the claims; a
+claimed ticket never fills again until its claim is deleted.
+
+The claim's request id makes every start repeatable. Fill creates the Orca
+Task with a request derived from it and passes the claim's request to
+worker-start as `--retry-request`. `seat-requests.json` beside `holds.json`
+records the account and route before Orca is called and the receipt after.
+On an uncertain response fill keeps the claim. The next fill from the same
+Run resumes each of its own claims whose card has no Agent yet: it finds the
+worktree, replays the Task and the start (Orca returns the first worker
+instead of starting a second, on the account the first attempt used), checks
+the Dispatch's Run, Task and worktree, and records the hold and Project
+fields. A claim from another Run is reported as pending there, and its
+recorded seat stays held. A preparation error or an explicit no-effects
+refusal releases the claim, unless an earlier attempt of the same claim already
+sent worker-start: that resumed start keeps its claim, Task and worktree until
+it is reconciled. A preparation error also cancels the Task and
+removes a worktree fill created, and the error names the worktree (and the
+Task, if the cancel failed). Inspect any prepared worktree before reusing or
+removing it. After inspecting a stuck start and confirming a replacement
+would be safe, run `python3 scripts/tick.py fill --release <issue> --repo-path <checkout>`
+to delete just that ticket's claim. Release exits without launching anything.
 
 For Codex workers, fill sets `notice.hide_rate_limit_model_nudge = true` in
 the new worktree's project config and adds `.codex/` once to the clone's shared
@@ -94,13 +131,14 @@ model-switch menu. Startup hook consent depends on the hooks' trust state.
 An operator reviews new or changed hooks. [Model nudge](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/tui/src/chatwidget/rate_limits.rs#L475-L480) · [Hook review](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/tui/src/startup_hooks_review.rs#L283-L293)
 
 If a startup prompt appears, fill forwards the observed prompt to the owning
-Run, sets the Project's Agent state to **Needs you**, and retains the hold
-and reservation. After the operator answers in the worker pane, the next real
-tick checks that same Dispatch before recording Coding.
+Run once (the send's request id is derived from the claim and the prompt),
+sets the Project's Agent state to **Needs you**, and keeps the hold and
+claim. After the operator answers in the worker pane, the next real tick
+checks that same Dispatch before recording Coding.
 
 Grok startup also needs an observed turn or assistant activity in its exact
 Orca transcript. If Orca only accepted the input, fill marks **Needs you**
-on the same reservation and asks the Run to inspect the worker. The next
+on the same claim and asks the Run to inspect the worker. The next
 tick checks that Dispatch again.
 
 ## Issue snapshot
@@ -114,7 +152,7 @@ and fill's check right before a start always refetches. Closed issues (the
 newest 400) are read in full every ten minutes and only the recently updated
 ones in between.
 
-`scripts/roadmap.py > data.json` renders the roadmap from the same snapshot;
+`python3 scripts/roadmap.py > data.json` renders the roadmap from the same snapshot;
 for each open Task and Bug it adds `ready` and `holdReason` from the same
 read-only plan used by fill. Readiness is computed per checkout for the next
 fill of `~/Projects/hr-relay` or `~/.agents`.
@@ -137,7 +175,7 @@ a failed Project edit drops the cache.
 
 ## Watch
 
-Run `scripts/tick.py watch` from the coordinating Run (or pass its launchd
+Run `python3 scripts/tick.py watch` from the coordinating Run (or pass its launchd
 `--anchor` and `--run`). Watch checks each live worker's current attempt and
 logs one `watch` line:
 
@@ -285,7 +323,7 @@ enabled = true
 Set `local_target_tickets` at the top level and `target_tickets` in
 `[hosts.Juzzark-WSL]`. A missing or zero remote target disables overflow.
 For hr-relay, fill counts distinct live agent worktrees on task branches
-and pending starts, tries the Mac first, then uses the registered hr-relay
+and its pending claims, tries the Mac first, then uses the registered hr-relay
 checkout on WSL. Dry-run output includes the selected host. The Task and
 Run stay on the coordinator. Account selection, Git preparation, worker
 settings, terminal reads and holds belong to the execution host.

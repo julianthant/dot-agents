@@ -2611,7 +2611,7 @@ def watch_pass(args, db, actions, errors, reads):
             return coder
         raise OrcaError(f"no agent, model and effort recorded for Dispatch {show['dispatch']['id']} or its originals")
 
-    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False):
+    def restart(w, show, state, why, crash, task, ticket, role, *, confirmed_limit=False, fresh_handoff=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
         host = worker_host(w)
         number = ticket["number"]
@@ -2680,10 +2680,10 @@ def watch_pass(args, db, actions, errors, reads):
                 fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
         if not github_poller.SHA.fullmatch(head):
             raise OrcaError("worker branch HEAD unavailable")
-        restart_key = (run, host, worktree, role, head)
-        prior = db.execute("SELECT dispatch FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
-                           restart_key).fetchone()
-        if prior:
+        restart_key = None if confirmed_limit else (run, host, worktree, role, head)
+        if restart_key and db.execute(
+                "SELECT 1 FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=?",
+                restart_key).fetchone():
             restart_evidence()
             slug = issue_slug(ticket)
             fleet_seat.comment_once(command, slug, number,
@@ -2801,7 +2801,8 @@ def watch_pass(args, db, actions, errors, reads):
             if fresh_task:
                 state["pending"].update(fresh_title=restart_title, fresh_spec=restart_spec)
             with db:
-                db.execute("INSERT INTO watch_restarts VALUES (?,?,?,?,?,?)", (*restart_key, dispatch))
+                if restart_key:
+                    db.execute("INSERT INTO watch_restarts VALUES (?,?,?,?,?,?)", (*restart_key, dispatch))
                 save(terminal, state)
 
         try:
@@ -2823,8 +2824,9 @@ def watch_pass(args, db, actions, errors, reads):
             raise OrcaError(str(e)) from e
         except StartNotApplied as e:
             with db:
-                db.execute("DELETE FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=? AND dispatch=?",
-                           (*restart_key, dispatch))
+                if restart_key:
+                    db.execute("DELETE FROM watch_restarts WHERE run=? AND host=? AND worktree=? AND role=? AND head=? AND dispatch=?",
+                               (*restart_key, dispatch))
                 state["pending"] = {"why": why, "crash": crash}
                 if retry and not fresh_task and re.search(r"retry|not.startable|Task .*ready", str(e), re.I):
                     state["fresh_task"] = True
@@ -3194,11 +3196,13 @@ def watch_pass(args, db, actions, errors, reads):
                     limit = USAGE_REPORT.search(detail)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF
-                    if pending and pending["why"].startswith("usage limit"):
+                    screen_confirmed = pending and pending["why"].startswith("usage limit")
+                    if screen_confirmed:
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"
-                    restart(w, show, state, why, False, task, ticket, role, fresh_handoff=unwatched)
+                    restart(w, show, state, why, False, task, ticket, role,
+                            confirmed_limit=bool(screen_confirmed or limit), fresh_handoff=unwatched)
                     continue
                 if w["dispatchStatus"] != "failed" or reported:
                     save(terminal, None)
@@ -3239,7 +3243,7 @@ def watch_pass(args, db, actions, errors, reads):
                 actions.append({"issue": number, "dispatch": dispatch, "recovered": pending["why"]})
             if hit:
                 actions.append({"issue": number, "dispatch": dispatch, "limit": hit})
-                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role)
+                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role, confirmed_limit=True)
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
                     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))

@@ -16,9 +16,11 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   Check task CI for the current branch head and start a reviewer in the coder's
   worktree on a different model. The reviewer publishes and delivers the verdict.
 - **Watch.** Use Project Lease and execution-host evidence to restart a dead worker
-  in its worktree or nudge a live worker once. A second stop at the same branch
-  head goes to Needs you. A settled Handed off worker can resume from its
-  handoff and progress file.
+  in its worktree or nudge a live worker once. A confirmed usage-limit stop restarts
+  on another available account without using the same-HEAD restart allowance. A
+  second crash or other stop without a confirmed limit at the same branch HEAD
+  goes to Needs you. A settled Handed off worker can resume from its handoff and
+  progress file.
 - **Cleanup.** Finish cleanup after a worker has exited when the closed issue,
   merged PR, checkout, branch head and claim agree. Clear the card after cleanup
   finishes.

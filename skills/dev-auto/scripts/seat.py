@@ -910,10 +910,17 @@ def main(argv=None):
                 del worker_args[at:at + 2]
                 spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
             if args.role == "coder":
-                spec = (f"/goal Implement {repo}#{args.issue}.\nRole: load the worker skill.\n"
-                        + spec.rstrip("\n") + f"\n\n{line}\n")
+                goal, role = f"/goal Implement {repo}#{args.issue}.", "Role: load the worker skill."
+                spec = spec.rstrip("\n") + f"\n\n{line}\n"
             else:
-                spec = f"/goal Review {repo}#{args.issue} and return the verdict.\nRole: load the reviewer skill.\n" + spec
+                goal, role = f"/goal Review {repo}#{args.issue} and return the verdict.", "Role: load the reviewer skill."
+            # A spec file's own leading lines win.
+            if spec.startswith("/goal "):
+                goal, _, spec = spec.partition("\n")
+                spec = spec.lstrip("\n")
+            if spec.startswith("Role: "):
+                role, _, spec = spec.partition("\n")
+            spec = f"{goal}\n{role}\n{spec}"
             worker_args.extend(("--spec", spec))
         elif not args.spec_file:
             worker_args.extend(("--spec", spec))

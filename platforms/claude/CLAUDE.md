@@ -20,9 +20,9 @@
     - UI: `claude / claude-sonnet-5-5 / medium` (+ Opus advisor when multi-step, or `claude-opus-5-5 / medium` when it needs Opus every turn) → no reviewer; green task CI clears it (tickets carry `Tier: UI, simple` and `Reviewer: none`);
     - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review checks that the whole Feature is complete (operator 2026-11-28);
     - backend, hard: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium` (Astra runs only on the Pro Lite Codex account, which also takes Sol coders under the Plus capacity);
-    - backend, not multi-step: `codex / gpt-6.2-sol / high` → `antigravity / gemini-4-neon-high / high`;
-    - backend, easy: `codex / gpt-6.2-sol / medium` → `antigravity / gemini-4-neon-high / high`;
-    - non-UI reviewers, first choices (operator 2026-12-02): hard work → `codex / gpt-6.2-astra / medium`; everything else → `codex / gpt-6.2-sol / medium`, then `antigravity / gemini-4-neon-high / high`, then `claude / claude-sonnet-5-5 / medium` (never the coder's model); which fallbacks are eligible, Claude Opus included, comes from the `hard_reviewer` and `reviewer` lists in `[chains]` of `~/.agents/skills/dev-auto/limits.toml`;
+    - backend, not multi-step: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-sol / xhigh` when the coder is not Sol, otherwise `antigravity / gemini-4-neon-high / high`;
+    - backend, easy: `codex / gpt-6.2-sol / medium` → `codex / gpt-6.2-sol / xhigh` when the coder is not Sol, otherwise `antigravity / gemini-4-neon-high / high`;
+    - non-UI reviewers, first choices (operator 2026-12-02): hard work → `codex / gpt-6.2-astra / medium`; everything else → `codex / gpt-6.2-sol / xhigh` (Astra only when the work is hard), then `antigravity / gemini-4-neon-high / high`, then `claude / claude-sonnet-5-5 / medium` (never the coder's model); which fallbacks are eligible, Claude Opus included, comes from the `hard_reviewer` and `reviewer` lists in `[chains]` of `~/.agents/skills/dev-auto/limits.toml`;
     - root cause or hard design: `codex / gpt-6.2-sol / high` → `codex / gpt-6.2-astra / medium`;
     - Claude codes UI work and does the Feature-complete review; the Pro Claude accounts (every Claude row except the Max account) may also code backend as `claude / claude-opus-5-5 / medium`, reviewed by the non-UI reviewers above (operator 2026-11-29); Claude reviews non-UI work only as a `[chains]` fallback;
     - the Opus advisor is `{"advisorModel": "opus"}` in the worktree's `.claude/settings.local.json`;

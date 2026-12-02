@@ -500,9 +500,9 @@ for status in ("failed", "dispatched"):
             assert code == 1 and requests == ["worker-abandon", "worker-show"]
 
 # The named Gemini seat uses agy's login and embeds effort in the model ID. A full seat falls
-# through to Sol medium, or Sonnet when Sol coded the change.
+# through to Sol xhigh, or Sonnet when Sol coded the change.
 GEMINI = ("antigravity", "gemini-4-neon-high", "-")
-REVIEW_SOL = ("codex", "gpt-6.2-sol", "medium")
+REVIEW_SOL = ("codex", "gpt-6.2-sol", "xhigh")
 REVIEW_SONNET = ("claude", "claude-sonnet-5-5", "medium")
 for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
                               (3, "gpt-6.2-sol", REVIEW_SONNET)):

@@ -176,33 +176,35 @@ a failed Project edit drops the cache.
 ## Watch
 
 Run `python3 scripts/tick.py watch` from the coordinating Run (or pass its launchd
-`--anchor` and `--run`). Watch checks each live worker's current attempt and
+`--anchor` and `--run`). Watch checks the current attempts on the Mac and paired hosts and
 logs one `watch` line:
 
-- A limit screen or the Codex model-switch menu (a Codex status line naming another model is not a limit):
-  once the seat picker gives a different account, `worker-stop`, then the same Task
-  restarts with `worker-start --task <task> --retry-of <dispatch>` (without
-  `--retry-of` when an Orca restart left the Task ready). The
-  replacement then gets mail with the predecessor's `reportPath` and report.
-- A near-limit screen or an account `seat.py due` lists: one handoff request
-  to the Dispatch. Its failed `worker_done` starts the replacement.
-- A failed `worker_done` with a handoff path starts a fresh session on the same
-  agent, model and effort. For a context handoff the original account remains
-  eligible under the standard picker rules. Each Task lineage gets one checkpoint
-  restart per branch head. A second checkpoint at the same head goes to **Needs you**.
+- The Project 5 **Lease** is a Unix timestamp. The worker refreshes it after each progress
+  update and `ci-wait --issue <n>` refreshes it every 10 minutes. A new card with a blank Lease
+  gets 30 minutes from the first observation. A replacement gets at least 30 minutes from launch.
+- An account due for handoff on any host, or a near-limit screen, gets one handoff request.
+  A worker that has settled on a **Handed off** card can be restarted immediately. A confirmed
+  limit screen also rotates the account through the seat picker.
+- After 30 minutes without a lease refresh, an exited worker can be restarted. For an
+  unverifiable worker, the watch first checks a complete terminal list on the execution host.
+  A missing terminal allows a restart. A terminal still listed sends the card to **Needs you**
+  and sends the Run one message.
+- An expired lease on a live worker sends one nudge. If another 30 minutes pass without renewal,
+  or the renewed lease later expires, the watch sets **Needs you**.
+- Restarts use the same host and worktree through the seat picker. The replacement reads the
+  newest handoff and `.work/progress-<issue>.md`. Orca retries the failed Task when it can and
+  uses a new Task when the preceding attempt cannot be retried. A second stop at the same
+  branch head sets **Needs you** and posts one issue comment.
 - The limited account comes from the worker's hold, remembered while it runs.
   With none recorded, the watch stops nothing and escalates to the Run.
 - The card shows **Handed off** until the replacement starts; with no seat it
   stays there and each tick retries.
-- A crash relaunches once in the worker's own phase, then goes to the Run as
-  an escalation (Needs you).
-- A screen unchanged for 20 minutes gets one nudge, then an escalation.
 - A permission prompt goes to the Run and the card goes to **Needs you**.
 
 The watch never types into a pane or answers a menu. A restart whose
 `worker-start` response was lost is never repeated. The next tick adopts the
-newest Dispatch of the same Task when it retries the old one in the same Run
-and worktree, and resends the resume note until Orca returns a receipt.
+successor by checking the Task, Dispatch, host and worktree in the same Run,
+and resends the retry's resume note until Orca returns a receipt.
 Otherwise it escalates: inspect the Run, then delete that terminal's row from
 the `watch` table in `starts.sqlite`. A failed worker of a **Merging** ticket
 is still current when the review state names its Dispatch.

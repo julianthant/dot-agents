@@ -5,7 +5,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
@@ -2797,6 +2797,7 @@ class Fleet:
         self.tickets_error = None
         self.cfg = None  # accounts.toml rows, when a test needs labels
         self.closed = False  # the issue has left the Project's open tickets
+        self.host = "local"
         self.receipts = {}  # Orca's recorded receipts by request id
         self.db = sqlite3.connect(":memory:")
 
@@ -2820,6 +2821,10 @@ class Fleet:
                        resource={"ownerDispatchId": "ctx_follow" if self.transferred else self.dispatch},
                        projection={"host": {"kind": "local"}, "workspace": {"id": self.worktree},
                                    "liveness": {"verdict": self.liveness}})
+            if self.host != "local":
+                assert "--include-remote" in args
+                return {"workers": [dict(row, server={"name": self.host}, projection=None, resource=None)],
+                        "page": {"hasMore": False, "nextCursor": None}}
             manual, remote = [], []
             if self.replacement:
                 manual = [dict(row, dispatchId="ctx_manual", taskId="task_replacement", agentTerminalHandle="term_manual",
@@ -2908,7 +2913,7 @@ class Fleet:
         if verb == ("orchestration", "worker-stop") and args[3] == "ctx_follow":
             self.follow_status = "failed"
             return {"dispatchId": "ctx_follow", "processAction": "closed_agent_terminal"}
-        if verb == ("orchestration", "worker-stop"):
+        if verb in (("orchestration", "worker-stop"), ("orchestration", "worker-abandon")):
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
@@ -2922,6 +2927,8 @@ class Fleet:
         if verb == ("account", "list"):
             return {agent: {"activeAccountId": self.active} for agent in (self.agent, "claude", "codex")}
         if verb == ("orchestration", "worker-start"):
+            if self.host != "local":
+                assert args[args.index("--on") + 1] == self.host
             if self.start_error:
                 raise self.start_error
             if args[args.index("--task") + 1] == "task_follow":
@@ -2998,15 +3005,27 @@ class Fleet:
             names = self.seats if self.seat_routes is None else self.seat_routes.get((agent, model, effort), [])
             return (next(({"id": s, "label": s} for s in names if s in [r["id"] for r in cfg["account"]]), None), ["full"])
         cfg = self.cfg or {"account": [{"id": "jzaw"}, *({"id": s} for s in self.seats)]}
+        def remote(host, *args):
+            assert host == self.host != "local", args
+            reply = self.orca(*args)
+            if args[:2] == ("orchestration", "worker-show"):
+                reply["dispatch"]["runId"] = "remote-run"
+            return reply
+
         record = lambda ticket, stage, agent: (self.cards.append((stage, agent)), ticket.update(agent=agent))
         out = io.StringIO()
         with patch.object(tick, "supervisor", return_value=([], "run")), patch.object(tick, "runtime", self.orca), \
                 patch.object(tick, "command", self.git), \
                 patch.object(tick, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(tick, "review_card", record), \
-                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", return_value=[]), \
+                patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", side_effect=getattr(self, "due", None), return_value=[]), \
                 patch.object(pick, "read_claim", side_effect=lambda git, issue, remote: self.claim if issue == 553 else None), \
-                patch.object(pick, "live_handles", return_value={self.terminal, "term_restart", "term_follow"}), \
+                patch.object(pick, "live_handles", return_value=getattr(
+                    self, "live_handles", {self.terminal, "term_restart", "term_follow"})), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
+                patch.object(pick.account_usage, "host_orca", side_effect=remote), \
+                (patch.object(pick.account_usage, "remote_account", side_effect=lambda host, *args: remote(host, "account", *args))
+                 if self.host != "local" else nullcontext()), \
+                patch.object(pick.account_usage, "remote_output", side_effect=lambda host, path, argv: self.git(*argv)), \
                 patch.object(pick, "pick", seat), patch.object(pick.account_usage, "load_config", return_value=cfg), \
                 patch.object(tick.time, "time", return_value=self.now), redirect_stdout(out):
             try:
@@ -4006,7 +4025,77 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") in f.tick()
     assert tick.review_state(f.db, "run", 553)["coder"] == "ctx_restart"
 
-# An unchanged screen for 20 minutes: nudge once, then report; a changing screen is never silent.
+# An expired lease on a live worker gets one nudge even if its screen changes.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket["lease"] = f.now
+    f.tick(30)
+    assert f.sent() == []
+    f.screen = ["New output"]
+    assert ("orchestration", "worker-start") not in f.tick(1)
+    assert f.sent() == [("dispatch:ctx_coder", "#553: still working?")]
+    f.ticket["lease"] = f.now + 10 * 60
+    f.tick(40)
+    assert f.sent() == [] and f.cards == []
+    assert ("orchestration", "worker-start") not in f.tick(1)
+    assert f.cards[-1][0] == "Needs you"
+    f.tick(31)
+    assert not f.sent()
+
+# The Mac sees paired records and asks the worker on its execution host to hand off.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.host = "Juzzark-WSL"
+    f.ticket["lease"] = f.now
+    f.holds.write_text(json.dumps({"term_coder": {"account": "jzaw", "label": "jzaw", "host": f.host}}))
+    checked_hosts = []
+
+    def due(cfg, host, now):
+        checked_hosts.append(host)
+        return [("jzaw", "term_coder", "usage handoff point")] if host == f.host else []
+
+    f.due = due
+    f.tick()
+    assert set(checked_hosts) == {"local", f.host}
+    assert f.sent() == [("dispatch:ctx_coder", "#553: hand off now")]
+    f.checkpoint_failure()
+    assert ("orchestration", "worker-start") in f.tick(1)
+    assert f.usage_handoff.call_args.args[1] == f.host
+    assert json.loads(f.holds.read_text())["term_restart"]["host"] == f.host
+    assert f.cards[-1][0] == "Coding" and "newest handoff" in f.notes[0]
+
+# A reboot death is retried once per branch head, even across Dispatches.
+for progressed in (False, True):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CLAUDE_WORKING)
+        f.ticket["lease"] = f.now
+        f.liveness, f.live_handles = "unverifiable", set()
+        assert ("orchestration", "worker-start") not in f.tick(30)
+        assert ("orchestration", "worker-start") in f.tick(1)
+        assert "newest handoff" in f.notes[0] and ".work/progress-553.md" in f.notes[0]
+        f.next_start = ("ctx_restart2", "term_restart2")
+        f.liveness, f.live_handles = "unverifiable", set()
+        if progressed:
+            f.head = "b" * 40
+        start = ("orchestration", "worker-start")
+        assert start not in f.tick(30)  # The replacement has its own lease grace period.
+        assert (start in f.tick(1)) == progressed
+        assert len(f.comments) == (0 if progressed else 1)
+        if not progressed:
+            assert f.cards[-1][0] == "Needs you"
+            f.tick(31)
+            assert len(f.comments) == 1
+
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CLAUDE_WORKING)
+    f.ticket["lease"] = f.now
+    f.liveness = "unverifiable"
+    assert ("orchestration", "worker-start") not in f.tick(31)
+    assert f.cards[-1][0] == "Needs you" and len(f.sent()) == 1 and f.sent()[0][0] == "run:run"
+    f.tick(31)
+    assert not f.sent()
+
+# An unchanged screen for 20 minutes retains the prior behavior for legacy cards.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
     f.tick()

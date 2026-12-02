@@ -3666,8 +3666,12 @@ class TicketRulesAcceptance(TestCase):
             stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda: [{"area": a} for a in open_areas]))
             stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "term_anchor"], "run_fleet")))
             stack.enter_context(patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}))
-            stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=lambda cfg, role, issue, host, route, **kw: (
-                starts.append(dict(role=role, issue=issue, **kw)) or dict(dispatch="ctx_audit", route=route))))
+            def start(cfg, role, issue, host, route, **kw):
+                kw.get("before_start", lambda *_: None)(None, route, None)
+                starts.append(dict(role=role, issue=issue, **kw))
+                return dict(dispatch="ctx_audit", route=route)
+
+            stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=start))
             output = stack.enter_context(redirect_stdout(io.StringIO()))
             (root / "no-origin").mkdir()
             sh("init", "--quiet", "no-origin")

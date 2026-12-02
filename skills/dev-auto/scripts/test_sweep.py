@@ -2800,6 +2800,20 @@ with TemporaryDirectory() as tmp:
     assert json.loads(f.holds.read_text())["term_restart"]["host"] == f.host
     assert f.cards[-1][0] == "Coding" and "newest handoff" in f.notes[0]
 
+# Confirmed usage limits can rotate accounts repeatedly at the same branch HEAD.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    start = ("orchestration", "worker-start")
+    assert start in f.tick()
+    assert json.loads(f.holds.read_text())["term_restart"]["account"] == "x2"
+
+    f.next_start = ("ctx_restart2", "term_restart2")
+    f.seats, f.screen = ["x2", "x3"], CODEX_AT_LIMIT
+    assert start in f.tick(), f.lines
+    assert json.loads(f.holds.read_text())["term_restart2"]["account"] == "x3"
+    assert not f.db.execute("SELECT 1 FROM watch_restarts").fetchone()
+    assert not f.comments and f.cards[-1][0] == "Coding"
+
 # A reboot death is retried once per branch head, even across Dispatches.
 for progressed in (False, True):
     with TemporaryDirectory() as tmp:
@@ -2819,6 +2833,7 @@ for progressed in (False, True):
         assert len(f.comments) == (0 if progressed else 1)
         if not progressed:
             assert f.cards[-1][0] == "Needs you"
+            assert "restart limit" in f.lines[0]
             f.tick(31)
             assert len(f.comments) == 1
 

@@ -180,7 +180,7 @@ Run `python3 scripts/tick.py watch` from the coordinating Run (or pass its launc
 logs one `watch` line:
 
 - The Project 5 **Lease** is a Unix timestamp. The worker refreshes it after each progress
-  update and `ci-wait --issue <n>` refreshes it every 10 minutes. A new card with a blank Lease
+  update and `ci-wait <sha-or-branch> --issue <n>` refreshes it every 10 minutes. A new card with a blank Lease
   gets 30 minutes from the first observation. A replacement gets at least 30 minutes from launch.
 - An account due for handoff on any host, or a near-limit screen, gets one handoff request.
   A worker that has settled on a **Handed off** card can be restarted immediately. A confirmed

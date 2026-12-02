@@ -2922,7 +2922,8 @@ class Fleet:
             if self.stop_lost:
                 self.stop_lost = False
                 raise tick.OrcaError("timed out")
-            return {"dispatchId": self.dispatch, "processAction": "closed_agent_terminal"}
+            return {"dispatchId": self.dispatch, "state": "stopped", "alreadySettled": False, "stale": False,
+                    "processAction": "none" if verb[1] == "worker-abandon" else "closed_agent_terminal"}
         if verb == ACCOUNT_SELECT:
             if self.select_error and args[-1] == "coord":
                 raise self.select_error
@@ -3043,6 +3044,7 @@ class Fleet:
                     self, "live_handles", {self.terminal, "term_restart", "term_follow"})), \
                 patch.object(pick, "record_usage_handoff") as self.usage_handoff, \
                 patch.object(pick.account_usage, "host_orca", side_effect=remote), \
+                patch.object(pick.account_usage, "host_checkout", return_value="/wt"), \
                 (patch.object(pick.account_usage, "remote_account", side_effect=lambda host, *args: remote(host, "account", *args))
                  if self.host != "local" else nullcontext()), \
                 patch.object(pick.account_usage, "remote_output", side_effect=remote_output), \
@@ -4072,8 +4074,8 @@ class LeaseWatchAcceptance(TestCase):
         f.omit_show_handle = True
         f.liveness, f.live_handles = "unverifiable", set()
         self.assertIn(self.start, f.tick(31))
+        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
         self.assertNotIn(self.start, f.tick())
-        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events if event[3:4] == ("term_coder",)])
 
     def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
         f = self.fleet
@@ -4094,6 +4096,62 @@ class LeaseWatchAcceptance(TestCase):
         self.assertEqual([stage for stage, _ in f.cards if stage == "Needs you"], ["Needs you"])
         f.tick()
         self.assertEqual(len(f.comments), 1)
+
+    def test_stopped_unreported_worker_is_restarted_from_coding(self):
+        f = self.fleet
+        f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
+        self.assertNotIn(self.start, f.tick(30))
+        self.assertIn(self.start, f.tick(1))
+        self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
+
+    def test_inventory_handle_that_is_still_present_parks_without_restart(self):
+        f = self.fleet
+        f.omit_show_handle = True
+        f.liveness = "unverifiable"
+        self.assertNotIn(self.start, f.tick(31))
+        self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")])
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        f.tick()
+        self.assertFalse(f.sent())
+
+    def test_recovered_pending_crash_uses_current_liveness(self):
+        for verdict, recipient, subject in (("live", "dispatch:ctx_coder", "still working?"),
+                                             ("unverifiable", "run:run", "worker liveness unverifiable")):
+            with self.subTest(verdict=verdict), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.ticket["lease"] = f.now
+                f.liveness, f.seats = "exited", []
+                self.assertNotIn(self.start, f.tick(31))
+                self.assertIn("waiting for seat", f.lines[0])
+                f.liveness, f.seats = verdict, ["x2"]
+                self.assertNotIn(self.start, f.tick())
+                self.assertEqual(f.sent(), [(recipient, "#553: " + subject)])
+
+    def test_abandon_and_task_owner_must_both_confirm_the_fence(self):
+        for stale_receipt in (False, True):
+            with self.subTest(stale_receipt=stale_receipt), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.ticket["lease"] = f.now
+                f.liveness, f.live_handles = "unverifiable", set()
+                prior = f.orca
+                fenced = False
+
+                def race(*args):
+                    nonlocal fenced
+                    reply = prior(*args)
+                    if args[:2] == ("orchestration", "worker-abandon"):
+                        fenced = True
+                        if stale_receipt:
+                            return dict(reply, stale=True, alreadySettled=True)
+                    if fenced and args[:2] == ("orchestration", "dispatch-show"):
+                        return {"dispatch": {"id": "ctx_new_owner", "status": "dispatched"}}
+                    return reply
+
+                with patch.object(f, "orca", race), self.assertRaises(tick.OrcaError):
+                    f.tick(31)
+                self.assertTrue(fenced)
+                self.assertNotIn(self.start, [event[:2] for event in f.events])
+                self.assertFalse(f.cards)
 
 
 if not TextTestRunner(verbosity=2).run(TestLoader().loadTestsFromTestCase(LeaseWatchAcceptance)).wasSuccessful():

@@ -981,7 +981,7 @@ for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dr
             "hosts": {"Juzzark-WSL": {"target_tickets": 0}}} if state.startswith("remote") else {}))
         stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
         start = stack.enter_context(patch.object(tick, "launch"))
-        release = stack.enter_context(patch.object(pick, "release_claim", side_effect=lambda _, issue, *_: CLAIMS.pop(issue)))
+        release = stack.enter_context(patch.object(pick, "release_claim", side_effect=lambda git, issue, *_: CLAIMS.pop(issue)))
         args = SimpleNamespace(repo_path=root, dry_run=state == "dry run", issue=None, holds=root / "holds.json")
         decisions = tick.fill_tick(args, None, emit=lambda *_: None)
         if state == "stale":

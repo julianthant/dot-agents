@@ -85,11 +85,11 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
   terminal. After that send, find the live one (`anchor.sh worker-list`, state `ready`, by
   worktree) and point the row at it with
   `python3 rowset.py <n> '{"coder": "<ctx>", "expected": "<ctx>"}'`.
-- **Hand restarts**: the tick restarts handed-off and crashed workers itself, so check before
-  starting one. It cannot restart a worker whose liveness is `unverifiable` (dead after a
-  reboot): use `restart.sh`. Before any other hand restart, insert the old ctx into
-  `watch_replaced`, and send the replacement an explicit "You are the coder for #N" with the
-  findings.
+- **Hand restarts**: watch restarts settled handoffs and workers whose Lease expired and whose
+  process exited or terminal disappeared after a reboot. Check the card and Run before a manual
+  restart. For a card at **Needs you**, verify the old worker has stopped and whether Orca
+  already started a successor. Before a hand restart, record the old Dispatch in
+  `watch_replaced` and point the replacement to the latest handoff and progress file.
 - **After a reboot**: `open -a Tailscale`, then
   `launchctl kickstart -k gui/$(id -u)/com.relay.roadmap-serve`. Restart that service as well
   when the tick logs "roadmap … data is stale", or after you edit `roadmap.py`.

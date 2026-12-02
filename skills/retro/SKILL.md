@@ -32,19 +32,25 @@ body only, never from its comments. Number the body's checkbox lines from 1 in o
 the `k`th `- [ ]` or `- [x]` line. A `- [x]` line is the operator's approval of that one ticket,
 so the `tickets` skill's step asking the operator to approve the tickets does not apply to it.
 
-For each ticked item `k`, first look for its ticket, which carries the line
-`Retro-source: julianthant/dot-agents#<n> item <k>` in its body:
+Never use GitHub search for this: it lags new issues and caps its results. For each ticked item
+`k`, list the tickets already filed for it in the repository the proposal names:
 
 ```sh
-gh issue list -R <repo> --state all --search '"Retro-source: julianthant/dot-agents#<n> item <k>" in:body' --json number,body
+~/.agents/skills/retro/scripts/retro.py filed <repo> <n> <k>
 ```
 
-Count a result only when its body really holds that exact line. With none, file the ticket with the
-`tickets` skill in the repository the proposal names, keeping its past case in the ticket's `Now`
-and the `Retro-source:` line last in the body; then run the search again until it finds the new
-ticket (search can lag a minute). Never file a second ticket for an item that already has one.
+It reads that repository's paginated issue list and returns only issues `julianthant` opened that
+carry the exact body line `Retro-source: julianthant/dot-agents#<n> item <k>`, each with `missing`:
+the Project 5 setup it still lacks (`Project 5` itself, then each of the Area, Start and Target
+fields the Project defines). An empty list means the item has no ticket: file one with the
+`tickets` skill, keeping its past case in the ticket's `Now` and the `Retro-source:` line last in the
+body, then run `filed` again, which lists the new ticket at once. Never file a ticket for an item
+that `filed` already lists, even one an earlier run left half set up. For every listed ticket whose
+`missing` is not empty, new or old, finish the `tickets` skill's Project 5 steps on it and run
+`filed` again to read the setup back.
 
-Close the issue only when every ticked item has a ticket found this way:
+Close the issue only when `filed` shows a ticket for every ticked item and every one of them has an
+empty `missing`:
 
 ```sh
 gh issue close <n> -R julianthant/dot-agents --comment "Filed: #<a>, #<b>. Unticked proposals dropped."
@@ -55,17 +61,19 @@ and `worker_done`, so the orchestrator finishes it: the next retro reads only th
 
 ## 2. Read the week's findings
 
-List the repositories in Project 5, then read the issues each closed in the 7 days ending today
-(UTC):
+Your brief gives the week's end date. The window runs from `<start>` = 7 days before it, at
+`T00:00:00Z`, up to but not including `<end>` = that date at `T00:00:00Z`, so each week starts where
+the last one ended. List the repositories in Project 5, then read each one's issues closed in the
+window, with their `Retro:` and `REVIEW VERDICT: FIX` comments:
 
 ```sh
-gh project item-list 5 --owner julianthant --format json --limit 1000 --jq '[.items[].content.repository] | unique'
-gh issue list -R <repo> --state closed --search "closed:<start>..<end>" --limit 1000 --json number,title,comments --jq '[.[] | {number, title, comments: [.comments[].body | select(startswith("REVIEW VERDICT: FIX") or contains("Retro:"))]} | select(.comments | length > 0)]'
+~/.agents/skills/retro/scripts/retro.py repos
+~/.agents/skills/retro/scripts/retro.py findings <repo> <start> <end>
 ```
 
-GitHub search returns at most 1000 issues per query. When a query returns 1000, run it again one
-day at a time (`closed:<day>..<day>`) so every issue in the window is read. An issue with 100 or
-more comments may be cut short: read it whole with `gh issue view <n> -R <repo> --comments`.
+`repos` pages through every Project 5 item, and `findings` through the repository's whole
+closed-issue list and every comment, so no repository, issue or comment is cut off. `findings` can
+take a few minutes on a busy repository.
 
 Keep from each comment the `Retro:` line (skip `none`) and each blocking finding of a
 `REVIEW VERDICT: FIX` comment. Record the issue number with each.

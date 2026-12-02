@@ -4564,7 +4564,7 @@ def retro_tick(opts, checkout, now=None):
     route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
     try:
         cfg = fleet_seat.account_usage.load_config()
-    except SystemExit as e:  # load_config exits on a bad account row; keep it inside this phase
+    except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
         raise OrcaError(f"retro account config: {e}") from None
     previous = saved.get("issue")
     spec = (f"/goal Post the retro proposals issue for the week ending {date}. Load the retro skill and follow it. "

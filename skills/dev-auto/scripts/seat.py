@@ -903,15 +903,26 @@ def main(argv=None):
             worker_args.extend(("--" + flag, value))
     if not args.task:
         worker_args.extend(("--task-title", f"#{args.issue} {args.role}"))
-        role_line = {"coder": "Role: load the worker skill.\n", "reviewer": "Role: load the reviewer skill.\n"}
-        spec = role_line.get(args.role, "") + f"Work as the {args.role} for issue {repo}#{args.issue}. Read the issue and follow its brief."
-        if args.role == "coder":
-            # The worker checks the claim its brief names before it starts.
+        spec = f"Work as the {args.role} for issue {repo}#{args.issue}. Read the issue and follow its brief."
+        if args.role in ("coder", "reviewer"):
             if args.spec_file:
                 at = worker_args.index("--spec-file")
                 del worker_args[at:at + 2]
                 spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
-            worker_args.extend(("--spec", spec.rstrip("\n") + f"\n\n{line}\n"))
+            if args.role == "coder":
+                goal, role = f"/goal Implement {repo}#{args.issue}.", "Role: load the worker skill."
+                spec = spec.rstrip("\n") + f"\n\n{line}\n"
+            else:
+                goal, role = f"/goal Review {repo}#{args.issue} and return the verdict.", "Role: load the reviewer skill."
+            # A spec file's own leading lines win, in either order.
+            for _ in range(2):
+                head, _, rest = spec.partition("\n")
+                if head.startswith("/goal "):
+                    goal, spec = head, rest.lstrip("\n")
+                elif head.startswith("Role: "):
+                    role, spec = head, rest.lstrip("\n")
+            spec = f"{goal}\n{role}\n{spec}"
+            worker_args.extend(("--spec", spec))
         elif not args.spec_file:
             worker_args.extend(("--spec", spec))
     if args.keep_open:

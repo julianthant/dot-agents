@@ -15,6 +15,12 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 - **Review.** Read the Reviewing card and the issue's `Review request: <sha>`.
   Check task CI for the current branch head and start a reviewer in the coder's
   worktree on a different model. The reviewer publishes and delivers the verdict.
+- **Goals.** Coder and reviewer briefs start with a `/goal` line followed by the `Role:` line.
+  Hand starts through `seat.py start --spec-file` keep the file's own
+  leading `/goal` and `Role:` lines and add whichever is missing.
+  Orca manages the launch and delivers the wrapped brief. The worker or reviewer skill sets and
+  confirms the session goal from the brief before starting the task. A session without a goal
+  tool continues without one.
 - **Watch.** Use Project Lease and execution-host evidence to restart a dead worker
   in its worktree or nudge a live worker once. A confirmed usage limit restarts
   the worker on another available account without using the same-commit restart

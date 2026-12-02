@@ -19,7 +19,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import datetime
-from functools import cached_property
+from functools import cache, cached_property
 import hashlib
 import inspect
 import shlex
@@ -678,20 +678,10 @@ def overlap(left, right):
                for a in map(root, left) for b in map(root, right))
 
 
-TOTAL_TICKETS = 10
-
-
-def active(t):
-    return t["kind"] in ("Task", "Bug") and bool(
-        t.get("live") or t.get("claimed") or t["assigned"] or t["busy"] or t["status"] == "In Progress")
-
-
-def fill_plan(tickets, seat, issue=None, owed=lambda: (), others=(), cap=TOTAL_TICKETS):
-    """`others` are the other repository's tickets: they count toward the Area rule and the total cap."""
+def fill_plan(tickets, seat, issue=None, owed=lambda: ()):
+    """Readiness and a seat per ticket. The Area rule and total cap are admission, which `seat.claim` alone decides."""
     held = []
     branches = set()
-    running = [t for t in (*tickets, *others) if active(t)]
-    areas = {t["area"] for t in running if t.get("area")}
     for t in sorted(tickets, key=lambda t: (-t["score"], t["number"])):
         if issue and t["number"] != issue:
             continue
@@ -712,8 +702,6 @@ def fill_plan(tickets, seat, issue=None, owed=lambda: (), others=(), cap=TOTAL_T
             (t.get("occupied"), "existing worktree"),
             (branch in branches, "task branch already planned"),
             (skip, skip[0] if skip else None),
-            (t.get("area") and t["area"] in areas, f"Area {t.get('area')} already has a live ticket"),
-            (len(running) >= cap, f"total cap of {cap} live tickets reached"),
         ) if condition), None)
         if reason:
             yield t, None, reason
@@ -744,9 +732,6 @@ def fill_plan(tickets, seat, issue=None, owed=lambda: (), others=(), cap=TOTAL_T
             t = dict(t, route=route, named_route=t["route"])
         held.append(dict(host=account.get("host", "local"), account=account["id"], agent=route[0], model=route[1], effort=route[2]))
         branches.add(branch)
-        running.append(t)
-        if t.get("area"):
-            areas.add(t["area"])
         yield t, account, None
 
 
@@ -881,7 +866,10 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
         raise OrcaError("target checkout must belong to julianthant/hr-relay or julianthant/dot-agents")
     repo = m[1]
     claim_git = lambda *a: command("git", "-C", str(repo_path), *a)
-    claims = fleet_seat.read_claims(claim_git)
+    # Snapshot tickets are hr-relay issues, whatever repository their code is in: their claims live there.
+    claim_remote = fleet_seat.claim_remote(claim_git, "hr-relay")
+    claims = fleet_seat.read_claims(claim_git, claim_remote)
+    open_issues = cache(fleet_seat.list_open_issues)
 
     def mark_claimed(items):
         for t in items:
@@ -891,9 +879,8 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
 
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
-    others = [t for t in everything if t["repo"] != repo]
     cfg = fleet_seat.account_usage.load_config()
-    cap = cfg.get("total_target_tickets", TOTAL_TICKETS)
+    cap = cfg.get("total_target_tickets", fleet_seat.TOTAL_TICKETS)
     wsl = "Juzzark-WSL"
     targets = {"local": cfg.get("local_target_tickets", float("inf"))}
     paths = {"local": repo_path}
@@ -924,7 +911,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
         if n not in claims or t.get("agent") or args.dry_run or (args.issue and n != args.issue):
             continue
         try:
-            held = fleet_seat.read_claim(claim_git, n)
+            held = fleet_seat.read_claim(claim_git, n, claim_remote)
             if not held or held.get("starter") != "tick" or held.get("issue") != n:
                 continue
             host = held.get("host", "local")
@@ -996,7 +983,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
     def owed():
         return owed_restores(db) if db else ()
 
-    for ticket, acct, reason in fill_plan(issues, seat, args.issue, owed, others, cap):
+    for ticket, acct, reason in fill_plan(issues, seat, args.issue, owed):
         route, n = ticket["route"], ticket["number"]
         decisions[n] = reason
         if reason:
@@ -1015,7 +1002,7 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
                 decisions[n] = "host unavailable"
                 continue
             candidate = next(fill_plan(current, lambda r, extra, **opts: seat(r, extra, latest, **opts),
-                                       n, owed, others, cap), None)
+                                       n, owed), None)
             # A failed WSL usage refresh can hide its seat while the Mac can still take other tickets.
             if candidate and candidate[2] in ("no seat", "ticket target reached", "coordinator account restore pending"):
                 if candidate[2] == "no seat" and not ticket.get("research"):
@@ -1029,10 +1016,11 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             sha = base_sha(host, paths[host], ticket)
             _, run = supervisor(args)
             try:
-                held = fleet_seat.claim(claim_git, n, starter="tick", run=run, host=host)
+                held = fleet_seat.claim(claim_git, "hr-relay", n, area=ticket.get("area"), cap=cap,
+                                        open_issues=open_issues, starter="tick", run=run, host=host)
             except fleet_seat.ClaimTaken as e:
-                # Another starter holds the ticket: start nothing, write nothing, send nothing.
-                decisions[n] = "claimed"
+                # Another starter holds the ticket, or admission refused it: start nothing, write nothing, send nothing.
+                decisions[n] = str(e) if isinstance(e, fleet_seat.ClaimRefused) else "claimed"
                 emit("skip", {"issue": n, "reason": str(e)})
                 continue
             claims[n] = held["sha"]
@@ -1279,7 +1267,7 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
                 "with the report or its location to the coordinating Run. Report a failed outcome if you cannot finish.")
     else:
         spec = (HERE.parent / "references/coder-spec.md").read_text().format(**t)
-        spec += f"\nClaim: {fleet_seat.claim_ref(number)} {claim['sha']}\n"
+        spec += f"\n{fleet_seat.claim_line('hr-relay', number, claim['sha'])}\n"
     actor, run = supervisor(args)
     import account_usage
     remote = host != "local"
@@ -1307,8 +1295,13 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
                      "--branch", branch, "--base-branch", t["base"], "--no-parent", "--setup", "skip")["worktree"]
         path = Path(wt["path"])
     settings_change = task = None
+    # A recorded request means an earlier attempt sent worker-start, whose worker may be running: until that start
+    # is reconciled, a failure keeps the claim, the Task and the worktree.
+    resumed = claim["request"] in (fleet_seat.account_usage.load_json(holds_path.with_name("seat-requests.json")) or {})
 
     def rollback(e):
+        if resumed:
+            raise OrcaError(f"#{number} claimed: resumed start for Task {task} pending, worktree {path} kept: {e}") from e
         left = ""
         if task:
             try:
@@ -1378,7 +1371,11 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
                                worker_args=(*actor, "--task", task, "--worktree", "path:" + str(path),
                                             *(("--keep-open",) if not research else ())))
     except StartNotApplied as e:
+        if resumed:
+            rollback(e)
         # Orca confirmed no start effects: free the ticket and keep the prepared worktree for inspection.
+        with fleet_seat.edit_holds(holds_path.with_name("seat-requests.json")) as requests:
+            requests.pop(claim["request"], None)
         release_claim(args, number, claim)
         failure = Unclaimed(f"#{number}: Orca confirmed no start effects; inspect prepared worktree {path}: {e}")
         for note in getattr(e, "__notes__", ()):
@@ -1402,8 +1399,9 @@ def derived_request(claim, purpose):
 
 
 def release_claim(args, number, claim):
+    git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
     try:
-        fleet_seat.release_claim(lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a), number, claim["sha"])
+        fleet_seat.release_claim(git, number, claim["sha"], fleet_seat.claim_remote(git, "hr-relay"))
     except (OSError, OrcaError, subprocess.SubprocessError) as e:
         log("claim release pending", {"issue": number, "reason": str(e)})
 
@@ -1690,9 +1688,10 @@ def fill(args, *, issues=None, heads=None, emit=log):
             return
         if getattr(args, "release", None) is not None:
             git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
-            held = fleet_seat.read_claim(git, args.release)
+            remote = fleet_seat.claim_remote(git, "hr-relay")
+            held = fleet_seat.read_claim(git, args.release, remote)
             if held:
-                fleet_seat.release_claim(git, args.release, held["sha"])
+                fleet_seat.release_claim(git, args.release, held["sha"], remote)
             log("released" if held else "no claim", {"issue": args.release})
             return
         with sqlite3.connect(path) as db:

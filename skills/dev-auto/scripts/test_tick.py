@@ -23,20 +23,24 @@ patch.object(pick.account_usage, "load_config", return_value={"account": []}).st
 # refs/claims on a fake origin, {issue: claim}; the real push and read-back run against git in the race tests.
 CLAIMS = {}
 REAL_CLAIM, REAL_READ_CLAIMS, REAL_READ_CLAIM = pick.claim, pick.read_claims, pick.read_claim
+REAL_CLAIM_REMOTE, REAL_RELEASE_CLAIM = pick.claim_remote, pick.release_claim
 
 
-def fake_claim(git, issue, **fields):
+def fake_claim(git, repo, issue, *, area=None, cap=10, open_issues=None, **fields):
     if issue in CLAIMS:
         raise pick.ClaimTaken(f"#{issue} is already claimed by {CLAIMS[issue]['sha']}")
-    CLAIMS[issue] = dict(fields, issue=issue, time=1, nonce="n", request=f"{issue:08d}-0000-4000-8000-000000000000",
-                         sha=f"claim-{issue}")
+    if reason := pick.refusal(list(CLAIMS.values()), repo, issue, area, cap):
+        raise pick.ClaimRefused(reason)
+    CLAIMS[issue] = dict(fields, repo=repo, issue=issue, area=area, time=1, nonce="n",
+                         request=f"{issue:08d}-0000-4000-8000-000000000000", sha=f"claim-{issue}")
     return CLAIMS[issue]
 
 
 patch.object(pick, "claim", side_effect=fake_claim).start()
-patch.object(pick, "read_claims", side_effect=lambda git: {n: c["sha"] for n, c in CLAIMS.items()}).start()
-patch.object(pick, "read_claim", side_effect=lambda git, issue: CLAIMS.get(issue)).start()
-patch.object(pick, "release_claim", side_effect=lambda git, issue, sha: CLAIMS.pop(issue)).start()
+patch.object(pick, "claim_remote", side_effect=lambda git, repo: repo).start()
+patch.object(pick, "read_claims", side_effect=lambda git, remote="origin": {n: c["sha"] for n, c in CLAIMS.items()}).start()
+patch.object(pick, "read_claim", side_effect=lambda git, issue, remote="origin": CLAIMS.get(issue)).start()
+patch.object(pick, "release_claim", side_effect=lambda git, issue, sha, remote="origin": CLAIMS.pop(issue)).start()
 
 def fixture_roadmap(source, **query):
     if source == "heads":
@@ -329,7 +333,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, patch.objec
     tasks = {}
     ticket = dict(base, number=51, sha="sha", base="origin/main", route=("claude", "claude-sonnet-5-5", "medium", "opus"))
     args = SimpleNamespace(anchor=None, run=None, repo_path=root)
-    claim = fake_claim(None, 51, starter="tick", run="fixture", host="local")
+    claim = fake_claim(None, "hr-relay", 51, starter="tick", run="fixture", host="local")
     def cli(*args):
         if args[0] == "git":
             return "sha" if "rev-parse" in args else ticket["branch"]
@@ -348,7 +352,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, patch.objec
         if verb == ("orchestration", "task-create"):
             spec = option(args, "--spec")
             check.assertTrue(spec.startswith("/goal Implement julianthant/hr-relay#51"))
-            check.assertIn("Claim: refs/claims/51 claim-51", spec)
+            check.assertIn("Claim: julianthant/hr-relay refs/claims/51 claim-51", spec)
             request = option(args, "--retry-request")
             check.assertNotEqual(request, claim["request"])
             tasks.setdefault(request, f"fixture-task{len(tasks) or ''}")
@@ -490,7 +494,7 @@ with TemporaryDirectory() as tmp:
           patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "fixture"}), redirect_stdout(io.StringIO()) as output):
         with sqlite3.connect(root / "state") as db:
             def launch():
-                held = CLAIMS.get(51) or fake_claim(None, 51, starter="tick", run="fixture", host="local")
+                held = CLAIMS.get(51) or fake_claim(None, "hr-relay", 51, starter="tick", run="fixture", host="local")
                 return tick.launch(db, root, codex_ticket, "local", args, holds, held)
             with check.assertRaisesRegex(tick.Unclaimed, f"codex account selection changed.*worktree {root}"):
                 launch()
@@ -532,6 +536,19 @@ with TemporaryDirectory() as tmp:
             # A lost reply still restores the previous account and keeps the claim for the next fill.
             check.assertEqual(active, ["coord"])
             check.assertIn(51, CLAIMS)
+            # The lost start's worker may be running: a failed replay of the Task, or a refusal, keeps the claim, the
+            # Task and the worktree until the start is reconciled.
+            cancelled = len(cancels)
+            task_fails[0] = True
+            with check.assertRaisesRegex(tick.OrcaError, f"resumed start for Task None pending, worktree {root} kept"):
+                launch()
+            refused = True
+            with check.assertRaisesRegex(tick.OrcaError, "resumed start for Task fixture-task pending"):
+                launch()
+            refused = False
+            check.assertIn(51, CLAIMS)
+            check.assertEqual(len(cancels), cancelled)
+            check.assertTrue(root.exists())
             operations.clear()
             edit_fails[0] = True  # the Project write fails; the start is already confirmed
             tick.fill_tick(args, db)
@@ -669,7 +686,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     root = Path(tmp)
     stuck = dict(ticket, number=40, branch="task/a/stuck", paths=["src/occupied", "src/unrelated"], agent=None)
     overlap_ticket = dict(ticket, number=41, branch="task/a/overlap", kind="Bug", paths=["src/occupied/file"], agent=None)
-    held = fake_claim(None, 40, starter="tick", run="different", host="local")
+    held = fake_claim(None, "hr-relay", 40, starter="tick", run="different", host="local")
     (root / "seat-requests.json").write_text(json.dumps({held["request"]: dict(
         account="held", label="held", route=base["route"], host="local", time=1, fallback=None)}))
     args = SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json")
@@ -696,85 +713,150 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     check.assertEqual(picker.call_args.kwargs["holds"][0]["account"], "held")
     check.assertEqual(sorted(CLAIMS), [40, 41, 51])
 
-# Two starters race for one ticket against a real origin: the hand start's claim lands between the tick's read of
-# the claims and its own push. The tick's push is rejected, so it starts nothing, writes nothing and sends nothing.
-with TemporaryDirectory() as tmp, ExitStack() as stack:
-    CLAIMS.clear()
-    root = Path(tmp)
+# Two production starters race against real origins: fill (tick) and a hand `seat.py claim` + `seat.py start`. Every
+# claim goes through the real admission, push and read-back; each start runs to the worker-start boundary
+# (seat.start). Whichever claims second starts nothing, for the same ticket or another ticket of the same Area.
+def real_origins(root):
     sh = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True)
-    sh("init", "--quiet", "--bare", "origin.git")
-    sh("clone", "--quiet", "origin.git", "tick")
-    sh("clone", "--quiet", "origin.git", "hand")
-    real_git = tick.command
-    writes = []
-    def racing_git(*argv):
-        if "get-url" in argv:
-            return "git@github.com:julianthant/hr-relay.git"
-        if argv[0] == "git" and any(v in argv for v in ("ls-remote", "fetch", "cat-file", "hash-object", "commit-tree", "push")) \
-                and "refs/heads/main" not in " ".join(argv):
-            return real_git(*argv)
-        if argv[0] != "git":
-            writes.append(argv)
-        return git(*argv)
-    def hand_first(git_, issue, **fields):
-        hand = REAL_CLAIM(pick.repo_git(root / "hand"), issue, starter="hand")
-        workers.append(hand["sha"])
-        return REAL_CLAIM(git_, issue, **fields)
-    workers = []
-    stack.enter_context(patch.object(tick, "command", racing_git))
-    stack.enter_context(patch.object(pick, "read_claims", REAL_READ_CLAIMS))
-    stack.enter_context(patch.object(pick, "read_claim", REAL_READ_CLAIM))
-    stack.enter_context(patch.object(pick, "claim", side_effect=hand_first))
-    stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None)]))
-    stack.enter_context(patch.object(tick, "inventory", return_value=set()))
-    stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
-    stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
-    stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
-    start = stack.enter_context(patch.object(tick, "launch"))
-    output = stack.enter_context(redirect_stdout(io.StringIO()))
-    decisions = tick.fill_tick(SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json"), None)
-    start.assert_not_called()
-    check.assertEqual((len(workers), decisions), (1, {51: "claimed"}))
-    check.assertIn("already claimed by " + workers[0], output.getvalue())
-    check.assertEqual(writes, [])
-    check.assertEqual(REAL_READ_CLAIMS(pick.repo_git(root / "tick")), {51: workers[0]})
+    for repo in pick.REPOS:
+        sh("init", "--quiet", "--bare", f"julianthant/{repo}.git")
+    sh("clone", "--quiet", "julianthant/hr-relay.git", "tick")
+    sh("clone", "--quiet", "julianthant/hr-relay.git", "hand")
+    sh("clone", "--quiet", "julianthant/dot-agents.git", "dot")
 
-# Readiness: one live ticket per Area, and a total cap across hosts that counts the other repository's tickets.
-area = lambda n, name, **kw: dict(base, number=n, branch=f"task/a/{n}", paths=[f"src/{n}"], area=name, **kw)
-plan = {t["number"]: why for t, _, why in tick.fill_plan(
-    [area(1, "fleet", status="In Progress", assigned=True), area(2, "fleet"), area(3, "roadmap"), area(4, "roadmap"),
-     area(5, None), area(6, None)], lambda t, held: (account, t["route"], []))}
-check.assertEqual(plan, {1: "active work", 2: "Area fleet already has a live ticket", 3: None,
-                         4: "Area roadmap already has a live ticket", 5: None, 6: None})
-check.assertEqual(tick.fill_plan.__defaults__[-1], 10)
-others = [area(9, "relay", repo="dot-agents", claimed=True)]
-plan = {t["number"]: why for t, _, why in tick.fill_plan(
-    [area(1, "a", live=True, occupied=True), area(2, "b"), area(3, "c")], lambda t, held: (account, t["route"], []), others=others, cap=3)}
-check.assertEqual(plan, {1: "existing worktree", 2: None, 3: "total cap of 3 live tickets reached"})
 
-# The cap comes from accounts.toml and holds in a real fill: the second ticket waits even with free seats.
+def real_claims(stack):
+    for name, real in (("claim", REAL_CLAIM), ("read_claims", REAL_READ_CLAIMS), ("read_claim", REAL_READ_CLAIM),
+                       ("claim_remote", REAL_CLAIM_REMOTE), ("release_claim", REAL_RELEASE_CLAIM)):
+        stack.enter_context(patch.object(pick, name, real))
+    stack.enter_context(patch.object(pick, "list_open_issues", lambda repo: set(range(1, 100))))
+
+
+CLAIM_GIT = ("ls-remote", "fetch", "cat-file", "hash-object", "commit-tree", "push")
+REAL_COMMAND = tick.command
+
+
+def claim_router(root, fallback):
+    """Fill's checkout reports a GitHub origin; claim git runs for real against the local bare repositories."""
+    def route(*argv):
+        if argv[0] == "git" and "get-url" in argv:
+            return "https://github.com/julianthant/hr-relay.git"
+        if argv[0] == "git" and any(v in argv for v in CLAIM_GIT) and "refs/heads/main" not in " ".join(argv):
+            return REAL_COMMAND(*(a.replace("https://github.com/julianthant/", f"{root}/julianthant/") for a in argv))
+        return fallback(*argv)
+    return route
+
+for hand_issue in (51, 52):
+    with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
+        CLAIMS.clear()
+        root = Path(tmp)
+        real_origins(root)
+        card = {"data": {"repository": {"issue": {"projectItems": {"nodes": [
+            {"id": "card", "project": {"id": "project"}, "area": {"name": "fleet"}}]}}}}}
+        writes = []
+        def other_command(*argv):
+            if argv[0] == "git" and "--show-current" in argv:
+                return ticket["branch"]
+            if argv[:3] == ("gh", "api", "graphql"):
+                return json.dumps(card)
+            if argv[:3] == ("gh", "issue", "view"):
+                return "Tier: backend"
+            if argv[0] != "git":
+                writes.append(argv)
+            return git(*argv)
+        workers = []
+        def worker_start(cfg, role, issue, host, route, **kw):
+            workers.append((issue, kw["request"]))
+            return dict(account="seat", label="seat", route=("codex", "gpt-6.2-sol", "high", None), dispatch="d",
+                        terminal="t")
+        hand = root / "hand"
+        def hand_start(issue):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                if pick.main(["claim", "--issue", str(issue), "--checkout", str(hand)]):
+                    return
+                sha = json.loads(out.getvalue())["sha"]
+                spec = hand / "spec.md"
+                spec.write_text("brief")
+                check.assertEqual(pick.main(["start", "--role", "coder", "--issue", str(issue), "--claim", sha,
+                                             "--checkout", str(hand), "--host", "local",
+                                             "--route", "codex/gpt-6.2-sol/high", "--spec-file", str(spec)]), 0)
+        real_claims(stack)
+        tick_claim, real_live = pick.claim, pick.live_claims
+        armed = []
+        def hand_first(git_, repo, issue, **fields):
+            armed[:] = [fields.get("starter") == "tick"]
+            return tick_claim(git_, repo, issue, **fields)
+        def live(git_, open_issues=None):
+            found = real_live(git_, open_issues)
+            if armed.pop() if armed else False:
+                hand_start(hand_issue)  # the hand start lands between the tick's admission check and its push
+            return found
+        stack.enter_context(patch.object(pick, "claim", side_effect=hand_first))
+        stack.enter_context(patch.object(pick, "live_claims", side_effect=live))
+        stack.enter_context(patch.object(pick, "start", side_effect=worker_start))
+        stack.enter_context(patch.object(pick, "STATE", root))
+        stack.enter_context(patch.object(tick, "command", claim_router(root, other_command)))
+        stack.enter_context(patch.object(tick, "project_meta", return_value={"id": "project"}))
+        stack.enter_context(patch.object(tick, "runtime", side_effect=lambda *a: {"task": {"id": "T"}}))
+        stack.enter_context(patch.object(tick, "confirm_start"))
+        stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None, area="fleet")]))
+        def found_tree(path, items, repo, emit, host, counts):
+            for t in items:
+                t["tree"] = {"path": str(root / "tick"), "branch": "refs/heads/" + ticket["branch"], "id": "wt"}
+            return set()
+        stack.enter_context(patch.object(tick, "inventory", side_effect=found_tree))
+        stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
+        stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
+        stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
+        output = stack.enter_context(redirect_stdout(io.StringIO()))
+        args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
+        decisions = tick.fill_tick(args, db)
+        claims = REAL_READ_CLAIMS(pick.repo_git(root / "tick"))
+        check.assertEqual(len(workers), 1, workers)
+        check.assertEqual(list(claims), [hand_issue])
+        check.assertEqual(workers[0][1], REAL_READ_CLAIM(pick.repo_git(root / "tick"), hand_issue)["request"])
+        if hand_issue == 51:
+            check.assertEqual(decisions, {51: "claimed"})
+        else:
+            check.assertEqual(decisions, {51: "Area fleet already has a live ticket (hr-relay#52)"})
+        check.assertEqual(writes, [])
+        # Once the tick holds the ticket, a hand start is refused at its claim and starts nothing.
+        stack.enter_context(patch.object(pick, "claim", tick_claim))
+        pick.release_claim(pick.repo_git(hand), hand_issue, claims[hand_issue])
+        workers.clear()
+        tick.fill_tick(args, db)
+        hand_start(hand_issue)
+        check.assertEqual([issue for issue, _ in workers], [51])
+
+# Admission in a real fill reads production claim state on both repositories: a dot-agents claim holds its Area
+# against hr-relay tickets and counts toward the total cap from accounts.toml.
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     CLAIMS.clear()
     root = Path(tmp)
-    stack.enter_context(patch.object(tick, "command", git))
+    real_origins(root)
+    real_claims(stack)
+    REAL_CLAIM(pick.repo_git(root / "dot"), "dot-agents", 9, area="fleet", cap=10, starter="hand")
+    stack.enter_context(patch.object(tick, "command", claim_router(root, git)))
     stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [
-        dict(ticket, agent=None, number=n, branch=f"task/a/{n}", paths=[f"src/{n}"]) for n in (70, 71)] + [
-        dict(ticket, number=72, repo="dot-agents", status="In Progress", assigned=True)]))
+        dict(ticket, agent=None, number=n, branch=f"task/a/{n}", paths=[f"src/{n}"], area=area)
+        for n, area in ((70, "fleet"), (71, "roadmap"), (72, "ui"))]))
     stack.enter_context(patch.object(tick, "inventory", return_value=set()))
     stack.enter_context(patch.object(tick, "supervisor", return_value=([], "own")))
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={"total_target_tickets": 2}))
     stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
     start = stack.enter_context(patch.object(tick, "launch"))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
-    decisions = tick.fill_tick(SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json"), None)
-    check.assertEqual(decisions, {70: None, 71: "total cap of 2 live tickets reached"})
-    check.assertEqual([c.args[2]["number"] for c in start.call_args_list], [70])
+    decisions = tick.fill_tick(SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json"), None)
+    check.assertEqual(decisions, {70: "Area fleet already has a live ticket (dot-agents#9)", 71: None,
+                                  72: "total cap of 2 live tickets reached"})
+    check.assertEqual([c.args[2]["number"] for c in start.call_args_list], [71])
+    check.assertEqual(sorted(REAL_READ_CLAIMS(pick.repo_git(root / "tick"))), [71])
 
 # Release deletes only the named ticket's claim and starts nothing.
 with TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)), patch.object(tick, "fill_tick") as fill:
     CLAIMS.clear()
-    fake_claim(None, 40, starter="tick")
-    fake_claim(None, 41, starter="hand")
+    fake_claim(None, "hr-relay", 40, starter="tick")
+    fake_claim(None, "hr-relay", 41, starter="hand")
     with redirect_stdout(io.StringIO()) as output:
         tick.main(["fill", "--release", "40", "--repo-path", tmp])
         tick.main(["fill", "--release", "42", "--repo-path", tmp])
@@ -884,7 +966,7 @@ for interrupted in ("clean", "committed", "untracked", "preexisting"):
               patch.object(tick, "supervisor", return_value=([], "run")),
               redirect_stdout(io.StringIO()), check.assertRaisesRegex(tick.OrcaError, "account selection failed")):
             CLAIMS.clear()
-            tick.launch(db, repo, test_ticket, "local", args, repo / "holds.json", fake_claim(None, 51, starter="tick"))
+            tick.launch(db, repo, test_ticket, "local", args, repo / "holds.json", fake_claim(None, "hr-relay", 51, starter="tick"))
         check.assertEqual(CLAIMS, {})
         check.assertEqual(checkout.exists(), interrupted != "clean")
         check.assertEqual(bool(git_at(repo, "branch", "--list", branch)), interrupted != "clean")
@@ -4063,7 +4145,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db:
           patch.object(pick, "pick", slots), patch.object(pick, "STATE", root),
           patch.object(pick, "live_handles", return_value=set()), patch.object(pick.account_usage, "load_config", return_value={})):
         tick.launch(db, root, planned, "local", SimpleNamespace(repo_path=root), root / "holds.json",
-                    fake_claim(None, planned["number"], starter="tick"))
+                    fake_claim(None, "hr-relay", planned["number"], starter="tick"))
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
     assert edits[-1][-1].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")
@@ -4174,12 +4256,12 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
         assert all(call.args[4] == host for call in picker.call_args_list)
     elif has_receipt:
         with check.assertRaisesRegex(tick.OrcaError, "unverified worker"):
-            tick.launch(db, checkout, work, host, args, args.holds, fake_claim(None, 99, starter="tick", run="run", host=host))
+            tick.launch(db, checkout, work, host, args, args.holds, fake_claim(None, "hr-relay", 99, starter="tick", run="run", host=host))
         assert tick.review_state(db, "run", 99) is None
         execution_worktree = wt["id"]
     else:
         with check.assertRaisesRegex(tick.OrcaError, "start receipt unavailable"):
-            tick.launch(db, checkout, work, host, args, args.holds, fake_claim(None, 99, starter="tick", run="run", host=host))
+            tick.launch(db, checkout, work, host, args, args.holds, fake_claim(None, "hr-relay", 99, starter="tick", run="run", host=host))
     listed = True
     with redirect_stdout(io.StringIO()) as output:
         tick.fill_tick(args, db, issues=[dict(work, agent=None)])

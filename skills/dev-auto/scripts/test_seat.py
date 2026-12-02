@@ -839,6 +839,10 @@ with TemporaryDirectory() as temp:
     assert [k["request"] for k in starts] == [
         held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
     assert [k["replaces"] for k in starts[2:]] == ["done-dispatch"] * 2
+    for launch in starts[2:]:
+        brief = launch["worker_args"][launch["worker_args"].index("--spec") + 1]
+        assert brief.splitlines()[0] == "Role: load the worker skill."
+        assert pick.last_spec_line(brief) == line
     # A checkout of another repository cannot claim for this one.
     with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
         pick.checkout_git(root / "relay", "dot-agents")

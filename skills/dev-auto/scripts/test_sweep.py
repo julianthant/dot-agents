@@ -2273,6 +2273,13 @@ class LeaseWatchAcceptance(TestCase):
                 self.assertNotIn(self.start, [event[:2] for event in f.events])
                 self.assertFalse(f.cards)
 
+    def test_brief_roles_identify_workers_without_role_words_in_the_task_title(self):
+        for marker, role in (("worker", "coder"), ("reviewer", "reviewer")):
+            with self.subTest(marker=marker):
+                self.assertEqual(sweep.task_role({
+                    "task_title": "#553: resume", "spec": f"Role: load the {marker} skill."
+                }), role)
+
     def test_followup_appearing_during_seat_selection_defers_restart(self):
         f = self.fleet
         f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"

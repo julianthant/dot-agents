@@ -25,8 +25,8 @@ spend your context on judgment. Sweep mechanics: [references/sweep.md](reference
 - **The sweep** starts ready tickets, starts a different-model reviewer for each
   `Review request: <sha>` comment, restarts dead workers on every host, finishes a dead worker's
   cleanup, dispatches the development full run and starts the `signal`, `retro` and deepening
-  audit workers. It refuses to start a ticket that owns a file over 1,500 lines with a live
-  ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
+  audit workers. It refuses to start a ticket that owns an over-ceiling file (one the repository's size guard
+  lists) with a live ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
 - **Workers** (`worker` skill) set their card, run FIX rounds from the reviewer's verdict, land
   their PR and clean up. **Reviewers** (`reviewer` skill) post the verdict on the issue and send
   it to the Run as their `worker_done`; the sweep relays it to the coder.

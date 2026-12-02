@@ -7,8 +7,9 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 - **Start.** Read ticket readiness and occupied worktrees, claim a ready ticket,
   and start its coder through `seat.py`. Claims enforce the Area and total ticket
   limits. A lost launch receipt is reconciled against the same claim and request.
-  A ticket that owns a file over 1,500 lines (counted on its base ref) with a
-  live ticket is skipped, with a reason naming the live issue and the file.
+  A ticket that owns an over-ceiling file with a live ticket is skipped, with a
+  reason naming the live issue and the file. The over-ceiling files are those
+  `source-size-ceilings.json` lists on the ticket's base ref.
 - **Review.** Read the Reviewing card and the issue's `Review request: <sha>`.
   Check task CI for the current branch head and start a reviewer in the coder's
   worktree on a different model. The reviewer publishes and delivers the verdict.

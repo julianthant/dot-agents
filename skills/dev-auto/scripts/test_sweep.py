@@ -135,7 +135,7 @@ def option(argv, flag):
 # Exercise launch through the real advisor file, claim requests, hold and Project-edit boundary. A repeated launch
 # for the same claim replays the Task and the start instead of making a second worker.
 from types import SimpleNamespace
-with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, patch.object(pick, "STATE", Path(tmp)):
+with TemporaryDirectory() as tmp, patch.object(pick, "STATE", Path(tmp)):
     CLAIMS.clear()
     root = Path(tmp)
     card = []
@@ -397,7 +397,7 @@ check.assertEqual(sweep.codex_prompt(["unrelated transcript", *menu, "unrelated 
 check.assertIsNone(sweep.codex_prompt(['I did not see the "Hooks need review" screen.']))
 
 # An in-pane worker cannot select somebody else's anchor even with a valid-looking Run.
-with sqlite3.connect(":memory:") as db, patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), \
+with patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE":"fixture"}), \
         patch.object(sweep, "runtime") as call:
     with check.assertRaisesRegex(sweep.OrcaError, "pane-less"):
         sweep.launch(None, ticket, "local", SimpleNamespace(anchor="external", run="run"), None, claim)
@@ -495,7 +495,7 @@ with TemporaryDirectory() as temp, ExitStack() as stack:
 
 # A claim another Run's fill made stays pending there and still holds its seat. A Bug can start alongside live
 # work on overlapping paths.
-with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
+with TemporaryDirectory() as tmp, ExitStack() as stack:
     CLAIMS.clear()
     root = Path(tmp)
     stuck = dict(ticket, number=40, branch="task/a/stuck", paths=["src/occupied", "src/unrelated"], agent=None)
@@ -560,7 +560,7 @@ def claim_router(root, fallback):
     return route
 
 for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
-    with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
         CLAIMS.clear()
         root = Path(tmp)
         real_origins(root)
@@ -2778,7 +2778,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert send_attempts[0][1], send_attempts
     assert len(specs) == 1
     assert specs[0].startswith("/goal Implement julianthant/dot-agents#57")
-    assert "Load the worker skill" in specs[0]
+    assert specs[0].splitlines()[1] == "Role: load the worker skill."
     assert specs[0].splitlines()[-1] == "Claim: julianthant/dot-agents refs/claims/57 claim-57"
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
     assert edits[-1][-1].splitlines()[0] == (
@@ -2910,7 +2910,7 @@ def remote_start(root, stack, has_receipt, repo="hr-relay"):
 
 
 for has_receipt, repo in ((True, "hr-relay"), (False, "hr-relay"), (True, "dot-agents")):
-    with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
         remote_start(Path(tmp).resolve(), stack, has_receipt, repo)
 
 
@@ -3135,7 +3135,7 @@ with TemporaryDirectory() as tmp:
     assert sent == [listing]
 
 # Run fill against a real detached checkout and an Orca receipt with a pasted, unrun Grok prompt.
-with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
+with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()
     checkout = root / "checkout"
     git = ("git", "-C", str(checkout))

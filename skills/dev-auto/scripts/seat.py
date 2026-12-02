@@ -914,12 +914,13 @@ def main(argv=None):
                 spec = spec.rstrip("\n") + f"\n\n{line}\n"
             else:
                 goal, role = f"/goal Review {repo}#{args.issue} and return the verdict.", "Role: load the reviewer skill."
-            # A spec file's own leading lines win.
-            if spec.startswith("/goal "):
-                goal, _, spec = spec.partition("\n")
-                spec = spec.lstrip("\n")
-            if spec.startswith("Role: "):
-                role, _, spec = spec.partition("\n")
+            # A spec file's own leading lines win, in either order.
+            for _ in range(2):
+                head, _, rest = spec.partition("\n")
+                if head.startswith("/goal "):
+                    goal, spec = head, rest.lstrip("\n")
+                elif head.startswith("Role: "):
+                    role, spec = head, rest.lstrip("\n")
             spec = f"{goal}\n{role}\n{spec}"
             worker_args.extend(("--spec", spec))
         elif not args.spec_file:

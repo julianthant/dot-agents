@@ -23,8 +23,9 @@ the Run. Mail it with no `--to` for a question, a park or a stop.
 0. If the brief has a `/goal <objective>` line, set that objective before starting work.
    Use Codex's `create_goal` or Claude's session `SetGoal` tool, and confirm it is active with
    `get_goal` or `GetGoal`, respectively. Reuse the same goal if it is already active.
-   If your session has no goal tool or the goal won't activate, note that in the progress file
-   once you reach Progress and continue; it never blocks the ticket.
+   If your session has no goal tool, note that in the progress file once you reach Progress and
+   continue. If it has one but the goal isn't active, retry once, then report the blocker before
+   starting work.
 1. Check your claim. Your brief ends with `Claim: julianthant/<repo> refs/claims/<n> <sha>`. Run
    `git ls-remote https://github.com/julianthant/<repo>.git refs/claims/<n>`; if its first field
    is not that SHA, send `worker_done --outcome failed` with subject `claim mismatch` and stop:

@@ -779,11 +779,12 @@ with TemporaryDirectory() as temp:
             assert pick.main([*reviewer, "--spec-file", "-"]) == 0
         # A file's own /goal and Role lines stay; only a missing one is added.
         own_goal, role = "/goal Land julianthant/hr-relay#58 by its ruling.", "Role: load the worker skill."
-        for head in (f"{own_goal}\n{role}\n", f"{own_goal}\n\n{role}\n", f"{own_goal}\n", f"{role}\n"):
+        for head in (f"{own_goal}\n{role}\n", f"{own_goal}\n\n{role}\n", f"{role}\n{own_goal}\n",
+                     f"{own_goal}\n", f"{role}\n"):
             spec_file.write_text(head + custom)
             assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
     replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
-    assert len(starts) == 10, starts
+    assert len(starts) == 11, starts
     assert [k["request"] for k in starts[:4]] == [
         held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
     assert [k["replaces"] for k in starts[2:4]] == ["done-dispatch"] * 2
@@ -798,7 +799,7 @@ with TemporaryDirectory() as temp:
         args = launch["worker_args"]
         assert "--spec-file" not in args
         assert args[args.index("--spec") + 1] == f"{goal}\nRole: load the {skill} skill.\n{custom}{ending}"
-    for launch, goal in zip(starts[6:], (own_goal, own_goal, own_goal, "/goal Implement julianthant/hr-relay#58.")):
+    for launch, goal in zip(starts[6:], (*[own_goal] * 4, "/goal Implement julianthant/hr-relay#58.")):
         args = launch["worker_args"]
         assert args[args.index("--spec") + 1] == f"{goal}\n{role}\n{custom}\n{line}\n"
     # A checkout of another repository cannot claim for this one.

@@ -18,7 +18,8 @@ Dispatch. Your `worker_done` goes to the Run, and the sweep relays it to that co
 If the brief has a `/goal <objective>` line, set that objective before reviewing.
 Use Codex's `create_goal` or Claude's session `SetGoal` tool, and confirm it is active with
 `get_goal` or `GetGoal`, respectively. Reuse the same goal if it is already active.
-If your session has no goal tool or the goal won't activate, continue with the review.
+If your session has no goal tool, continue with the review. If it has one but the goal isn't
+active, retry once, then report the blocker before reviewing.
 
 ## Rules
 

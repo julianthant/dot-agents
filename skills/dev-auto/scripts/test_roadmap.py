@@ -836,6 +836,34 @@ class Roadmap(unittest.TestCase):
                 self.assertEqual([query for source, query in calls if source == "jobs"],
                                  [] if conclusion == "success" else [{"repo": repo, "id": 2, "attempt": 2}])
 
+    def test_ci_wait_renews_issue_lease_while_waiting(self):
+        spec = spec_from_loader("ci_wait", SourceFileLoader("ci_wait", str(Path(tick.__file__).with_name("ci-wait"))))
+        client = module_from_spec(spec)
+        spec.loader.exec_module(client)
+        now = 0
+        renewals = []
+        sha = "a" * 40
+
+        def read(source, **query):
+            self.assertEqual(source, "runs")
+            if now > 1200:
+                return [{"head_sha": sha, "path": "tests.yml", "event": "pull_request", "status": "completed",
+                         "conclusion": "success", "id": 1, "html_url": "current"}]
+            return []
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with (patch.object(client, "read", side_effect=read), patch.object(client, "sleep", sleep),
+              patch.object(client, "monotonic", lambda: now),
+              patch.object(client, "lease_writer", return_value=lambda: renewals.append(now), create=True) as lease,
+              patch.object(sys, "argv", ["ci-wait", sha, "--repo", "dot-agents", "--issue", "66"]),
+              redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            self.assertEqual(client.main(), 0)
+        lease.assert_called_once_with("dot-agents", 66)
+        self.assertEqual(renewals, [0, 600, 1200])
+
 
 if __name__ == "__main__":
     unittest.main()

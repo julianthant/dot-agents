@@ -3,17 +3,19 @@ export type Issue = {
   n: number; t: string; type: string | null; open: boolean; done: boolean; ms: string | null; later: boolean
   parent: number | null; kids: number; kidsDone: number; blockers: number[]; deps: number[]
   who: string | null; updated: string; status: string | null; agent: string | null; area: string | null
+  agentLabel?: string | null; repo?: 'dot-agents'
   ready?: boolean; holdReason?: string | null
   now?: NowState | null
 }
 export type DevPr = { n: number; t: string; head: string; auto: boolean; draft: boolean; checks: string; issues: number[]; updated: string }
 type NowState = {
   stage: 0 | 1 | 2 | 3; status: string; warning: boolean
+  step?: string | null; operatorAction?: boolean
   who: { role: string; model: string | null; host: string }[]
   pr: (DevPr & { repo: 'hr-relay' | 'dot-agents' }) | null
 }
 export type Data = {
-  generated?: string; githubFetchedAt?: string | null; areas: string[]; milestones?: string[]; issues: Issue[]
+  generated?: string; githubFetchedAt?: string | null; areas: string[]; milestones?: string[]; issues: Issue[]; agentIssues?: Issue[]
   githubStatus?: {
     limitedUntil: number | null
     graphql?: { limitedUntil: number | null }
@@ -30,10 +32,10 @@ export type Kind = 'you' | 'run' | 'blk' | 'ready'
 export type Person = { role: string; model: string; acct: string }
 
 export const REPO = 'https://github.com/julianthant/hr-relay'
-export const issueUrl = (n: number) => `${REPO}/issues/${n}`
+export const issueUrl = (n: number, repo?: Issue['repo']) => `${repo ? `https://github.com/julianthant/${repo}` : REPO}/issues/${n}`
 export const prUrl = (n: number, repo: 'hr-relay' | 'dot-agents' = 'hr-relay') => `https://github.com/julianthant/${repo}/pull/${n}`
 export const STAGES = ['Code', 'Task CI', 'Review', 'PR'] as const
-export const KIND_LABEL: Record<Kind, string> = { you: 'needs you', run: 'in progress', blk: 'blocked', ready: 'ready' }
+export const KIND_LABEL: Record<Kind, string> = { you: 'Waiting for the operator', run: 'in progress', blk: 'blocked', ready: 'ready' }
 const DEFAULT_MS = ['Staging cut', 'Mac sign-off', 'Windows', 'Later']
 
 export function ago(iso: string | null | undefined) {
@@ -60,13 +62,13 @@ export function build(d: Data) {
   for (const p of P.devPrs ?? []) for (const n of p.issues) prByIssue.set(n, p)
 
   const running = (i: Issue) => i.open && (i.status === 'In Progress' || (!!i.agent && i.agent !== 'Queued'))
-  const needsYou = (i: Issue) => i.open && (i.now ? i.now.status.startsWith('needs you') : i.agent === 'Needs you')
+  const needsYou = (i: Issue) => i.open && (i.now?.operatorAction ?? i.agent === 'Needs you')
   const isTicket = (i: Issue) => i.type === 'Task' || i.type === 'Bug'
   const kind = (i: Issue): Kind => (
     needsYou(i) ? 'you' : running(i) ? 'run' : (isTicket(i) ? i.ready !== true : i.blockers.length > 0) ? 'blk' : 'ready'
   )
   const stageOf = (i: Issue) => i.now?.stage ?? (prByIssue.has(i.n) || i.agent === 'Merging' ? 3 : i.agent === 'Reviewing' || i.agent === 'Needs you' ? 2 : i.agent === 'CI running' ? 1 : 0)
-  const msOf = (i: Issue) => i.ms ?? (i.parent ? by.get(i.parent)?.ms : null) ?? (i.later ? 'Later' : null)
+  const msOf = (i: Issue) => i.ms ?? (i.parent && !i.repo ? by.get(i.parent)?.ms : null) ?? (i.later ? 'Later' : null)
   const label = (i: Issue) => i.t.split(' / ').pop()!
 
   // A work item is a leaf: a ticket, or a feature not split into tickets yet.
@@ -136,7 +138,9 @@ export function build(d: Data) {
   }
   const tickets = all.filter(isTicket).filter((i) => i.open || i.done)
   const open = tickets.filter((i) => i.open)
-  const inFlight = open.filter((i) => i.now).sort((a, b) => +needsYou(b) - +needsYou(a) || +!!b.now?.warning - +!!a.now?.warning || stageOf(b) - stageOf(a) || a.n - b.n)
+  const urgent = (a: Issue, b: Issue) => +needsYou(b) - +needsYou(a) || +!!b.now?.warning - +!!a.now?.warning || stageOf(b) - stageOf(a) || a.n - b.n
+  const inFlight = open.filter((i) => i.now).sort(urgent)
+  const workerRows = [...inFlight, ...(d.agentIssues ?? [])].sort(urgent)
   const moving = new Set(inFlight.map((i) => i.n))
   // Header counts and the side lists share one set: open tickets, split into in flight, ready and blocked.
   const readyTickets = open.filter((i) => i.ready === true && !moving.has(i.n)).sort((a, b) => holds(b.n) - holds(a.n) || a.n - b.n)
@@ -144,7 +148,7 @@ export function build(d: Data) {
 
   return {
     by, kids, running, needsYou, kind, stageOf, msOf, label, holds, unblocks, prByIssue,
-    overall: tally(tickets), milestones, gridRows, maxWave, inFlight, readyTickets, blockedTickets, featureState,
+    overall: tally(tickets), milestones, gridRows, maxWave, inFlight, workerRows, readyTickets, blockedTickets, featureState,
   }
 }
 export type Model = ReturnType<typeof build>

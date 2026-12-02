@@ -63,6 +63,9 @@ ISSUES_INTERVAL = 45
 ISSUE_PAGE = 37
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
+AGENT_LABELS = {"Queued": "Waiting to start", "Coding": "Writing code", "CI running": "Waiting for CI",
+                "Reviewing": "In review", "Fixing": "Fixing review findings", "Needs you": "Waiting for the operator",
+                "Handed off": "Handed off", "Merging": "Merging"}
 
 
 def github_query(query):
@@ -70,7 +73,8 @@ def github_query(query):
 
 
 def row(n):
-    it = next((i for i in n["projectItems"]["nodes"] if i["project"]["number"] == sweep.PROJECT), {})
+    it = next((i for i in n["projectItems"]["nodes"] if i["project"]["number"] == sweep.PROJECT
+               and i["project"]["owner"]["login"] == sweep.OWNER), {})
     v = lambda k: (it.get(k) or {}).get("name")
     s = n["subIssuesSummary"] or {}
     return dict(n=n["number"], t=n["title"], type=(n["issueType"] or {}).get("name"), open=n["state"] == "OPEN",
@@ -80,7 +84,7 @@ def row(n):
         blockers=[b["number"] for b in n["blockedBy"]["nodes"] if b["state"] == "OPEN"],
         deps=[b["number"] for b in n["blockedBy"]["nodes"]],
         who=(it.get("agent") or {}).get("text"), updated=n["updatedAt"],
-        status=v("status"), agent=v("stage"), area=v("area"),
+        status=v("status"), agent=v("stage"), agentLabel=AGENT_LABELS.get(v("stage")), area=v("area"),
         **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
 
 
@@ -163,13 +167,13 @@ def readiness(snap, heads):
 def card_workers(agent):
     workers = []
     for person in (agent or "").split(" · "):
-        body, _, seat = person.rpartition(" @")
+        body, separator, seat = person.rpartition(" @")
         role, _, route = (body or person).partition(" ")
         if not role:
             continue
         parts = route.split()[0].split("/") if route.split() else []
         model = parts[1] if len(parts) > 1 else next(iter(parts), None)
-        workers.append(dict(role=role, model=model, host=f"seat {seat}" if seat else "host unknown"))
+        workers.append(dict(role=role, model=model, host=f"seat {seat}" if separator and seat else "host unknown"))
     return workers
 
 
@@ -186,15 +190,19 @@ def branch_heads():
     return heads
 
 
-def now_rows(snap, state):
-    tickets = [t for t in sweep.tickets(rows=snap["open"]) if t["kind"] in ("Task", "Bug")]
+def now_rows(snap, state, *, issue_repo=None):
+    tickets = sweep.tickets(rows=snap["open"])
     heads = state.get("heads", {})
     pipeline = state["pipeline"]
     pr_groups = {"hr-relay": pipeline.get("devPrs", []), "dot-agents": pipeline.get("agentPrs", [])}
     rows = {}
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     for t in tickets:
+        if not (t["item"] if issue_repo == "dot-agents" else t["kind"] in ("Task", "Bug")):
+            continue
         n, repo, branch, phase = t["number"], t["repo"], t["branch"], t["stage"]
+        repo = issue_repo or repo
+        step = t["step"]
         pr = next((p for p in pr_groups[repo] if n in p["issues"] or p["head"] == branch), None)
         head = heads.get(repo, {}).get(branch)
         who = card_workers(t["agent"])
@@ -206,40 +214,44 @@ def now_rows(snap, state):
         lease = t.get("lease")
         expired = lease is not None and now - lease > sweep.LEASE_SECONDS
         warning = expired and bool(who)
-        if phase == "Needs you":
-            status = "needs you"
+        operator_action = phase == "Needs you"
+        if operator_action:
+            status = AGENT_LABELS[phase]
         elif phase == "Handed off":
             status = "handed off"
         elif warning:
-            status = "lease expired"
+            status = "worker stopped checking in"
         elif who and lease is not None:
             status = "working"
         elif who:
-            status = "awaiting lease"
+            status = "waiting for the worker to check in"
         else:
             status = "no worker"
-        quiet = status in ("working", "awaiting lease", "no worker")
+        quiet = status in ("working", "waiting for the worker to check in", "no worker")
 
         run = state.get("task_runs", {}).get(repo, {}).get(branch)
         run = run if head and run and run["head_sha"] == head else None
         ci_complete = run is not None and run["status"] == "completed"
         ci_failed = ci_complete and run["conclusion"] != "success"
         pr_failed = pr is not None and pr["checks"] == "failing"
-        if pr or phase == "Merging":
+        # The worker publishes this Step from its Waiting on: issue:<n> progress note.
+        waiting_on_ticket = phase == "CI running" and sweep.BLOCKER.match(step or "")
+        if operator_action:
+            stage, warning = 2, False
+        elif waiting_on_ticket:
+            stage, status, warning = 1, "waiting for CI", False
+        elif phase == "Fixing":
+            stage = 0
+        elif (pr and not pr.get("draft") and phase != "CI running") or phase == "Merging":
             stage = 3
             if pr_failed:
                 warning = True
                 status = "PR checks failing" if quiet else status + " · PR checks failing"
             elif quiet:
                 status = ("PR checks " + pr["checks"]) if pr else "waiting for PR"
-        elif phase == "Needs you":
-            stage = 2
-            if ci_failed:
-                warning = True
-                status += " · CI failed"
         elif ci_complete and not ci_failed:
-            stage = 0 if phase == "Fixing" else 2
-            if stage == 2 and quiet and not any(w["role"] == "reviewer" for w in who):
+            stage = 2
+            if quiet and not any(w["role"] == "reviewer" for w in who):
                 status = "waiting for review"
         elif head or phase == "CI running":
             stage = 1
@@ -247,17 +259,19 @@ def now_rows(snap, state):
                 warning = True
                 status = "CI failed" if quiet else status + " · CI failed"
             elif quiet:
-                status = "CI running" if run else "waiting for CI"
+                status = "waiting for CI"
         else:
             stage = 2 if phase == "Reviewing" else 0
-        if t["blockers"] and status != "needs you" and (phase in ("Merging", "Handed off") or not who or expired):
+        if (t["blockers"] and not (operator_action or waiting_on_ticket or phase == "Fixing")
+                and (phase in ("Merging", "Handed off") or not who or expired)):
             status = "parked on " + ", ".join(f"#{blocker}" for blocker in t["blockers"])
             warning = ci_failed or pr_failed
             if ci_failed:
                 status += " · CI failed"
             if pr_failed:
                 status += " · PR checks failing"
-        rows[n] = dict(stage=stage, status=status, who=who, warning=warning, pr={**pr, "repo": repo} if pr else None)
+        rows[n] = dict(stage=stage, status=status, step=step, operatorAction=operator_action,
+                       who=who, warning=warning, pr={**pr, "repo": repo} if pr else None)
     return rows
 
 
@@ -282,8 +296,13 @@ def build(snap, state, live):
     if areas is None:
         areas = area_names(read_json(sweep.PROJECT_CACHE, {}))
     last_sweep = read_json(sweep.SNAPSHOT.with_name(sweep.SCHEDULE_STATUS), None)
+    agent_issues = state.get("agent_issues", [])
+    agent_live = now_rows({"open": agent_issues}, state, issue_repo="dot-agents")
+    agent_rows = [{**row(n), "repo": "dot-agents", "now": agent_live[n["number"]]}
+                  for n in agent_issues if n["number"] in agent_live]
     return {"generated": stamp(), "githubFetchedAt": state.get("githubFetchedAt"), "areas": areas,
-            "milestones": state.get("milestones", []), "issues": rows, "pipeline": state["pipeline"], "tick": last_sweep}
+            "milestones": state.get("milestones", []), "issues": rows, "agentIssues": agent_rows,
+            "pipeline": state["pipeline"], "tick": last_sweep}
 
 
 def pipeline(poller):
@@ -382,6 +401,7 @@ def publish_board(poller, directory):
     fields = samples["pipeline"].data or {}
     meta = samples["project"].data
     data = {**fields, "heads": heads, "areas": area_names(meta) if meta is not None else None, "task_runs": latest,
+            "agent_issues": samples["agent-issues"].data or [],
             "pipeline": {**fields.get("pipeline", {}), **(samples["prs"].data or {}),
                          "cuts": sorted((name for name in heads.get("hr-relay", {}) if name.startswith("cut/")), reverse=True),
                          "fullRun": full_run},

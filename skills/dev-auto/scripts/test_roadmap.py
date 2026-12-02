@@ -50,7 +50,7 @@ FIELDS = {"Status": {"id": "f_status", "name": "Status", "options": [{"id": "o_d
           "Agent state": {"id": "f_stage", "name": "Agent state",
                           "options": [{"id": "o_coding", "name": "Coding"}, {"id": "o_review", "name": "Reviewing"}]},
           "Area": {"id": "f_area", "name": "Area", "options": [{"id": "o_tick", "name": "Tick"}]},
-          "Lease": {"id": "f_lease", "name": "Lease"}}
+          "Lease": {"id": "f_lease", "name": "Lease"}, "Step": {"id": "f_step", "name": "Step"}}
 GITHUB = {"pipeline": {"devPrs": []}, "milestones": ["Staging cut"]}
 REST = {
     "releases?per_page=1": [{"tag_name": "v1", "published_at": SINCE}],
@@ -232,12 +232,58 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(roadmap.render()["tick"], status)
         self.assertEqual(self.reads, [])
 
-    def live_card(self, *, phase="Coding", lease_age=0, agent="coder gpt-6.2-sol medium @seat"):
+    def live_card(self, *, phase="Coding", lease_age=0, agent="coder gpt-6.2-sol medium @seat", step=None):
         snap = json.loads(sweep.SNAPSHOT.read_text())
         item = snap["open"][0]["projectItems"]["nodes"][0]
         item.update(stage={"name": phase}, agent={"text": agent} if agent else None,
+                    step={"text": step} if step else None,
                     lease={"number": time.time() - lease_age} if lease_age is not None else None)
         sweep.SNAPSHOT.write_text(json.dumps(snap))
+
+    def test_project_step_reaches_the_worker_row_with_a_plain_state(self):
+        self.warm()
+        self.live_card()
+        self.edit("f_step", "--text", "Writing the evidence-replay test")
+        row = roadmap.render()["issues"][0]
+        self.assertEqual(row["now"]["step"], "Writing the evidence-replay test")
+        self.assertEqual(row["agentLabel"], "Writing code")
+        self.assertEqual(row["agent"], "Coding")
+        self.assertEqual(roadmap.AGENT_LABELS, {
+            "Queued": "Waiting to start", "Coding": "Writing code", "CI running": "Waiting for CI",
+            "Reviewing": "In review", "Fixing": "Fixing review findings", "Needs you": "Waiting for the operator",
+            "Handed off": "Handed off", "Merging": "Merging",
+        })
+
+    def test_red_ci_fix_dependency_and_operator_hold_override_pr_checks(self):
+        self.heads = "abcdef0 refs/heads/task/lane/1\n"
+        self.runs({"head_branch": "task/lane/1", "head_sha": "abcdef0", "event": "push",
+                   "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "failure"})
+        self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "checks": "failing", "issues": [1]}]}
+        self.full()
+        for phase, step, expected in (
+            ("Fixing", "Fixing failing CI on abcdef0", (0, "working", False, False)),
+            ("CI running", "Waiting on #1567: development is red", (1, "waiting for CI", False, False)),
+            ("Needs you", "Waiting for your decision: which interface to use", (2, "Waiting for the operator", False, True)),
+        ):
+            with self.subTest(phase=phase):
+                self.live_card(phase=phase, step=step)
+                live = roadmap.render()["issues"][0]["now"]
+                self.assertEqual((live["stage"], live["status"], live["warning"], live["operatorAction"]), expected)
+                self.assertEqual(live["step"], step)
+
+    def test_dot_agents_worker_uses_its_own_card_even_with_an_hr_relay_issue_at_the_same_number(self):
+        self.prepare()
+        card = issue(1, "Coding")
+        card["issueType"] = None
+        card["projectItems"]["nodes"][0].update(step={"text": "Updating the fleet roadmap."},
+                                                      agent={"text": "coder gpt-6.2-sol medium"})
+        self.poller.set("agent-issues", [card])
+        data = roadmap.publish_board(self.poller, None)
+        agent, = data["agentIssues"]
+        self.assertEqual((agent["n"], agent["repo"], agent["now"]["step"]),
+                         (1, "dot-agents", "Updating the fleet roadmap."))
+        self.assertEqual(agent["now"]["who"], [{"role": "coder", "model": "gpt-6.2-sol", "host": "host unknown"}])
+        self.assertIsNone(data["issues"][0]["now"])
 
     def test_roadmap_projects_live_workers_from_agent_stage_and_lease(self):
         self.warm()
@@ -253,8 +299,8 @@ class Roadmap(unittest.TestCase):
 
     def test_expired_and_missing_leases_are_distinct(self):
         self.warm()
-        for age, status, warning in ((sweep.LEASE_SECONDS + 1, "lease expired", True),
-                                     (None, "awaiting lease", False)):
+        for age, status, warning in ((sweep.LEASE_SECONDS + 1, "worker stopped checking in", True),
+                                     (None, "waiting for the worker to check in", False)):
             self.live_card(lease_age=age)
             live = roadmap.render()["issues"][0]["now"]
             self.assertEqual((live["stage"], live["status"], live["warning"]), (0, status, warning))
@@ -307,9 +353,9 @@ class Roadmap(unittest.TestCase):
                  "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "success"}
         cases = (
             ("Fixing", green, "coder gpt-6.2-sol medium @a", (0, "working", False)),
-            ("Fixing", dict(green, status="in_progress", conclusion=None), None, (1, "CI running", False)),
-            ("Needs you", None, None, (2, "needs you", False)),
-            ("Needs you", dict(green, conclusion="failure"), None, (2, "needs you · CI failed", True)),
+            ("Fixing", dict(green, status="in_progress", conclusion=None), None, (0, "no worker", False)),
+            ("Needs you", None, None, (2, "Waiting for the operator", False)),
+            ("Needs you", dict(green, conclusion="failure"), None, (2, "Waiting for the operator", False)),
             ("Reviewing", green, None, (2, "waiting for review", False)),
         )
         self.heads = "new refs/heads/task/lane/1\n"

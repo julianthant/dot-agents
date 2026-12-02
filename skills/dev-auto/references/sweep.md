@@ -16,14 +16,15 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   Check task CI for the current branch head and start a reviewer in the coder's
   worktree on a different model. The reviewer publishes and delivers the verdict.
 - **Watch.** Use Project Lease and execution-host evidence to restart a dead worker
-  in its worktree or nudge a live worker once. When watch confirms a usage limit on
-  the agent's screen, it restarts the worker on another available account without
-  using the same-HEAD restart allowance. A second crash or other stop without a
-  confirmed limit at the same branch HEAD goes to Needs you. A settled Handed off
-  worker can resume from its handoff and progress file.
+  in its worktree or nudge a live worker once. A confirmed usage limit restarts
+  the worker on another available account without using the same-commit restart
+  allowance. A second stop at the same commit without a confirmed limit waits
+  for operator action. A worker can resume from its handoff and progress file.
+  On park, restart or handoff, the sweep writes a plain reason to Project Step
+  and preserves a worker's existing operator-action message.
 - **Cleanup.** Finish cleanup after a worker has exited when the closed issue,
   merged PR, checkout, branch head and claim agree. Clear the card after cleanup
-  finishes.
+  finishes and record the outcome in Step.
 - **Full run and follow-ups.** Dispatch the development full workflow on its
   existing schedule. Start a signal worker for a red full run the sweep
   dispatched and start the retro worker once a week.
@@ -35,8 +36,12 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 
 The sweep retains one SQLite database, `starts.sqlite`, for pending review
 starts, coder models observed at green review requests, lease restart receipts
-and partial cleanup. The roadmap shows workers from Project Agent, Agent state
-and Lease. The scheduler keeps its existing lock, log and roadmap status paths.
+and partial cleanup. The roadmap shows workers from Project Agent, Agent state,
+Lease and Step. It displays `Needs you` as `Waiting for the operator` and keeps the
+Project option names for sweep decisions. Fixing a ticket's own CI failure shows
+at Code. A coder's `Waiting on: issue:<n>` progress note becomes `Waiting on #<n>`
+in Step and keeps the row waiting at Task CI. The scheduler keeps its existing
+lock, log and roadmap status paths.
 
 ## Reinstall after merge
 

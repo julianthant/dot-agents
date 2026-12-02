@@ -1563,12 +1563,13 @@ def reviewer_spec(repo, ticket, sha, coder):
 def find_review_coder(run, ticket, tasks, workers):
     by_task = {task["id"]: task for task in tasks}
 
-    candidates = []
+    candidates, claims = [], {}
     for worker in workers:
         if (worker.get("runId") != run or worker["dispatchStatus"] != "dispatched"
                 or watch_liveness(worker) == "exited"):
             continue
-        role = task_role(by_task.get(worker["taskId"], {}))
+        task = by_task.get(worker["taskId"], {})
+        role = task_role(task)
         if role == "reviewer":
             continue
         dispatch, host = worker["dispatchId"], worker_host(worker)
@@ -1579,8 +1580,14 @@ def find_review_coder(run, ticket, tasks, workers):
             tree_id = (show.get("worker") or {}).get("worktreeId") or worker_worktree(show)
         if not tree_id:
             continue
-        tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + tree_id)["worktree"]
-        if (tree["id"] != tree_id or (tree.get("branch") or "").removeprefix("refs/heads/") != ticket["branch"]
+        try:
+            tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + tree_id)["worktree"]
+        except (OrcaError, OSError) as e:
+            if not missing_worktree(e):
+                raise
+            tree = None
+        if tree is not None and (
+                tree["id"] != tree_id or (tree.get("branch") or "").removeprefix("refs/heads/") != ticket["branch"]
                 or checkout_name(host, Path(tree["path"])) != ticket["repo"]):
             continue
 
@@ -1591,17 +1598,30 @@ def find_review_coder(run, ticket, tasks, workers):
         if (attempt["status"] != "dispatched" or watch_liveness(show) == "exited"
                 or shown_tree not in (None, tree_id) or terminal_owner(show) not in (None, dispatch)):
             continue
+        number, repo = task_identity(task) if tree is None else (None, None)
         seen = {dispatch}
-        while role is None and (prior := attempt.get("retryOfDispatchId") or attempt.get("followUpOf")):
+        while ((role is None or (tree is None and not repo))
+               and (prior := attempt.get("retryOfDispatchId") or attempt.get("followUpOf"))):
             if prior in seen:
                 raise UncertainReview("coder Dispatch lineage is cyclic")
             seen.add(prior)
             attempt = inspect_worker(prior)["dispatch"]
             if (attempt["id"], attempt["runId"]) != (prior, run):
                 raise UncertainReview("coder Dispatch lineage changed")
-            role = task_role(by_task.get(attempt["taskId"], {}))
-        if role != "reviewer":
-            candidates.append((dispatch, host, tree, receipt))
+            task = by_task.get(attempt["taskId"], {})
+            role = role or task_role(task)
+            if tree is None and not repo:
+                prior_number, prior_repo = task_identity(task)
+                if number in (None, prior_number) and prior_number is not None:
+                    number, repo = prior_number, prior_repo
+        if role == "reviewer":
+            continue
+        if tree is None:
+            if number is None:
+                number, repo = ticket["number"], ticket.get("issue_repo", "hr-relay")
+            require_unclaimed(claims, number, repo, "Task worktree lookup returned selector_not_found")
+            continue
+        candidates.append((dispatch, host, tree, receipt))
     if len(candidates) > 1:
         raise UncertainReview("multiple live coder Dispatches match the issue worktree")
     return next(iter(candidates), None)
@@ -1933,9 +1953,7 @@ def release_close_workers(workers, workspace, run, paths, *, proofs=None):
         raise OrcaError("; ".join(errors))
 
 
-def remove_closed_tree(repo, workspace, tree, branch, sha):
-    ref = "refs/heads/" + branch
-    git_repo = ("git", "-C", str(repo))
+def check_closed_tree(repo, git_repo, workspace, tree, ref, sha):
     path = workspace.partition("::")[2]
     if not Path(path).is_absolute():
         raise OrcaError("invalid Orca worktree path")
@@ -1951,6 +1969,13 @@ def remove_closed_tree(repo, workspace, tree, branch, sha):
             raise OrcaError("worktree contains local changes or untracked files")
     elif matching or Path(path).exists():
         raise OrcaError("worktree still exists outside the verified Orca inventory")
+    return path
+
+
+def remove_closed_tree(repo, workspace, tree, branch, sha):
+    ref = "refs/heads/" + branch
+    git_repo = ("git", "-C", str(repo))
+    path = check_closed_tree(repo, git_repo, workspace, tree, ref, sha)
 
     local_tips = command(*git_repo, "for-each-ref", "--format=%(objectname) %(refname)", ref).splitlines()
     local = [line for line in local_tips if line.endswith(" " + ref)]
@@ -1993,14 +2018,17 @@ def close_tick(args, db):
         raise OrcaError("incomplete Orca worktree inventory")
     project, (_, (stage, _), (agent, _)), (_, needs_you) = project_fields()
     db.execute("CREATE TABLE IF NOT EXISTS sweep_cleanup (run TEXT, repo TEXT, issue INTEGER,"
-               " workspace TEXT, claim TEXT, PRIMARY KEY(run,repo,issue))")
+               " workspace TEXT, claim TEXT, contained_head TEXT, PRIMARY KEY(run,repo,issue))")
+    if "contained_head" not in {row[1] for row in db.execute("PRAGMA table_info(sweep_cleanup)")}:
+        db.execute("ALTER TABLE sweep_cleanup ADD COLUMN contained_head TEXT")
     failures = []
     for ticket, issue_repo in candidates:
         number, branch, item = ticket["number"], ticket["branch"], ticket["item"]
         if not branch:
             continue
         key = (run, issue_repo, number)
-        saved = db.execute("SELECT workspace,claim FROM sweep_cleanup WHERE run=? AND repo=? AND issue=?", key).fetchone()
+        saved = db.execute("SELECT workspace,claim,contained_head FROM sweep_cleanup"
+                           " WHERE run=? AND repo=? AND issue=?", key).fetchone()
         matching = [tree for tree in trees["worktrees"] if not tree["isMainWorktree"]
                     and (tree["branch"] or "").removeprefix("refs/heads/") == branch]
         tree = matching[0] if len(matching) == 1 else None
@@ -2018,9 +2046,23 @@ def close_tick(args, db):
             heads = {pr["headRefOid"] for pr in merged_prs
                      if pr["merged"] and not pr["isCrossRepository"] and pr["headRefName"] == branch
                      and pr["repository"]["nameWithOwner"] == f"{OWNER}/{repo_name}"}
-            if len(heads) != 1 or not github_poller.SHA.fullmatch(next(iter(heads)) or ""):
+            contained_head = saved[2] if saved else None
+            if len(heads) > 1 or (heads and not github_poller.SHA.fullmatch(next(iter(heads)) or "")):
                 raise OrcaError("closed without a uniquely verified merged task PR")
-            sha = heads.pop()
+            if not heads and tree:
+                ref = "refs/heads/" + branch
+                git_repo = ("git", "-C", str(repo))
+                sha = command(*git_repo, "rev-parse", "--verify", ref).strip()
+                if not github_poller.SHA.fullmatch(sha) or contained_head not in (None, sha):
+                    raise OrcaError("task branch changed before contained-branch cleanup")
+                check_closed_tree(repo, git_repo, workspace, tree, ref, sha)
+                base = "main" if repo_name == "dot-agents" else "development"
+                command(*git_repo, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
+                command(*git_repo, "merge-base", "--is-ancestor", sha, "origin/" + base)
+                contained_head = sha
+            sha = next(iter(heads), contained_head)
+            if not sha or contained_head not in (None, sha):
+                raise OrcaError("closed without a uniquely verified merged task PR or contained branch")
             claim_sha = saved[1] if saved else close_claim_sha(run, workers, issue_repo, number)
             if workers:
                 proofs = {w["dispatchId"]: inspect_worker(w["dispatchId"]) for w in workers
@@ -2031,7 +2073,9 @@ def close_tick(args, db):
                     continue
                 release_close_workers(workers, workspace, run, {args.holds or fleet_seat.HOLDS}, proofs=proofs)
             with db:
-                db.execute("INSERT OR IGNORE INTO sweep_cleanup VALUES (?,?,?,?,?)", (*key, workspace, claim_sha))
+                db.execute("INSERT INTO sweep_cleanup VALUES (?,?,?,?,?,?)"
+                           " ON CONFLICT(run,repo,issue) DO UPDATE SET contained_head=excluded.contained_head",
+                           (*key, workspace, claim_sha, contained_head))
             remove_closed_tree(repo, workspace, tree, branch, sha)
             release_close_claim(repo, issue_repo, number, claim_sha)
             note_swept_close(issue_repo, number)
@@ -2153,6 +2197,19 @@ def watch_host_call(host, *args):
     return runtime(*args) if host == "local" else fleet_seat.account_usage.host_orca(host, *args)
 
 
+def missing_worktree(error):
+    return re.search(r'''["']code["']:\s*["']selector_not_found["']''', str(error)) is not None
+
+
+def require_unclaimed(claims, number, repo, reason):
+    for source in (repo,) if repo else fleet_seat.REPOS:
+        if source not in claims:
+            claims[source] = fleet_seat.read_claims(
+                lambda *args: command("git", *args), f"https://github.com/{OWNER}/{source}.git")
+        if number in claims[source]:
+            raise OrcaError(f"{reason} for claimed issue {OWNER}/{source}#{number}")
+
+
 def watch_show(w, repo="hr-relay"):
     dispatch = w["dispatchId"]
     show = inspect_worker(dispatch)
@@ -2259,6 +2316,13 @@ def watch_pass(args, db, actions, errors, reads):
             review_card(ticket, name, agent or ticket["agent"] or "")
             ticket["stage"] = name
 
+    parked = set()
+
+    def park(ticket, dispatch, reason):
+        if dispatch not in parked:
+            parked.add(dispatch)
+            actions.append({"issue": ticket["number"], "dispatch": dispatch, "parked": reason})
+
     def expired(ticket, state, *, after_nudge=False):
         lease = ticket["lease"]
         if lease is None:
@@ -2338,7 +2402,7 @@ def watch_pass(args, db, actions, errors, reads):
                 try:
                     tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
                 except (OrcaError, OSError) as e:
-                    if not re.search(r'''["']code["']:\s*["']selector_not_found["']''', str(e)):
+                    if not missing_worktree(e):
                         raise
                     tree = None
                 if tree is not None and tree["id"] != worktree:
@@ -2347,12 +2411,7 @@ def watch_pass(args, db, actions, errors, reads):
             if trees[key] is not None:
                 return trees[key]
             reason = "Task worktree lookup returned selector_not_found"
-        for source in (repo,) if repo else fleet_seat.REPOS:
-            if source not in claims:
-                claims[source] = fleet_seat.read_claims(
-                    lambda *args: command("git", *args), f"https://github.com/{OWNER}/{source}.git")
-            if number in claims[source]:
-                raise OrcaError(f"{reason} for claimed issue {OWNER}/{source}#{number}")
+        require_unclaimed(claims, number, repo, reason)
         return None
 
     def issue_of(worker):
@@ -2451,7 +2510,7 @@ def watch_pass(args, db, actions, errors, reads):
             return coder
         raise OrcaError(f"no agent, model and effort recorded for Dispatch {show['dispatch']['id']} or its originals")
 
-    def restart(w, show, state, why, crash, task, ticket, *, fresh_handoff=False):
+    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
         host = worker_host(w)
         number = ticket["number"]
@@ -2467,6 +2526,7 @@ def watch_pass(args, db, actions, errors, reads):
             current = task_attempt(task_id, host)
             if current and current["id"] != dispatch:
                 save(terminal, None)
+                actions.append({"issue": number, "dispatch": dispatch, "superseded by": current["id"]})
                 return
             if successor := live_successor(dispatch, host):
                 save(terminal, None)
@@ -2481,6 +2541,8 @@ def watch_pass(args, db, actions, errors, reads):
                 if watch_liveness(fresh) != "exited" and not missing:
                     raise OrcaError("worker is no longer exited or missing")
             elif fresh["dispatch"]["status"] == "dispatched":
+                if watch_liveness(fresh) != "live" and unverifiable_terminal_present(w, fresh) is not True:
+                    raise OrcaError("worker terminal is no longer confirmed present")
                 launch = (((fresh["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
                 tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 if not usage or f"usage limit ({screen_limit(tail, launch)})" != why:
@@ -2492,9 +2554,6 @@ def watch_pass(args, db, actions, errors, reads):
             fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
             state["usage_handoff"] = dispatch
             save(terminal, state)
-        role = role_of(show["dispatch"])
-        if not role:
-            raise OrcaError("cannot identify the Task worker role")
         if replacement := replacement_for(w, show, number, repo, fresh_handoff, role):
             save(terminal, None)
             actions.append({"issue": number, "dispatch": dispatch, "replaced by": replacement})
@@ -2697,15 +2756,17 @@ def watch_pass(args, db, actions, errors, reads):
                 lineage = p["dispatch"] if p.get("retry", True) else None
                 require_task_owner(candidate, (d["status"],))
                 tree = worker.get("worktreeId")
+                action = {"issue": p["number"], "cleared pending restart": p["dispatch"], "current attempt": new}
                 if d.get("retryOfDispatchId") == lineage and tree in (None, p["worktree"]):
                     started, handle = start_identity(worker)
-                    if not tree or started != new:
+                    if started == new and not tree:
                         raise OrcaError("restart worker receipt disagrees with the current Task attempt")
-                    adopt(terminal, state, started, handle)
-                else:
-                    save(terminal, None)
-                    actions.append({"issue": p["number"], "cleared pending restart": p["dispatch"],
-                                    "current attempt": new})
+                    if started == new:
+                        adopt(terminal, state, started, handle)
+                        return
+                    action["receipt attempt"] = started
+                save(terminal, None)
+                actions.append(action)
                 return
         if state.get("escalated") != "start":
             if p.get("task"):
@@ -2841,11 +2902,8 @@ def watch_pass(args, db, actions, errors, reads):
             row.pop("card")
             save(handle, row)
 
-    def card_hold(ticket, show, host):
+    def card_hold(ticket, show, host, role):
         """The hold a live worker lost with its old pane (the picker prunes dead handles), from the seat its card names."""
-        role = role_of(show["dispatch"])
-        if not role:
-            return None
         parts = ((ticket or {}).get("agent") or "").split(" · ")
         reviewer = role == "reviewer"
         if reviewer and len(parts) < 2:
@@ -2891,7 +2949,10 @@ def watch_pass(args, db, actions, errors, reads):
             pending = state.get("pending") or {}
             card = state.get("card") or {}
             work = pending if pending.get("starting") else card
-            if work.get("repo") and not card_for(work["number"], work["repo"]):
+            ticket = card_for(work.get("number"), work.get("repo"))
+            if ticket and ticket["stage"] == "Needs you":
+                park(ticket, work.get("dispatch") or terminal, ticket["stage"])
+            elif work.get("repo") and not ticket:
                 save(terminal, None)
             elif pending.get("starting"):
                 resume_start(terminal, state)
@@ -2945,6 +3006,9 @@ def watch_pass(args, db, actions, errors, reads):
             continue
         if not live and not state and w["dispatchStatus"] == "completed" and ticket["stage"] != "Handed off":
             continue
+        if ticket["stage"] == "Needs you":
+            park(ticket, dispatch, ticket["stage"])
+            continue
         candidates.append((w, task, ticket, state))
         if live:
             live_reads[dispatch] = reads.submit(watch_show, w, ticket["repo"])
@@ -2982,11 +3046,15 @@ def watch_pass(args, db, actions, errors, reads):
                 if not unwatched:
                     save(terminal, None)
                 continue
+            role = role_of(attempt)
+            if not role:
+                park(ticket, dispatch, "cannot identify the Task worker role")
+                continue
             if ticket["lease"] is None and "lease_seen" not in state:
                 state["lease_seen"] = int(now)
                 save(terminal, state)
             if live:
-                if terminal not in holds and (rebuilt := card_hold(ticket, show, host)):
+                if terminal not in holds and (rebuilt := card_hold(ticket, show, host, role)):
                     with fleet_seat.edit_holds(holds_path) as edit:
                         holds[terminal] = edit.setdefault(terminal, rebuilt)
                     actions.append({"issue": number, "dispatch": dispatch, "hold restored": rebuilt["label"]})
@@ -3021,7 +3089,7 @@ def watch_pass(args, db, actions, errors, reads):
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"
-                    restart(w, show, state, why, False, task, ticket, fresh_handoff=unwatched)
+                    restart(w, show, state, why, False, task, ticket, role, fresh_handoff=unwatched)
                     continue
                 if w["dispatchStatus"] != "failed" or reported:
                     save(terminal, None)
@@ -3031,11 +3099,14 @@ def watch_pass(args, db, actions, errors, reads):
                     continue
                 present = unverifiable_terminal_present(w, show)
                 if exited or present is False:
-                    restart(w, show, state, "its agent exited" if exited else "its terminal is missing", True, task, ticket)
-                elif present:
-                    lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
-                continue
-            if not live or verdict != "live":
+                    restart(w, show, state, "its agent exited" if exited else "its terminal is missing",
+                            True, task, ticket, role)
+                    continue
+                if not live or not present:
+                    if present:
+                        lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                    continue
+            elif not live or verdict != "live":
                 continue
             launch = (((show.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
             tail = []
@@ -3043,17 +3114,21 @@ def watch_pass(args, db, actions, errors, reads):
                 try:
                     tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
+                    if verdict == "live":
+                        errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
             hit = screen_limit(tail, launch)
+            if verdict == "unverifiable" and not hit:
+                lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                continue
             if pending and not hit:
-                stage(ticket, phase(ticket, state, role_of(attempt)))
+                stage(ticket, phase(ticket, state, role))
                 for key in ("pending", "previous_stage"):
                     state.pop(key, None)
                 save(terminal, state)
                 actions.append({"issue": number, "dispatch": dispatch, "recovered": pending["why"]})
             if hit:
                 actions.append({"issue": number, "dispatch": dispatch, "limit": hit})
-                restart(w, show, state, f"usage limit ({hit})", False, task, ticket)
+                restart(w, show, state, f"usage limit ({hit})", False, task, ticket, role)
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
                     request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))
@@ -3065,7 +3140,7 @@ def watch_pass(args, db, actions, errors, reads):
                             "--type", "question", "--retry-request", request,
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
-                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role_of(attempt)))
+                    state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role))
                     stage(ticket, "Handed off")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})

@@ -7,6 +7,8 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 - **Start.** Read ticket readiness and occupied worktrees, claim a ready ticket,
   and start its coder through `seat.py`. Claims enforce the Area and total ticket
   limits. A lost launch receipt is reconciled against the same claim and request.
+  A ticket that owns a file over 1,500 lines (counted on its base ref) with a
+  live ticket is skipped, with a reason naming the live issue and the file.
 - **Review.** Read the Reviewing card and the issue's `Review request: <sha>`.
   Check task CI for the current branch head and start a reviewer in the coder's
   worktree on a different model. The reviewer publishes and delivers the verdict.
@@ -20,6 +22,11 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 - **Full run and follow-ups.** Dispatch the development full workflow on its
   existing schedule. Start a signal worker for a red full run the sweep
   dispatched and start the retro worker once a week.
+- **Deepening audit.** Every three days while the `Simplify the core` Area has an
+  open issue, start one read-only worker on the hr-relay checkout. It writes one
+  candidates file per top-level `src/` directory of `origin/development` under
+  `deepening/<date>/` in the state directory and opens no tickets. `deepening.json`
+  holds the last start.
 
 The sweep retains one SQLite database, `starts.sqlite`, for pending review
 starts, coder models observed at green review requests, lease restart receipts

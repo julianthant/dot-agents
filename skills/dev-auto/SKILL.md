@@ -24,7 +24,9 @@ spend your context on judgment. Sweep mechanics: [references/sweep.md](reference
 
 - **The sweep** starts ready tickets, starts a different-model reviewer for each
   `Review request: <sha>` comment, restarts dead workers on every host, finishes a dead worker's
-  cleanup, dispatches the development full run and starts the `signal` and `retro` workers.
+  cleanup, dispatches the development full run and starts the `signal`, `retro` and deepening
+  audit workers. It refuses to start a ticket that owns a file over 1,500 lines with a live
+  ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
 - **Workers** (`worker` skill) set their card, run FIX rounds from the reviewer's verdict, land
   their PR and clean up. **Reviewers** (`reviewer` skill) post the verdict on the issue and send
   it to the Run as their `worker_done`; the sweep relays it to the coder.
@@ -67,6 +69,10 @@ Answer with `orca orchestration reply --id <msg> --body <text>`, once, and only 
   release idles the queue.
 - **Retro proposals**: the `retro` worker mails when its proposals issue is up. Point the operator
   at it; they tick the proposals, and the next retro files them.
+- **Deepening audit**: every three days while the `Simplify the core` Area has an open issue,
+  the sweep starts one read-only audit that writes a candidates file per `src/` directory of
+  hr-relay and finishes with `worker_done` naming them. Present the lists to the operator; they
+  pick, and the picks become tickets through the `tickets` skill. The audit opens none itself.
 - **worker_done**: a coder's done needs nothing unless it names a problem. Act on research
   reports, read-only lanes and inconclusive results.
 

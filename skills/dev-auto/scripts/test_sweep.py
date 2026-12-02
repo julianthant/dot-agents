@@ -1398,7 +1398,7 @@ for reason in ("no review request", "no reviewer route", "no live coder found fo
 
 
 def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, comment_lost=False,
-                  worker_revived=False, merged=True, dirty=False, refused=False, ticks=1):
+                  worker_revived=False, merged=True, contained=False, dirty=False, refused=False, ticks=1):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -1467,6 +1467,14 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
                 f"worktree {path}\0HEAD {sha}\0branch {ref}\0\0" if present else "")
         if args[3] == "status":
             return "?? notes.txt\n" if dirty else ""
+        if args[3] == "fetch":
+            assert args[4:] == ("--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+            return ""
+        if args[3] == "merge-base":
+            assert args[4:] == ("--is-ancestor", sha, "origin/main")
+            if not contained:
+                raise sweep.OrcaError("git merge-base failed")
+            return ""
         if args[3] == "ls-remote":
             if args[-1] == claim_ref:
                 assert args[4] == claim_remote
@@ -1556,7 +1564,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     if liveness != "exited" or worker_revived:
         assert not destructive and not edits and present and local_ref == sha and claim_tip == claim_sha and not comments
         return
-    if not merged or dirty or refused:
+    if not (merged or contained) or dirty or refused:
         assert present and local_ref == sha and claim_tip == claim_sha and not comments
         assert edits == [("stage", "--single-select-option-id", "needs")]
         if not merged:
@@ -2197,6 +2205,40 @@ with TemporaryDirectory() as tmp:
     assert ("orchestration", "worker-start") in calls and len(f.notes) == 1
 
 
+class SweepCleanPassAcceptance(TestCase):
+    def test_review_skips_missing_worktrees_for_settled_or_unclaimed_dispatches(self):
+        ticket, _ = review_fixture()
+        task = {"id": "task", "task_title": "#41 coder"}
+        worker = {"dispatchId": "coder", "runId": "run", "taskId": "task", "dispatchStatus": "dispatched",
+                  "projection": {"workspace": {"id": "missing"}}}
+        show = {"dispatch": {"id": "coder", "status": "completed"}}
+        missing = sweep.OrcaError('orca worktree failed: {"error":{"code":"selector_not_found"}}')
+        with patch.object(sweep, "watch_host_call", side_effect=missing) as lookup, \
+                patch.object(sweep, "watch_show", return_value=show), \
+                patch.object(pick, "read_claims", return_value={41: sha}) as claims:
+            self.assertIsNone(sweep.find_review_coder("run", ticket, [task], [worker]))
+            claims.assert_not_called()
+            show["dispatch"]["status"] = "dispatched"
+            with self.assertRaisesRegex(sweep.OrcaError, "selector_not_found"):
+                sweep.find_review_coder("run", ticket, [task], [worker])
+            claims.return_value = {}
+            self.assertIsNone(sweep.find_review_coder("run", ticket, [task], [worker]))
+            claims.side_effect = sweep.OrcaError("claim lookup unavailable")
+            with self.assertRaisesRegex(sweep.OrcaError, "claim lookup unavailable"):
+                sweep.find_review_coder("run", ticket, [task], [worker])
+            lookup.side_effect = sweep.OrcaError("worktree lookup unavailable")
+            with self.assertRaisesRegex(sweep.OrcaError, "worktree lookup unavailable"):
+                sweep.find_review_coder("run", ticket, [task], [worker])
+
+    def test_close_cleans_contained_branch_and_resumes_after_removal(self):
+        with TemporaryDirectory() as tmp:
+            close_fixture(tmp, merged=False, contained=True, claim_failure="retry", ticks=2)
+
+    def test_close_leaves_dirty_contained_branch_and_worker_untouched(self):
+        with TemporaryDirectory() as tmp:
+            close_fixture(tmp, merged=False, contained=True, dirty=True)
+
+
 class LeaseWatchAcceptance(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -2227,7 +2269,9 @@ class LeaseWatchAcceptance(TestCase):
         with patch.object(f, "orca", current_attempt):
             self.assertNotIn(self.start, f.tick())
         self.assertFalse(f.sent())
-        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), [
+            {"issue": 553, "dispatch": "ctx_coder", "superseded by": "ctx_newer"},
+        ])
 
     def test_watch_checks_claim_before_skipping_missing_worktree(self):
         f = self.fleet
@@ -2260,6 +2304,27 @@ class LeaseWatchAcceptance(TestCase):
         self.assertIn("cleared pending restart", f.lines[0])
         self.assertNotIn(self.start, f.tick())
         self.assertNotIn("cleared pending restart", f.lines[0])
+        self.assertFalse(f.sent())
+        self.assertIsNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
+
+    def test_watch_clears_pending_restart_when_same_lineage_receipt_names_another_attempt(self):
+        f = self.fleet
+        pending_restart(f)
+        runtime = f.orca
+
+        def stale_receipt(*args):
+            reply = runtime(*args)
+            if args[:2] == ("orchestration", "worker-show") and args[3] == "ctx_restart":
+                reply["worker"]["dispatchId"] = "ctx_stale"
+            return reply
+
+        with patch.object(f, "orca", stale_receipt):
+            self.assertNotIn(self.start, f.tick())
+            self.assertIn({"issue": 553, "cleared pending restart": "ctx_coder",
+                           "current attempt": "ctx_restart", "receipt attempt": "ctx_stale"},
+                          json.loads(f.lines[0].split(None, 1)[1]))
+            self.assertNotIn(self.start, f.tick(1))
+            self.assertNotIn("cleared pending restart", f.lines[0])
         self.assertFalse(f.sent())
         self.assertIsNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
 

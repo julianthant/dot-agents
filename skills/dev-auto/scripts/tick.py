@@ -19,7 +19,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import datetime
-from functools import cache, cached_property
+from functools import cached_property
 import hashlib
 import inspect
 import shlex
@@ -821,8 +821,8 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
     if trees["truncated"] or terms["truncated"]:
         raise OrcaError("incomplete Orca inventory")
     agents = {term["worktreeId"] for term in terms["terminals"] if term.get("agentIdentity")}
+    research = research_root() if host == "local" else None
     if counts is not None:
-        research = research_root() if host == "local" else None
         counts[host] = len({term["worktreeId"] for term in terms["terminals"]
                             if term.get("agentIdentity") and (
                                 (term.get("branch") or "").removeprefix("refs/heads/").startswith("task/")
@@ -831,6 +831,11 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
     for tree in trees["worktrees"]:
         branch = (tree["branch"] or "").removeprefix("refs/heads/")
         if not branch.startswith("task/"):
+            path = Path(tree.get("path") or "")
+            if not branch and research and path.parent == research and tree["id"] in agents:
+                for t in repo_issues:
+                    if t.get("research") and path.name.startswith(f"issue-{t['number']}-"):
+                        t["busy"] = t["live"] = True
             continue
         # Only hr-relay worktrees link directly to the scheduling repository's issue numbers.
         linked = tree.get("linkedIssue") if repo == "hr-relay" else None
@@ -869,7 +874,6 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
     # Snapshot tickets are hr-relay issues, whatever repository their code is in: their claims live there.
     claim_remote = fleet_seat.claim_remote(claim_git, "hr-relay")
     claims = fleet_seat.read_claims(claim_git, claim_remote)
-    open_issues = cache(fleet_seat.list_open_issues)
 
     def mark_claimed(items):
         for t in items:
@@ -904,15 +908,41 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
 
     snapshot = scan(issues)
     holds_path = (args.holds or fleet_seat.HOLDS).resolve()
+
+    def expired_provisional(held):
+        return (held.get("admitted") is False and type(held.get("time")) is int
+                and snapshot[2] - held["time"] >= fleet_seat.PROVISIONAL_CLAIM_TTL)
+
+    def release_stale(ticket, held, remote, scanned):
+        if ticket.get("live"):
+            return False
+        hosts = {"local", held.get("host") or "local", *cfg.get("hosts", {})}
+        for host in sorted(hosts - set(scanned)):
+            path = paths.get(host) or Path(fleet_seat.account_usage.host_checkout(host, repo))
+            inventory(path, [ticket], repo, emit, host)
+            if ticket.get("live"):
+                return False
+        with fleet_seat.host_lock("claim-admission"):
+            fleet_seat.release_claim(claim_git, ticket["number"], held["sha"], remote)
+        emit("released provisional claim", {"issue": ticket["number"], "repo": held["repo"]})
+        return True
+
     # A claim this Run's fill made whose card has no Agent yet is a start still to confirm: resume it.
     pending = {}
     for t in issues:
         n = t["number"]
-        if n not in claims or t.get("agent") or args.dry_run or (args.issue and n != args.issue):
+        if n not in claims or args.dry_run or (args.issue and n != args.issue):
             continue
         try:
             held = fleet_seat.read_claim(claim_git, n, claim_remote)
-            if not held or held.get("starter") != "tick" or held.get("issue") != n:
+            if not held or held.get("issue") != n or held.get("repo") != "hr-relay":
+                continue
+            if expired_provisional(held):
+                if release_stale(t, held, claim_remote, snapshot[0]):
+                    del claims[n]
+                    t.pop("claimed", None)
+                continue
+            if t.get("agent") or held.get("admitted") is not True or held.get("starter") != "tick":
                 continue
             host = held.get("host", "local")
             pending[n] = held
@@ -931,6 +961,20 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             launch(db, path, t, host, args, holds_path, held, reserved=reservations(holds_path, pending, snapshot, n))
         except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
             emit("pending", {"issue": n, "reason": str(e)})
+
+    if repo == "dot-agents" and not args.dry_run and not args.issue:
+        # Hand claims on dot-agents use its native issue numbers and are absent from the HR Relay snapshot.
+        native = fleet_seat.claim_remote(claim_git, repo)
+        for n in fleet_seat.read_claims(claim_git, native):
+            try:
+                held = fleet_seat.read_claim(claim_git, n, native)
+                if not held or held.get("repo") != repo or held.get("issue") != n or not expired_provisional(held):
+                    continue
+                body = command("gh", "issue", "view", str(n), "-R", f"{OWNER}/{repo}", "--json", "body", "--jq", ".body")
+                if branch := re.search(r"\btask/[\w-]+/[\w-]+", section(body, "Branch")):
+                    release_stale(dict(number=n, branch=branch[0], repo=repo), held, native, ())
+            except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
+                emit("pending", {"issue": n, "repo": repo, "reason": str(e)})
 
     refs = set(command("git", "-C", str(repo_path), "for-each-ref", "--format=%(refname:short)",
                        "refs/heads", "refs/remotes/origin").splitlines())
@@ -1016,12 +1060,14 @@ def fill_tick(args, db, *, issues=None, heads=None, emit=log):
             sha = base_sha(host, paths[host], ticket)
             _, run = supervisor(args)
             try:
-                held = fleet_seat.claim(claim_git, "hr-relay", n, area=ticket.get("area"), cap=cap,
-                                        open_issues=open_issues, starter="tick", run=run, host=host)
+                held = fleet_seat.claim(claim_git, "hr-relay", n, area=candidate[0].get("area"), cap=cap,
+                                        starter="tick", run=run, host=host)
             except fleet_seat.ClaimTaken as e:
                 # Another starter holds the ticket, or admission refused it: start nothing, write nothing, send nothing.
                 decisions[n] = str(e) if isinstance(e, fleet_seat.ClaimRefused) else "claimed"
                 emit("skip", {"issue": n, "reason": str(e)})
+                for note in getattr(e, "__notes__", ()):
+                    emit("claim release pending", {"issue": n, "reason": note})
                 continue
             claims[n] = held["sha"]
             pending[n] = held
@@ -1275,6 +1321,13 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
         raise OrcaError(f"{route[0]} requires the local Mac")
     if research and remote:
         raise OrcaError("detached research requires a local checkout")
+    claim_git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
+    claim_remote = fleet_seat.claim_remote(claim_git, "hr-relay")
+    try:
+        claim = fleet_seat.owned_claim(claim_git, number, claim["sha"], claim_remote, repo="hr-relay")
+    except fleet_seat.ClaimTaken as e:
+        raise OrcaError(str(e)) from e
+    admission = (claim_git, "hr-relay", claim_remote, claim["sha"])
     git = command if not remote else lambda *args: account_usage.remote_output(host, repo_path, args)
     tree_command = runtime if not remote else lambda *args: account_usage.host_orca(host, *args)
     branch = t["branch"]
@@ -1340,8 +1393,13 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
             raise OrcaError("created worktree does not match the requested branch state")
         if created and git("git", "-C", str(path), "rev-parse", "HEAD").strip() != t["sha"]:
             raise OrcaError("created worktree has a different base commit")
-        task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} {role}",
-                       "--spec", spec, "--full", "--retry-request", derived_request(claim, "task"))["task"]["id"]
+        created_task = runtime("orchestration", "task-create", *actor, "--task-title", f"#{number} {role}",
+                               "--spec", spec, "--full", "--retry-request", derived_request(claim, "task"))["task"]
+        task = created_task["id"]
+        task_spec = created_task.get("spec")
+        if not research and task_spec is None:
+            tasks = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
+            task_spec = next((t.get("spec") for t in tasks if t["id"] == task), None)
         rec = dict(host=host, task=task, run=run, worktree=wt["id"], path=str(path), item=t["item"],
                    time=int(time.time()), holds=str(holds_path), research=research, stage=t.get("stage"),
                    claim=claim["sha"], request=claim["request"])
@@ -1368,6 +1426,7 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
             candidates = [r for r in candidates if r[0] != "codex"]
         started = fleet_seat.start(account_usage.load_config(), role, number, host, named, runtime=runtime, holds_path=holds_path,
                                reserved=reserved, before_start=prepare, candidates=candidates, request=claim["request"],
+                               admission=admission, task_spec=task_spec,
                                worker_args=(*actor, "--task", task, "--worktree", "path:" + str(path),
                                             *(("--keep-open",) if not research else ())))
     except StartNotApplied as e:
@@ -1381,7 +1440,7 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
         for note in getattr(e, "__notes__", ()):
             failure.add_note(note)
         raise failure from e
-    except (OrcaError, OSError, ValueError, KeyError, fleet_seat.NoSeat, subprocess.TimeoutExpired) as e:
+    except (OrcaError, OSError, ValueError, KeyError, fleet_seat.NoSeat, fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
         if not attempting:
             rollback(e)
         raise OrcaError(f"#{number} claimed: start receipt unavailable for Task {task}: {e}") from e
@@ -3384,6 +3443,8 @@ def watch_pass(args, db, actions, errors, reads):
                 + (f" Its last report:\n{report['body'][:1500]}\n" if isinstance(report, dict) and report.get("body") else " ")
                 + "Read its handoff first if there is one; otherwise continue from the last commit on this branch."
                 + (f"\n\nIts own resume note, never delivered:\n{state['note']['body']}" if state.get("note") else ""))
+        if role == "coder":
+            note += "\n\n" + fleet_seat.last_spec_line(task.get("spec"))
         # --retry-of names a failed Task's last attempt; after an Orca restart the Task can be ready again.
         retry = show["dispatch"]["status"] == "dispatched" or task.get("status") != "ready"
 
@@ -3428,6 +3489,7 @@ def watch_pass(args, db, actions, errors, reads):
             started = fleet_seat.start(seats, role, number, "local", route, runtime=runtime,
                                    holds_path=holds_path, before_start=prepare, candidates=candidates,
                                    coder_models=coder_models, allow_named=allow_named,
+                                   task_spec=task.get("spec"),
                                    prefer=(current_route, state["account"]) if state.get("account") and not usage else None,
                                    worker_args=(
                                        *actor, "--task", task_id, *(("--retry-of", dispatch) if retry else ()),
@@ -3437,6 +3499,8 @@ def watch_pass(args, db, actions, errors, reads):
             if usage and ticket:
                 seat_wait(ticket, role, e.reasons, lambda: (actor, run), now)
             return
+        except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
+            raise OrcaError(str(e)) from e
         except StartNotApplied as e:
             # Nothing started: the next tick can try again.
             state["pending"] = {"why": why, "crash": crash}
@@ -3501,6 +3565,8 @@ def watch_pass(args, db, actions, errors, reads):
         if p.get("coordinator"):
             row["coordinator"] = p["coordinator"]
         role = p.get("role") or ("reviewer" if "review" in p["title"] else "coder")
+        if role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
+            row["note"]["claim_issue"] = number
         if ticket:
             # The card leaves Handed off only once the resume note has a receipt.
             row["card"] = {"number": number, "stage": (state.get("card") or {}).get("stage") or phase(ticket, state, p["title"]),
@@ -3551,6 +3617,11 @@ def watch_pass(args, db, actions, errors, reads):
             # A row saved before request ids has neither mark, so look it up whenever no request id is saved.
             receipt = (note.get("sending") or not note.get("request")) and sent_followup(note)
             if not receipt:
+                if note.get("claim_issue") is not None:
+                    try:
+                        fleet_seat.start_claim(note["claim_issue"], note["body"])
+                    except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
+                        raise OrcaError(str(e)) from e
                 # Saved before the call, so a retry replays Orca's receipt whatever the first delivery was.
                 note.setdefault("request", str(uuid.uuid4()))
                 note["sending"] = True

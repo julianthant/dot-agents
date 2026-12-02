@@ -1,8 +1,8 @@
 # Headless Orca supervisor
 
-Proven on Orca 1.4.269 by `scripts/tick.py start --repo id:<repo-id> --state <file>`, then
-`scripts/tick.py resume --state <file>` in a new process, each with every `ORCA_*` pane variable
-stripped, as launchd runs it. Every command below takes `--json`.
+Proven on Orca 1.4.269 by a supervisor script, since replaced by `scripts/sweep.py`, run as
+`start` and then `resume` in a new process, each with every `ORCA_*` pane variable stripped, as
+launchd runs it. Every command below takes `--json`.
 
 ## Identity and mail
 
@@ -54,8 +54,8 @@ Each result below was proven separately; do not read one as another.
 
 A receipt counts only when the command exits 0 with valid JSON, `ok` is literally `true` and the
 expected result field (`removed`, `ptyKilled`) is literally `true`; a string, a number or any
-other truthy value fails. A timeout or invalid JSON is a failed receipt. `tick.py` removes the checkout and
-branch only when all of these hold:
+other truthy value fails. A timeout or invalid JSON is a failed receipt. The proof script removed the
+checkout and branch only when all of these held:
 
 - `worker-release` reported `released` or `already_released`, or no `worker-start` was attempted;
 - no follow-up `send` is still waiting on its receipt;
@@ -94,9 +94,9 @@ otherwise it returns `approval_requires_person`. Leave that setting as the perso
 `worker-show --dispatch <id> --full` gives `dispatch.assigneeHandle`, `terminal.lastOutputAt`
 (epoch ms) and `terminal.agentWait`. `orca terminal read --terminal <handle> --screen` gives the
 visible lines in `result.terminal.tail`; `worker-read --dispatch <id>` gives the transcript,
-readable after release. `tick.py` calls a screen limited when a line opens with an agent's limit
-message and no output line (`⏺`, `•`) follows it, and a worker silent when its Dispatch is not
-completed and `lastOutputAt` is over 30 minutes old.
+readable after release. `sweep.py` calls a screen limited when a line opens with an agent's limit
+message and no output line (`⏺`, `•`) follows it. It judges a silent worker by the Project Lease,
+not `lastOutputAt`.
 
 ## Not headless
 
@@ -111,4 +111,4 @@ completed and `lastOutputAt` is over 30 minutes old.
   restarted. Per
   Orca's orchestration guide, `runtime_unavailable` while Orca restarts is retried after a few
   seconds, and `orca open` (which brings the window forward) is only for an app that
-  `orca status --json` reports as not running, so a launchd tick skips rather than opens it.
+  `orca status --json` reports as not running, so a launchd sweep skips rather than opens it.

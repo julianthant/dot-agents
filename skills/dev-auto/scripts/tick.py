@@ -18,6 +18,7 @@ from pathlib import Path
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import ContextVar
 import datetime
 from functools import cached_property
 import hashlib
@@ -422,6 +423,14 @@ class StartNotApplied(OrcaError):
     pass
 
 
+class RunSenderFenced(OrcaError):
+    pass
+
+
+SCHEDULED_RUN = ContextVar("scheduled_run", default=None)
+RUN_SENDER_MUTATIONS = {"send", "task-create", "task-update", "worker-start"}
+
+
 def command(*args):
     result = subprocess.run(args, capture_output=True, text=True, timeout=900 if "worker-start" in args else 90)
     if args[:3] == ("gh", "project", "item-edit"):
@@ -431,17 +440,20 @@ def command(*args):
         else:
             write_through(args)
     if result.returncode:
-        if args[1:3] == ("orchestration", "worker-start"):
+        if len(args) > 2 and args[1] == "orchestration" and args[2] in RUN_SENDER_MUTATIONS:
             try:
                 reply = json.loads(result.stdout)
             except ValueError:
                 reply = {}
-            if ("--agent" in args and args[args.index("--agent") + 1] == "grok"
+            if (args[2] == "worker-start" and "--agent" in args and args[args.index("--agent") + 1] == "grok"
                     and isinstance(reply, dict) and reply.get("ok") is True and (reply.get("result") or {}).get("dispatchId")):
                 return result.stdout  # A full Grok receipt can describe a live worker before its turn is observed.
             error = reply.get("error") if isinstance(reply, dict) and reply.get("ok") is False else None
             data = error.get("data") if isinstance(error, dict) else None
-            if isinstance(data, dict):
+            if (SCHEDULED_RUN.get() and isinstance(error, dict) and error.get("code") == "consumer_fenced"
+                    and (not isinstance(data, dict) or (data.get("effectsApplied") is not True and not data.get("dispatchId")))):
+                raise RunSenderFenced(str(error.get("message")))
+            if args[2] == "worker-start" and isinstance(data, dict):
                 recovery = data.get("recovery") or {}
                 if data.get("effectsApplied") is False or recovery.get("disposition") == "not_sent":
                     raise StartNotApplied(str(error.get("message")))
@@ -767,10 +779,30 @@ def post_overlap_note(number, rec):
 def runtime(*args, pin_local=True):
     # Account commands operate locally. The seat CLI keeps the invoking Dispatch's Run home.
     target = ("--environment", "local") if pin_local and args[0] != "account" else ()
-    response = json.loads(command(ORCA, *args, *target, "--json"))
-    if response.get("ok") is not True:
-        raise OrcaError(str(response.get("error")))
-    return response["result"]
+
+    def call(argv):
+        response = json.loads(command(ORCA, *argv, *target, "--json"))
+        if response.get("ok") is not True:
+            raise OrcaError(str(response.get("error")))
+        return response["result"]
+
+    run = SCHEDULED_RUN.get()
+    if (not run or not pin_local or len(args) < 2 or args[0] != "orchestration" or args[1] not in RUN_SENDER_MUTATIONS
+            or "--from" not in args or "--run" not in args or args[args.index("--run") + 1] != run):
+        return call(args)
+
+    sender = args.index("--from") + 1
+    owner = run_coordinator(run)
+    if not owner:
+        raise OrcaError("the scheduled Run has no coordinator")
+    try:
+        return call((*args[:sender], owner, *args[sender + 1:]))
+    except RunSenderFenced:
+        replacement = run_coordinator(run)
+        if not replacement or replacement == owner:
+            raise
+        # Orca rejected the old sender before applying the write. Preserve the request and target.
+        return call((*args[:sender], replacement, *args[sender + 1:]))
 
 
 def project_meta():
@@ -1320,20 +1352,21 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
     """Start the claimed ticket's worker, or confirm the start a lost reply left behind: every Orca write carries a
     request id derived from the claim, so repeating the call replays it instead of starting a second worker."""
     number, route = t["number"], t["route"]
+    issue_repo = claim["repo"]
     research = t.get("research", False)
     role = "research" if research else "coder"
     named = t.get("named_route", route)
     if research:
-        spec = (f"Research julianthant/hr-relay#{number} ({t['title']}). Read its current issue and follow its research brief. "
+        spec = (f"Research {OWNER}/{issue_repo}#{number} ({t['title']}). Read its current issue and follow its research brief. "
                 "Work read-only from this detached origin/development checkout. Change no repository files, create no branch, "
                 "and make no commits, pushes, or PRs. Deliver the findings as the issue specifies, then send worker_done "
                 "with the report or its location to the coordinating Run. Report a failed outcome if you cannot finish.")
     else:
-        spec = (f"/goal Implement {OWNER}/hr-relay#{number} ({t['title']}).\n"
+        spec = (f"/goal Implement {OWNER}/{issue_repo}#{number} ({t['title']}).\n"
                 "Load the worker skill and follow it for this ticket. "
                 f"Work only on {t['branch']} in this worktree, within the issue's owned paths and coder route. "
                 "Keep the worktree-local Codex notice setting out of commits.")
-        spec += f"\n{fleet_seat.claim_line('hr-relay', number, claim['sha'])}\n"
+        spec += f"\n{fleet_seat.claim_line(issue_repo, number, claim['sha'])}\n"
     actor, run = supervisor(args)
     import account_usage
     remote = host != "local"
@@ -1342,12 +1375,12 @@ def launch(db, repo_path, t, host, args, holds_path, claim, reserved=()):
     if research and remote:
         raise OrcaError("detached research requires a local checkout")
     claim_git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
-    claim_remote = fleet_seat.claim_remote(claim_git, "hr-relay")
+    claim_remote = fleet_seat.claim_remote(claim_git, issue_repo)
     try:
-        claim = fleet_seat.owned_claim(claim_git, number, claim["sha"], claim_remote, repo="hr-relay")
+        claim = fleet_seat.owned_claim(claim_git, number, claim["sha"], claim_remote, repo=issue_repo)
     except fleet_seat.ClaimTaken as e:
         raise OrcaError(str(e)) from e
-    admission = (claim_git, "hr-relay", claim_remote, claim["sha"])
+    admission = (claim_git, issue_repo, claim_remote, claim["sha"])
     git = command if not remote else lambda *args: account_usage.remote_output(host, repo_path, args)
     tree_command = runtime if not remote else lambda *args: account_usage.host_orca(host, *args)
     branch = t["branch"]
@@ -1480,7 +1513,7 @@ def derived_request(claim, purpose):
 def release_claim(args, number, claim):
     git = lambda *a: command("git", "-C", str(args.repo_path.resolve()), *a)
     try:
-        fleet_seat.release_claim(git, number, claim["sha"], fleet_seat.claim_remote(git, "hr-relay"))
+        fleet_seat.release_claim(git, number, claim["sha"], fleet_seat.claim_remote(git, claim["repo"]))
     except (OSError, OrcaError, subprocess.SubprocessError) as e:
         log("claim release pending", {"issue": number, "reason": str(e)})
 
@@ -3278,7 +3311,7 @@ def watch_pass(args, db, actions, errors, reads):
     cfg = fleet_seat.account_usage.load_config()
     holds_path = Path(args.holds or fleet_seat.HOLDS)
     holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
-    tasks = {t["id"]: t for t in runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]}
+    tasks = {t["id"]: t for t in runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]}
     cards = {t["number"]: t for t in tickets()}
     agent_cards = None
 
@@ -4436,9 +4469,9 @@ def signal_tick(opts, checkout):
         saved_title = entry.get("task_title")
         try:
             if saved_title or entry.get("starting"):
-                actor, run = supervisor(opts)
+                _, run = supervisor(opts)
                 try:
-                    reply = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")
+                    reply = runtime("orchestration", "task-list", "--run", run, "--full")
                 except AttributeError as e:
                     raise OrcaError("malformed signal task-list envelope") from e
                 tasks = reply.get("tasks") if isinstance(reply, dict) and not reply.get("truncated") else None
@@ -4484,9 +4517,9 @@ def signal_run(opts, checkout, stamp, entry):
     run_id = entry["run"]
     title = f"signal {run_id} attempt 1"
     if entry.get("starting"):
-        actor, run = supervisor(opts)
+        _, run = supervisor(opts)
         # An earlier start had no clean receipt; its Task title says whether it took effect.
-        tasks = runtime("orchestration", "task-list", *(actor or ["--run", run]), "--full")["tasks"]
+        tasks = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
         if any(t.get("task_title") == title for t in tasks):
             log("signal", {"run": run_id, "adopted": title})
             return True
@@ -4627,6 +4660,7 @@ def scheduled_tick(args):
 
         def step(phase, action, *params):
             log("phase start", phase)
+            scope = SCHEDULED_RUN.set(args.run)
             try:
                 action(*params)
             except Exception as e:
@@ -4634,6 +4668,8 @@ def scheduled_tick(args):
                 status["errors"].append({"phase": phase, "error": type(e).__name__})
                 log("tick error", {"phase": phase, "reason": str(e)})
                 return False
+            finally:
+                SCHEDULED_RUN.reset(scope)
             return True
 
         opts = argparse.Namespace(anchor=args.anchor, run=args.run, issue=None, holds=None, coder=None, scheduled=True,

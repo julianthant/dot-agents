@@ -4687,10 +4687,12 @@ for target, expected in ((0, "ticket target reached"), (1, "no seat")):
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp)
     opts = SimpleNamespace(anchor="term_fallback", run="run", repo_paths=[root])
-    planned = dict(base, number=57, base="origin/main", sha="sha", body="Tier: backend",
+    planned = dict(base, number=57, repo="dot-agents", base="origin/main", sha="sha", body="Tier: backend",
                    route=("codex", "gpt-6.2-sol", "high", None))
-    settings, edits, starts, sends, send_attempts = [], [], [], [], []
+    settings, edits, starts, sends, send_attempts, start_attempts, specs = [], [], [], [], [], [], []
     run_state = {"owner": opts.anchor}
+    fenced = {"ok": False, "error": {"code": "consumer_fenced", "message": "Nothing changed.",
+                                     "data": {"effectsApplied": False}}}
 
     def prepare(_, route):
         run_state["owner"] = "term_fill"
@@ -4699,25 +4701,33 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     def rpc(*args):
         if args[:2] == ("orchestration", "send"):
             sender = option(args, "--from")
-            send_attempts.append(sender)
+            send_attempts.append((sender, option(args, "--retry-request")))
             if sender == "term_watch":
                 run_state["owner"] = "term_replacement"
             if sender != run_state["owner"]:
-                return {"ok": False, "error": {"code": "consumer_fenced", "message": "Nothing changed.",
-                                               "data": {"effectsApplied": False}}}
+                return fenced
             sends.append(sender)
             return {"ok": True, "result": {"delivery": "queued"}}
         if args[:2] == ("orchestration", "worker-start"):
             assert args[args.index("--agent") + 1:args.index("--full")] == (
                 "claude", "--model", "claude-opus-5-5", "--effort", "medium")
             assert settings == [("claude", "claude-opus-5-5", "medium", None)]
-            starts.append(option(args, "--from"))
+            sender = option(args, "--from")
+            start_attempts.append((sender, option(args, "--retry-request")))
+            if sender == "term_fill":
+                run_state["owner"] = "term_final"
+            if sender != run_state["owner"]:
+                return fenced
+            starts.append(sender)
             return {"ok": True, "result": full_start("start", "term")}
+        if args[:2] == ("orchestration", "task-create"):
+            spec = option(args, "--spec")
+            specs.append(spec)
+            return {"ok": True, "result": {"task": {"id": "task", "spec": spec}}}
         result = {
             ("orchestration", "run-show"): {"run": {"id": "run", "coordinator_handle": run_state["owner"]}},
             ("terminal", "list"): {"terminals": [{"handle": run_state["owner"]}], "truncated": False},
             ("worktree", "create"): {"worktree": {"id": "wt", "path": str(root), "branch": planned["branch"]}},
-            ("orchestration", "task-create"): {"task": {"id": "task", "spec": option(args, "--spec") if "--spec" in args else None}},
             ("account", "list"): {"claude": {"activeAccountId": "seat"}},
             ("orchestration", "dispatch-show"): {"dispatch": {"id": "start"}},
             ("orchestration", "worker-show"): {
@@ -4730,11 +4740,11 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         actor, _ = tick.supervisor(args)
         run_state["owner"] = "term_watch"
         tick.runtime("orchestration", "send", *actor, "--to", "dispatch:coder",
-                     "--subject", "hand off now", "--body", "Please hand off.")
+                     "--subject", "hand off now", "--body", "Please hand off.",
+                     "--retry-request", "watch-request")
 
     def fill_with_takeover(args, db):
-        tick.launch(db, root, planned, "local", args, root / "holds.json",
-                    fake_claim(None, "hr-relay", planned["number"], starter="tick"))
+        tick.launch(db, root, planned, "local", args, root / "holds.json", claim)
 
     def run_command(args, **kwargs):
         assert args[0] == tick.ORCA
@@ -4767,9 +4777,17 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     for phase in ("review_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick"):
         stack.enter_context(patch.object(tick, phase))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
+    CLAIMS.clear()
+    claim = fake_claim(None, planned["repo"], planned["number"], starter="tick")
     status = tick.scheduled_tick(opts)
-    assert (status, starts, sends, send_attempts) == (
-        0, ["term_fill"], ["term_replacement"], ["term_watch", "term_replacement"]), output.getvalue()
+    actual = status, starts, sends, start_attempts, send_attempts
+    assert actual == (0, ["term_final"], ["term_replacement"],
+                      [(sender, claim["request"]) for sender in ("term_fill", "term_final")],
+                      [(sender, "watch-request") for sender in ("term_watch", "term_replacement")]), (actual, output.getvalue())
+    assert len(specs) == 1
+    assert specs[0].startswith("/goal Implement julianthant/dot-agents#57")
+    assert "Load the worker skill" in specs[0]
+    assert specs[0].splitlines()[-1] == "Claim: julianthant/dot-agents refs/claims/57 claim-57"
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
     assert edits[-1][-1].splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")

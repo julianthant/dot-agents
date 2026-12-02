@@ -6,6 +6,7 @@ import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import TestCase, TextTestRunner, defaultTestLoader
 from unittest.mock import patch
 
 import tick
@@ -18,6 +19,7 @@ def harness(tmp):
     """Drive signal_tick and full_run_tick the way the sweep does, against fake GitHub and seat."""
     root = Path(tmp)
     state = argparse.Namespace(attempts={}, starts=[], detail_reads=[], fail=None, dispatched="", tasks=[],
+                               lookups=[], malformed_reply=None,
                                opts=argparse.Namespace(anchor="term_anchor", run="run_fleet"))
 
     def read(source, **query):
@@ -36,6 +38,9 @@ def harness(tmp):
 
     def runtime(*args):
         assert args[:2] == ("orchestration", "task-list") and "--run" in args, args
+        state.lookups.append(args)
+        if state.malformed_reply is not None:
+            return state.malformed_reply
         return {"tasks": [{"task_title": title} for title in state.tasks]}
 
     def start(cfg, role, issue, host, route, **kw):
@@ -179,5 +184,55 @@ views = re.findall(r"gh run view[^`\n]*", skill)
 assert len(views) >= 4 and all("--attempt 1" in v for v in views), views
 assert re.search(r"(?s)test file.{0,200}trace", skill), "the key must trace past a test-file frame"
 assert re.search(r"(?s)stated coverage", skill) and "#1350" in skill
+
+
+class SignalStartRecovery(TestCase):
+    def test_known_no_start_reconciles_before_retrying(self):
+        for error in (tick.fleet_seat.NoSeat(["busy"]), tick.StartNotApplied("refused")):
+            with self.subTest(error=type(error).__name__), TemporaryDirectory() as tmp:
+                h = harness(tmp)
+                h.tick(0, dispatched=URL.format(701))
+                h.attempts[701] = {1: attempt("completed", "failure")}
+                h.fail = error
+                h.tick(SWEEP)
+                h.tick(2 * SWEEP)
+                self.assertEqual(len(h.lookups), 1)
+                self.assertEqual(len(h.starts), 2)
+                self.assertEqual(h.pending(), [])
+
+    def test_ambiguous_start_waits_for_its_task(self):
+        with TemporaryDirectory() as tmp:
+            h = harness(tmp)
+            h.tick(0, dispatched=URL.format(702))
+            h.attempts[702] = {1: attempt("completed", "failure")}
+            h.fail = subprocess.TimeoutExpired("orca", 900)
+            h.tick(SWEEP)
+            h.tick(2 * SWEEP)
+            self.assertEqual(len(h.starts), 1)
+            self.assertEqual([entry["run"] for entry in h.pending()], [702])
+            args = h.starts[0]["worker_args"]
+            h.tasks.append(args[args.index("--task-title") + 1])
+            h.tick(3 * SWEEP)
+            self.assertEqual(len(h.starts), 1)
+            self.assertEqual(h.pending(), [])
+
+    def test_malformed_task_list_keeps_later_runs_moving(self):
+        for reply in ({"tasks": None}, {"tasks": [None]}, {"tasks": [{}]}, {"tasks": {}}, []):
+            with self.subTest(reply=reply), TemporaryDirectory() as tmp:
+                h = harness(tmp)
+                h.tick(0, dispatched=URL.format(703))
+                h.attempts[703] = {1: attempt("completed", "failure")}
+                h.fail = subprocess.TimeoutExpired("orca", 900)
+                h.tick(tick.FULL_RUN_SECONDS, dispatched=URL.format(704))
+                h.attempts[704] = {1: attempt("completed", "failure")}
+                h.malformed_reply = reply
+                h.tick(tick.FULL_RUN_SECONDS + SWEEP)
+                self.assertEqual(len(h.starts), 2)
+                self.assertIn("704 attempt 1", spec_of(h.starts[-1]))
+                self.assertEqual([entry["run"] for entry in h.pending()], [703])
+
+
+if not TextTestRunner().run(defaultTestLoader.loadTestsFromTestCase(SignalStartRecovery)).wasSuccessful():
+    raise SystemExit(1)
 
 print("test_signal ok")

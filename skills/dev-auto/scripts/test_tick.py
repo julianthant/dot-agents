@@ -3330,6 +3330,7 @@ with TemporaryDirectory() as tmp:
     f.status, f.state, f.liveness, f.note_error = "completed", "succeeded", "exited", None
     f.follow_status, f.follow_liveness = "dispatched", "live"
     f.tick(1)
+    assert f.followups[0]["spec"].splitlines()[-1] == f.claim_line
     holds = json.loads(f.holds.read_text())
     assert "term_restart" not in holds and holds["term_follow"]["account"] == "x2", holds
     rows = dict(f.db.execute("SELECT terminal,state FROM watch"))
@@ -3340,6 +3341,18 @@ with TemporaryDirectory() as tmp:
     assert start[start.index("--task") + 1] == "task_follow" and (*ACCOUNT_SELECT, "--agent", "codex", "--account", "jzaw") in f.events
     assert not [s for s in f.sent() if "limit account unknown" in s[1]] and f.cards[-1][0] != "Needs you", (f.sent(), f.cards)
     assert json.loads(f.holds.read_text())["term_follow2"]["account"] == "jzaw"
+
+# Delivering a delayed resume note can start a new coder, so it also needs the current admission.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    f.note_error = tick.OrcaError("mailbox busy")
+    with check.assertRaises(tick.OrcaError):
+        f.tick()
+    f.status, f.state, f.liveness, f.note_error = "completed", "succeeded", "exited", None
+    f.claim["admitted"] = False
+    with check.assertRaises(tick.OrcaError):
+        f.tick(1)
+    assert "was not admitted" in f.lines[0] and f.notes == [] and f.followups == [], f.lines
 
 # A reviewer's settled replacement gets its note as a follow-up in a fresh pane. Review takes the pane with the
 # Dispatch, so a handoff there is not read as a review failure.

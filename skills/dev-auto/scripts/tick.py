@@ -3304,6 +3304,8 @@ def watch_pass(args, db, actions, errors, reads):
                 + (f" Its last report:\n{report['body'][:1500]}\n" if isinstance(report, dict) and report.get("body") else " ")
                 + "Read its handoff first if there is one; otherwise continue from the last commit on this branch."
                 + (f"\n\nIts own resume note, never delivered:\n{state['note']['body']}" if state.get("note") else ""))
+        if role == "coder":
+            note += "\n\n" + fleet_seat.last_spec_line(task.get("spec"))
         # --retry-of names a failed Task's last attempt; after an Orca restart the Task can be ready again.
         retry = show["dispatch"]["status"] == "dispatched" or task.get("status") != "ready"
 
@@ -3358,7 +3360,7 @@ def watch_pass(args, db, actions, errors, reads):
             if usage and ticket:
                 seat_wait(ticket, role, e.reasons, lambda: (actor, run), now)
             return
-        except fleet_seat.ClaimTaken as e:
+        except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
             raise OrcaError(str(e)) from e
         except StartNotApplied as e:
             # Nothing started: the next tick can try again.
@@ -3424,6 +3426,8 @@ def watch_pass(args, db, actions, errors, reads):
         if p.get("coordinator"):
             row["coordinator"] = p["coordinator"]
         role = p.get("role") or ("reviewer" if "review" in p["title"] else "coder")
+        if role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
+            row["note"]["claim_issue"] = number
         if ticket:
             # The card leaves Handed off only once the resume note has a receipt.
             row["card"] = {"number": number, "stage": (state.get("card") or {}).get("stage") or phase(ticket, state, p["title"]),
@@ -3474,6 +3478,11 @@ def watch_pass(args, db, actions, errors, reads):
             # A row saved before request ids has neither mark, so look it up whenever no request id is saved.
             receipt = (note.get("sending") or not note.get("request")) and sent_followup(note)
             if not receipt:
+                if note.get("claim_issue") is not None:
+                    try:
+                        fleet_seat.start_claim(note["claim_issue"], note["body"])
+                    except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
+                        raise OrcaError(str(e)) from e
                 # Saved before the call, so a retry replays Orca's receipt whatever the first delivery was.
                 note.setdefault("request", str(uuid.uuid4()))
                 note["sending"] = True

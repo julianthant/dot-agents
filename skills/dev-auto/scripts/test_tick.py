@@ -356,6 +356,7 @@ with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, patch.objec
         if verb == ("orchestration", "task-create"):
             spec = option(args, "--spec")
             check.assertTrue(spec.startswith("/goal Implement julianthant/hr-relay#51"))
+            check.assertIn("Load the worker skill", spec)
             check.assertIn("Claim: julianthant/hr-relay refs/claims/51 claim-51", spec)
             request = option(args, "--retry-request")
             check.assertNotEqual(request, claim["request"])
@@ -1406,6 +1407,9 @@ def report(dispatch, body, kind="worker_done", msg_id="report"):
                 "payload": json.dumps({"taskId": "task", "dispatchId": dispatch, "outcome": "succeeded"})}
 
 recorded = report("coder", f"I pushed {sha} with host-local account selection.")
+with patch.object(tick, "orca", return_value={"result": {"messages": [recorded, report("other", sha, "question")]}}) as inbox:
+    assert tick.mail("run", "coder", "worker_done") == recorded
+    inbox.assert_called_once_with("orchestration", "inbox", "--terminal", "run:run", "--limit", "10000", "--full")
 mailbox = tick.ReviewMailbox(sqlite3.connect(":memory:"), "run", [report("other", sha, "question"), recorded])
 assert mailbox.successes == {"coder": [recorded]}
 
@@ -1844,14 +1848,14 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
                        {"dispatch": {"id": "coder"}}, {"dispatch": {"id": "coder", "runId": "run", "taskId": "task"},
                            "worker": {"worktreeId": "tree", "startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}},
                        {"worktree": {"id": "tree", "path": "/fixture", "branch": "refs/heads/task/ui/header"}}]
-    tick.review_tick(args, sqlite3.connect(":memory:"))
+    tick.review_pass(args, sqlite3.connect(":memory:"), worker_driven=False)
     assert step.call_args.args[-1].successes["coder"] == [recorded] and step.call_args.args[-2]["expected"] == "coder"
     assert cli.call_args_list[0].args == ("orchestration", "inbox", "--terminal", "run:run", "--limit", "10000", "--full")
 
 
 def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=False, lost_relay=False):
     ticket, state = review_fixture()
-    ticket.update(body="Drive: worker\nCoder: codex / gpt-6.2-sol / medium\n"
+    ticket.update(body="Coder: codex / gpt-6.2-sol / medium\n"
                        "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
                   agent=state["agent"], stage="Reviewing")
     args = SimpleNamespace(issue=None, coder=None)
@@ -1870,8 +1874,10 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, relay=
     def orca(*argv):
         match argv[:2]:
             case "orchestration", "inbox":
+                assert argv[2:] == ("--terminal", "run:run", "--limit", "10000", "--full")
                 return {"messages": messages}
             case "orchestration", "task-list":
+                assert argv[2:] == ("--run", "run", "--full")
                 return {"tasks": tasks}
             case "orchestration", "worker-list":
                 return {"workers": workers, "page": {"hasMore": False}}
@@ -1987,7 +1993,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
                        {"dispatch": {"id": "coder", "runId": "run", "taskId": "task"},
                            "worker": {"worktreeId": "tree", "startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}},
                        {"worktree": {"id": "tree", "path": "/fixture", "branch": "refs/heads/task/ui/header"}}]
-    tick.review_tick(args, sqlite3.connect(":memory:"))
+    tick.review_pass(args, sqlite3.connect(":memory:"), worker_driven=False)
     assert step.call_args.args[-2]["expected"] == "coder"
 
 # A ticket with an unusable Reviewer line is reported to the Run once; the phase stays green for the others.
@@ -2013,7 +2019,7 @@ with sqlite3.connect(":memory:") as db:
             patch.object(tick, "tickets", return_value=[ticket, other]), patch.object(tick, "review_step", step), \
             patch.object(tick, "runtime", side_effect=cli), patch.object(tick, "log"):
         for _ in range(2):
-            tick.review_tick(SimpleNamespace(issue=None, coder=None), db)
+            tick.review_pass(SimpleNamespace(issue=None, coder=None), db, worker_driven=False)
     assert stepped == [42, 42] and len(sends) == 1
     assert "#41: reviewer route" in sends[0] and "run:run" in sends[0]
 
@@ -2030,7 +2036,7 @@ with sqlite3.connect(":memory:") as db:
             patch.object(tick, "tickets", return_value=[ticket, other]), \
             patch.object(tick, "green_report", return_value=None), patch.object(tick, "review_card"), \
             patch.object(tick, "runtime", side_effect=cli), patch.object(tick, "log") as log:
-        tick.review_tick(SimpleNamespace(issue=None, coder=None), db)
+        tick.review_pass(SimpleNamespace(issue=None, coder=None), db, worker_driven=False)
     assert tick.review_state(db, "run", 41)["pending"] == "missing"
     assert tick.review_state(db, "run", 42)["stage"] == "Fixing"
     log.assert_any_call("Needs you", {"issue": 41, "reason": "inspect uncertain Orca action for message missing before continuing"})
@@ -2115,7 +2121,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
     cli.side_effect = [{"messages": [recorded]}, {"tasks": []},
                        {"dispatch": {"id": "ctx_elsewhere", "runId": "run_other", "taskId": "task"}}]
     with check.assertRaisesRegex(tick.OrcaError, "ctx_elsewhere belongs to Run run_other, not the bound Run run"):
-        tick.review_tick(args, sqlite3.connect(":memory:"))
+        tick.review_pass(args, sqlite3.connect(":memory:"), worker_driven=False)
     step.assert_not_called()
     # Saved review state does not hide the mismatch.
     saved_db = sqlite3.connect(":memory:")
@@ -2124,7 +2130,7 @@ with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "s
     cli.side_effect = [{"messages": [recorded]}, {"tasks": []},
                        {"dispatch": {"id": "ctx_elsewhere", "runId": "run_other", "taskId": "task"}}]
     with check.assertRaisesRegex(tick.OrcaError, "ctx_elsewhere belongs to Run run_other"):
-        tick.review_tick(args, saved_db)
+        tick.review_pass(args, saved_db, worker_driven=False)
     step.assert_not_called()
 
 # A partial Project write resumes on restart without a second follow-up.
@@ -2360,7 +2366,7 @@ with sqlite3.connect(":memory:") as db:
         for expected_reads in ({"retry", "manual"}, set()):
             calls.clear()
             verify.reset_mock()
-            tick.review_tick(SimpleNamespace(issue=None, coder=None), db)
+            tick.review_pass(SimpleNamespace(issue=None, coder=None), db, worker_driven=False)
             verify.assert_called_once_with(ticket, chained["subject"] + "\n" + chained["body"])
             assert [args[1] for args in calls].count("inbox") == 1
             shows = [args[3] for args in calls if args[1] == "worker-show"]
@@ -2396,8 +2402,6 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
     issue = dict(issue_row(41, "dev-auto / example", f"Branch: dot-agents `{branch}`"), state="CLOSED",
                  projectItems={"totalCount": 1, "nodes": [card]},
                  closedByPullRequestsReferences={"totalCount": int(merged), "nodes": [pr] if merged else []})
-    if pilot_liveness:
-        issue["body"] += "\nDrive: worker"
     # Projected fields from the #551 worker-list and worker-show receipts.
     workers = [dict(dispatchId=dispatch, runId="run", taskId=dispatch + "-task", agentTerminalHandle=terminal if owns else None,
                     dispatchStatus="completed", projection={"workspace": {"id": worktree}, "host": {"kind": "local"}})
@@ -2566,7 +2570,14 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         raise AssertionError(args)
 
     actor = ["--from", "term_anchor", "--run", "run"] if ticks > 1 else []
+    close_cards = tick.close_cards
+
+    def candidates(*args):
+        for ticket, source, worker_driven in close_cards(*args):
+            yield ticket, source, worker_driven if pilot_liveness else False
+
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
+            patch.object(tick, "close_cards", side_effect=candidates), \
             patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(tick, "supervisor", return_value=(actor, "run")), \
             patch.object(tick, "project_fields", return_value=("project", [("status", "progress"),
@@ -3632,7 +3643,7 @@ for current in ("follow", "follow_retry"):
     with patch.object(tick, "tickets", return_value=[ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \
             patch.object(tick, "command", return_value="https://github.com/julianthant/hr-relay.git\n"), \
             patch.object(tick, "review_step") as step, patch.object(tick, "runtime", discovery):
-        tick.review_tick(args, db)
+        tick.review_pass(args, db, worker_driven=False)
         assert step.call_args.args[-2]["expected"] == current and step.call_args.args[-1].successes[current] == [followed_report]
 
 # Bug 3: an older coder Task's success report does not outrank the follow-up's root, which has no report; a
@@ -3664,7 +3675,7 @@ def discovery(*argv):
 with patch.object(tick, "tickets", return_value=[empty, ticket]), patch.object(tick, "supervisor", return_value=([], "run")), \
         patch.object(tick, "command", return_value="https://github.com/julianthant/hr-relay.git\n"), \
         patch.object(tick, "review_step") as step, patch.object(tick, "runtime", discovery):
-    tick.review_tick(args, db)
+    tick.review_pass(args, db, worker_driven=False)
     assert step.call_count == 1 and step.call_args.args[-2]["expected"] == "follow"
 
 # A replacement that reports while its resume note is undelivered waits; review acts once delivery is confirmed.
@@ -4071,7 +4082,7 @@ def discovered(ticket):
             patch.object(tick, "tickets", return_value=[ticket]), \
             patch.object(tick, "command", return_value="https://github.com/julianthant/dot-agents.git"), \
             patch.object(tick, "review_step", lambda *a, **_: found.append(a[3]["number"])):
-        tick.review_tick(SimpleNamespace(issue=None, coder=None), sqlite3.connect(":memory:"))
+        tick.review_pass(SimpleNamespace(issue=None, coder=None), sqlite3.connect(":memory:"), worker_driven=False)
     return found
 
 with TemporaryDirectory() as tmp:
@@ -4203,7 +4214,6 @@ with TemporaryDirectory() as tmp:
         return run
 
     with patch.object(tick, "SNAPSHOT", root / "issues.json"), \
-            patch.object(tick, "supervisor", return_value=(["--from", args.anchor, "--run", args.run], args.run)) as bind, \
             patch.object(tick, "fleet_workers", return_value=iter([{"dispatchId": "ctx_existing"}])) as roster, \
             patch.object(tick, "runtime", side_effect=lambda *a: (
                 {"run": {"id": args.run, "coordinator_handle": args.anchor}} if a[1] == "run-show"
@@ -4214,7 +4224,6 @@ with TemporaryDirectory() as tmp:
             patch.object(tick, "signal_tick", phase_signal := Mock()), \
             redirect_stdout(io.StringIO()) as output:
         assert tick.scheduled_tick(args) == 1
-        bind.assert_called_once()
         roster.assert_called_once_with(args.run)
         phase_full.assert_called_once_with()
         phase_signal.assert_called_once()
@@ -4226,10 +4235,8 @@ with TemporaryDirectory() as tmp:
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
             '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"']
         calls.clear()
-        bind.side_effect = tick.OrcaError("wrong Run")
-        other_run = [{"truncated": False, "terminals": [{"handle": args.anchor}]},
-                     {"run": {"id": args.run, "coordinator_handle": None}}]
-        with patch.dict(tick.os.environ, {}, clear=True), patch.object(tick, "runtime", side_effect=other_run):
+        other_run = {"run": {"id": "run_other", "coordinator_handle": args.anchor}}
+        with patch.object(tick, "runtime", return_value=other_run):
             assert tick.scheduled_tick(args) == 1
         assert calls == []
         assert json.loads((root / "tick.json").read_text())["errors"] == [{"phase": "adopt", "error": "OrcaError"}]
@@ -4554,7 +4561,7 @@ def remote_start(root, stack, db, has_receipt, repo="hr-relay"):
           patch.object(tick, "review_card"), patch.object(tick, "runtime", side_effect=[
               {"messages": [report("ctx", "waiting for CI")]}, {"tasks": []},
               *followup_replies("fix", "wsl-fix", previous="ctx")]) as review_rpc):
-        tick.review_tick(SimpleNamespace(issue=99, coder=None), db)
+        tick.review_pass(SimpleNamespace(issue=99, coder=None), db, worker_driven=False)
     check_ci.assert_called_once()
     assert review_rpc.call_args_list[-2].args[:4] == ("orchestration", "send", "--to", "dispatch:ctx")
     assert json.loads(args.holds.read_text())["wsl-fix"]["account"] == "seat"
@@ -4641,8 +4648,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     stack.enter_context(patch.object(pick, "HOLDS", holds))
     args = SimpleNamespace(issue=41, coder=None)
     with check.assertRaisesRegex(tick.OrcaError, "lost reviewer receipt"):
-        tick.review_tick(args, db)
-    tick.review_tick(args, db)
+        tick.review_pass(args, db, worker_driven=False)
+    tick.review_pass(args, db, worker_driven=False)
     assert len(starts) == 1
     tree.assert_called_once_with(host, "worktree", "show", "--worktree", "path:/remote/worktree")
     assert seat.call_args.args[4] == host
@@ -4653,7 +4660,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     assert json.loads(holds.read_text())["wsl-reader"]["host"] == host
     assert tick.review_state(db, "run", 41)["host"] == host
     messages = [recorded, dict(report("wsl-review", "REVIEW VERDICT: PUSH " + sha, msg_id="verdict"), sequence=2)]
-    tick.review_tick(args, db)
+    tick.review_pass(args, db, worker_driven=False)
     assert len(sends) == 1 and "Land the approved change" in sends[0]
     state = tick.review_state(db, "run", 41)
     assert (state["coder"], state["coder_terminal"], state["stage"], state["host"]) == (
@@ -4664,18 +4671,21 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp)
     args = SimpleNamespace(anchor="term_fallback", run="run_live", repo_paths=[root])
     terminals = [args.anchor, "term_operator", "term_replacement"]
-    owner = args.anchor
+    run_state = {"owner": args.anchor}
     calls, actors = [], []
+
+    (root / "anchor.json").write_text(json.dumps({"run": args.run, "anchor": args.anchor}))
 
     def coordinator_rpc(*argv):
         calls.append(argv)
         match argv:
             case ("orchestration", "run-show", "--id", "run_live", "--full"):
-                return {"run": {"id": "run_live", "coordinator_handle": owner}}
+                return {"run": {"id": "run_live", "coordinator_handle": run_state["owner"]}}
             case ("terminal", "list", "--limit", "10000"):
                 return {"terminals": [{"handle": handle} for handle in terminals], "truncated": False}
-            case ("orchestration", "run-current", "--from", handle):
-                return {"runId": args.run if handle == owner else None}
+            case ("orchestration", "run-use", "--id", "run_live", "--from", "term_fallback"):
+                run_state["owner"] = args.anchor
+                return {"runId": args.run}
             case ("orchestration", "inbox", "--terminal", "run:run_live", "--limit", "10000", "--full"):
                 return {"messages": []}
             case ("orchestration", "task-list", *_):
@@ -4695,10 +4705,18 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.dict(tick.os.environ, {}, clear=True))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     for owner in ("term_operator", "term_replacement"):
+        run_state["owner"] = owner
         assert tick.scheduled_tick(args) == 0, output.getvalue()
     assert actors == [["--from", handle, "--run", args.run] for handle in ("term_operator", "term_replacement")]
     assert [argv[1] for argv in calls].count("inbox") == 2
     assert not {argv[1] for argv in calls} & {"check", "create", "run-use"}
+    assert json.loads((root / "anchor.json").read_text())["anchor"] == args.anchor
+    assert json.loads((root / "run.json").read_text()) == {"run": args.run}
+    terminals.remove(run_state["owner"])
+    assert tick.scheduled_tick(args) == 0, output.getvalue()
+    assert actors[-1] == ["--from", args.anchor, "--run", args.run]
+    assert [argv[1] for argv in calls].count("run-use") == 1
+    assert not {argv[1] for argv in calls} & {"check", "create"}
 
 # launchd can recover a closed anchor and uses the saved replacement on the next invocation.
 def check_anchor(scenario):
@@ -4709,8 +4727,11 @@ def check_anchor(scenario):
         terminals = {"term_other"} if scenario == "other-owner" else set()
         if scenario in ("live-unbound", "stale-owner"):
             terminals.add("term_old")
+        if scenario == "live-unbound":
+            owner = None
         if scenario == "stale-owner":
             owner = "term_gone"  # the Run still names the anchor's handle from before the Orca restart
+            (root / "anchor.json").write_text(json.dumps({"run": args.run, "anchor": args.anchor}))
         new = "term_old" if scenario == "stale-owner" else "term_new"
         calls, watched = [], []
         fail_bind = scenario.startswith("bind-")
@@ -4719,11 +4740,6 @@ def check_anchor(scenario):
             nonlocal owner, fail_bind
             verb = args[:2]
             calls.append(args)
-            if verb == ("orchestration", "run-current"):
-                if scenario.startswith("stale-") and args[-1] == "term_old" and owner != "term_new":
-                    return {"runId": "run_live"}  # Orca still answers for the handle it fences
-                return {"runId": "run_live" if args[-1] in terminals and args[-1] == owner
-                        and scenario != "live-unbound" else None}
             if verb == ("orchestration", "run-show"):
                 return {"run": {"id": "run_live", "coordinator_handle": owner}}
             if verb == ("terminal", "list"):
@@ -4753,14 +4769,11 @@ def check_anchor(scenario):
         for phase in ("review_tick", "close_tick", "fill_tick", "signal_tick", "full_run_tick"):
             stack.enter_context(patch.object(tick, phase))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
-        if scenario in ("other-owner", "live-unbound"):
-            assert tick.scheduled_tick(args) == 1
-            assert not watched and not any(call[:2] == ("terminal", "create") for call in calls)
-            assert ("held by another live terminal" if scenario == "other-owner" else "not bound") in output.getvalue()
-        elif scenario == "owner-raced":
-            assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 1
-            assert not watched and not any(call[:2] == ("orchestration", "run-use") for call in calls)
-            assert "changed coordinator" in output.getvalue() and "held by another live terminal" in output.getvalue()
+        if scenario in ("other-owner", "owner-raced"):
+            assert tick.scheduled_tick(args) == tick.scheduled_tick(args) == 0, output.getvalue()
+            assert watched == ["term_other", "term_other"]
+            assert not any(call[:2] == ("orchestration", "run-use") for call in calls)
+            assert sum(call[:2] == ("terminal", "create") for call in calls) == (scenario == "owner-raced")
         else:
             if scenario.startswith("bind-"):
                 assert tick.scheduled_tick(args) == 1 and not watched
@@ -4771,10 +4784,34 @@ def check_anchor(scenario):
                 2 if scenario == "bind-interrupted" else 1)
 
 
-# stale-*: run-current still answers for the anchor after an Orca restart, but its pane or the Run's owner is gone.
+# stale-*: the Run still names a terminal missing from the live inventory.
 for scenario in ("closed", "other-owner", "owner-raced", "bind-interrupted", "bind-receipt-lost", "live-unbound",
                  "stale-pane", "stale-owner"):
     check_anchor(scenario)
+
+with TemporaryDirectory() as tmp:
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+    import roadmap
+
+    root = Path(tmp)
+    state = root / "state"
+    state.mkdir()
+    with patch.object(tick, "SNAPSHOT", state / "issues.json"), roadmap.make_server(root, "127.0.0.1", 0) as server:
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        url = f"http://127.0.0.1:{server.server_port}/run"
+        try:
+            with check.assertRaises(HTTPError) as unavailable:
+                urlopen(url, timeout=5)
+            with unavailable.exception as response:
+                assert response.code == 503
+            (state / "run.json").write_text('{"run": "run_published", "anchor": "term_private"}')
+            with urlopen(url, timeout=5) as response:
+                assert json.load(response) == {"run": "run_published"}
+                assert response.headers["Cache-Control"] == "no-store"
+        finally:
+            server.shutdown()
 
 # The tick dispatches the development full run at most every 20 minutes and never twice at once.
 with TemporaryDirectory() as tmp:

@@ -209,11 +209,12 @@ is still current when the review state names its Dispatch.
 
 ### Worker-driven review
 
-On a `Drive: worker` ticket, the sweep uses the latest `Review request: <sha>` posted after
-the latest verdict. It checks task CI on that exact branch head and comments once per request
-if the SHA is not green. For a green request, the seat picker excludes the coder's current
-and recorded models. A live reviewer for the SHA blocks another start. The sweep records
-the request before launch so an uncertain receipt cannot start a second reviewer.
+Workers drive every implementation ticket. For a ticket in **Reviewing**, the sweep uses the
+latest `Review request: <sha>` posted after the latest verdict. It checks task CI on that exact
+branch head and comments once per request if the SHA is not green. For a green request, the
+seat picker excludes the coder's current and recorded models. A live reviewer for the SHA
+blocks another start. The sweep records the request before launch so an uncertain receipt
+cannot start a second reviewer.
 
 The reviewer posts its verdict on the issue and reports it to the Run as `worker_done`.
 The sweep reads the Run inbox without marking mail read and relays only the matching
@@ -221,34 +222,19 @@ reviewer's verdict and SHA to the requesting Dispatch. If the relay receipt is l
 worker can recover the verdict from the issue comment. The worker owns FIX rounds and landing.
 The sweep uses no legacy review row for this path.
 
-### Legacy review
-
-A `codex / gpt-6.2-astra` Reviewer line with no Astra seat starts the
-reviewer as `claude / claude-opus-5-5 / medium` on a picked Claude account,
-unless the coder ran Opus. The review row's hold and reviewer and the card
-name the route that ran. An explicit Opus Reviewer line stays Opus.
-
-The review tick moves a ticket to **Needs you** on an invalid verdict or a
-reviewer's failed `worker_done` (unless watch is restarting it from a
-handoff). It logs an unconfirmed review reservation as **Needs you** for that
-ticket and continues with the rest. A newer coder report can supersede an old
-reservation when its Dispatch traces back to the coder and no matching
-reviewer Task exists. A PUSH whose branch head moved or whose task CI is not green
-goes back to the coder with that reason. Third-FIX mail goes to the Run as `status`.
-
 ### Close
 
-For `Drive: worker` tickets, the worker keeps its claim through merge and owns cleanup.
+The worker keeps its claim through merge and owns cleanup.
 The local sweep starts cleanup only for a closed ticket with a verified task worktree whose workers
 have exited or already relinquished their terminals. A live worker or incomplete liveness evidence
 leaves the worktree, branch, claim and card alone. The sweep can retry a cleanup it recorded before
 worktree removal.
 
-Both paths check that the worktree HEAD is the merged PR head, the worktree is clean and any
+The sweep checks that the worktree HEAD is the merged PR head, the worktree is clean and any
 remaining remote task branch points to that same SHA. Branch and claim deletions use Git leases
 pinned to the verified PR head and the claim SHA in the worker brief, respectively. The sweep
 records `Close finished by sweep` once for a recovered worker-driven close. It clears Agent and
-Agent state once cleanup succeeds. Legacy tickets still use tick-driven close.
+Agent state once cleanup succeeds.
 
 A blocked close sends `status` to the Run and logs its reason and retry command once per blocked
 state.
@@ -282,11 +268,15 @@ and skips while a full run is queued or running, because GitHub never fires
 that schedule. The workflow's decide job judges whether CI is idle and the head
 untested. The tick dispatches nothing else: staging, production and release
 workflows stay operator-only. Existing dispatches keep their hold
-records and Project cards. The tick saves its anchor for this Run in
-`~/.local/state/dev-auto/anchor.json`. If the anchor closes, the tick checks
-the Run's owner and the live terminal inventory, then opens a replacement in the
-first configured checkout and binds it to the same Run. If another live terminal
-owns the Run, the tick reports that and stops before any fleet action.
+records and Project cards. The tick saves its fallback pane in
+`~/.local/state/dev-auto/anchor.json` and publishes the Run id in
+`~/.local/state/dev-auto/run.json`. The roadmap serves that id as `GET /run` on
+both its loopback and tailnet listeners. Sessions outside the Run address mail to
+`run:<id>`. The tick uses the live coordinator named by the Run for its Orca
+actions and reads the coordinator's inbox without consuming mail. If the Run has
+no live coordinator, the tick binds its saved fallback pane or opens one in the
+first configured checkout. A dedicated orchestrator can take over by running
+`orca orchestration run-use --id <run>` from its own terminal.
 
 The full-run step adds the run id `gh workflow run` prints to the stamp's
 `pending` list. A `signal` step before it reads attempt 1 of each pending run

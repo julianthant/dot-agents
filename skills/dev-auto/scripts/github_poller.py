@@ -341,6 +341,17 @@ class Poller:
         return thread
 
 
+def read_run(path):
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise Unavailable("fleet Run has not been published") from e
+    run = record.get("run") if isinstance(record, dict) else None
+    if not isinstance(run, str) or not re.fullmatch(r"run_[\w-]+", run):
+        raise Unavailable("fleet Run record has no valid Run id")
+    return {"run": run}
+
+
 def read(source, **query):
     base = os.environ.get("ROADMAP_URL", "http://127.0.0.1:8790").rstrip("/")
     url = f"{base}/{source}" + ("?" + urlencode(query) if query else "")

@@ -515,6 +515,11 @@ def make_server(directory, bind, port, poller=None):
             query = dict(parse_qsl(path.query))
             if source == "status":
                 return self.send_json(poller.status())
+            if source == "run":
+                try:
+                    return self.send_json(github_poller.read_run(tick.SNAPSHOT.with_name("run.json")))
+                except github_poller.Unavailable as e:
+                    return self.send_json({"error": str(e)}, 503)
             if source == "data.json":
                 data = read_json(directory / "data.json", None)
                 if data is None:

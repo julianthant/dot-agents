@@ -35,14 +35,15 @@ through it (`ci-wait`, `ROADMAP_URL/issues?number=<n>`), never by polling `gh`.
 ## Session start
 
 1. Read the handoff the operator names, then the last ~60 lines of its running-notes file.
-2. Kill an orchestrator that Orca auto-resumed (`pgrep -fl 'claude.*--resume'`), so only one
-   runs.
-3. Load the Orca guide (`orca skills get orchestration`). Do **not** `run-use` the Run: the tick's
-   anchor owns it, and the tick stops when another terminal does. Act as the Run only through
-   `scripts/orchestrator/anchor.sh`.
-4. Start `scripts/orchestrator/mail-monitor.sh` as a background watch that wakes you on each line
-   it prints. Re-arm it whenever it expires.
-5. Catch up: `anchor.sh inbox --limit 20` and `anchor.sh worker-list`.
+2. Load the Orca guide with `orca skills get orchestration`. Look up the Run id with
+   `curl -fsS "${ROADMAP_URL:-http://127.0.0.1:8790}/run"`. Use the Mac roadmap's tailnet URL
+   in `ROADMAP_URL` when you are outside the Mac.
+3. Bind the Run from your orchestrator terminal with `orca orchestration run-use --id <run>`.
+   Orca delivers Run mail to this session. To replace it, bind the same Run from the new
+   orchestrator terminal. Workers keep using the same Run address.
+4. Catch up with `orca orchestration inbox --terminal run:<run> --limit 20`. Use
+   `orca orchestration` directly from the bound session. The anchor helpers below are for
+   fallback operation.
 
 ## Tools (`scripts/orchestrator/`)
 

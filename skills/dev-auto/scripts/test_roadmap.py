@@ -275,12 +275,14 @@ class Roadmap(unittest.TestCase):
         self.prepare()
         card = issue(1, "Coding")
         card["issueType"] = None
-        card["projectItems"]["nodes"][0]["step"] = {"text": "Updating the fleet roadmap."}
+        card["projectItems"]["nodes"][0].update(step={"text": "Updating the fleet roadmap."},
+                                                      agent={"text": "coder gpt-6.2-sol medium"})
         self.poller.set("agent-issues", [card])
         data = roadmap.publish_board(self.poller, None)
         agent, = data["agentIssues"]
         self.assertEqual((agent["n"], agent["repo"], agent["now"]["step"]),
                          (1, "dot-agents", "Updating the fleet roadmap."))
+        self.assertEqual(agent["now"]["who"], [{"role": "coder", "model": "gpt-6.2-sol", "host": "host unknown"}])
         self.assertIsNone(data["issues"][0]["now"])
 
     def test_roadmap_projects_live_workers_from_agent_stage_and_lease(self):

@@ -167,13 +167,13 @@ def readiness(snap, heads):
 def card_workers(agent):
     workers = []
     for person in (agent or "").split(" · "):
-        body, _, seat = person.rpartition(" @")
+        body, separator, seat = person.rpartition(" @")
         role, _, route = (body or person).partition(" ")
         if not role:
             continue
         parts = route.split()[0].split("/") if route.split() else []
         model = parts[1] if len(parts) > 1 else next(iter(parts), None)
-        workers.append(dict(role=role, model=model, host=f"seat {seat}" if seat else "host unknown"))
+        workers.append(dict(role=role, model=model, host=f"seat {seat}" if separator and seat else "host unknown"))
     return workers
 
 

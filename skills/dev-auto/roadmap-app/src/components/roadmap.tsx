@@ -224,7 +224,10 @@ function NowWho({ i }: { i: Issue }) {
 function NowStatus({ m, i }: { m: Model; i: Issue }) {
   const kind = m.needsYou(i) ? 'you' : i.now?.warning ? 'blk' : i.now?.status === 'working' ? 'run' : 'ready'
   const status = i.now?.status
-  const showStatus = status && (!i.agentLabel || (status !== 'working' && status.toLowerCase() !== i.agentLabel.toLowerCase()))
+  const showStatus = status && (!i.agentLabel || (
+    status !== 'working' && status.toLowerCase() !== i.agentLabel.toLowerCase() &&
+    !(status === 'waiting for review' && i.now?.step)
+  ))
   return <><Dot kind={kind} />{i.agentLabel}{showStatus && <>{i.agentLabel && ' · '}{status}</>}</>
 }
 

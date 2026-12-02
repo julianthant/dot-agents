@@ -248,17 +248,21 @@ def research_root():
     return (SNAPSHOT.parent / "research").resolve()
 
 
-def issue_nodes(state, since=None, limit=None, *, query=None):
+def issue_page(state, since=None, cursor=None, *, query=None):
     order = ",orderBy:{field:UPDATED_AT,direction:DESC}" if state == "CLOSED" else ""
+    fields = ISSUES_QUERY % order
+    args = ["-f", "states=" + state]
+    args += ["-f", "since=" + since] if since else []
+    args += ["-f", "endCursor=" + cursor] if cursor else []
+    data = (query(fields, *args) if query else
+            json.loads(command("gh", "api", "graphql", "-f", "query=" + fields, *args))["data"])
+    return data["repository"]["issues"]
+
+
+def issue_nodes(state, since=None, limit=None, *, query=None):
     out, cursor = [], None
     while limit is None or len(out) < limit:
-        fields = ISSUES_QUERY % order
-        args = ["-f", "states=" + state]
-        args += ["-f", "since=" + since] if since else []
-        args += ["-f", "endCursor=" + cursor] if cursor else []
-        data = (query(fields, *args) if query else
-                json.loads(command("gh", "api", "graphql", "-f", "query=" + fields, *args))["data"])
-        page = data["repository"]["issues"]
+        page = issue_page(state, since, cursor, query=query)
         out += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             break
@@ -292,15 +296,26 @@ def refresh_snapshot(query=None):
             old = {}
         now = time.time()
         opened = issue_nodes("OPEN", query=query)
-        # Closed issues change only when updated, so read the recent ones and a full list every ten minutes.
-        full = not 0 <= now - old.get("closed_full", 0) < CLOSED_FULL_SECONDS
-        since = None if full else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old["read"] - 120))
-        closed = {} if full else {i["number"]: i for i in old.get("closed", [])}
+        # Closed issues change only when updated, so read the recent ones and rebuild the full list every ten minutes.
+        first = "closed_full" not in old
+        since = None if first else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old["read"] - 120))
+        closed = {} if first else {i["number"]: i for i in old.get("closed", [])}
         closed.update((i["number"], i) for i in issue_nodes("CLOSED", since, CLOSED_KEPT, query=query))
+        closed_full, scan = now if first else old["closed_full"], old.get("closed_scan")
+        if scan is None and not 0 <= now - closed_full < CLOSED_FULL_SECONDS:
+            scan = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120)), "cursor": None, "rows": []}
+        if scan is not None:
+            # One rebuild page per refresh, so a rebuild never delays a refresh by more than one page.
+            page = issue_page("CLOSED", cursor=scan["cursor"], query=query)
+            scan = {**scan, "cursor": page["pageInfo"]["endCursor"], "rows": scan["rows"] + page["nodes"]}
+            if not page["pageInfo"]["hasNextPage"] or len(scan["rows"]) >= CLOSED_KEPT:
+                rows = {i["number"]: i for i in scan["rows"]}
+                rows.update((n, i) for n, i in closed.items() if i["updatedAt"] >= scan["since"])
+                closed, closed_full, scan = rows, now, None
         numbers = {i["number"] for i in opened}
         closed = sorted((i for n, i in closed.items() if n not in numbers), key=lambda i: i["updatedAt"], reverse=True)
-        new = {"fetched": time.time(), "read": now, "closed_full": now if full else old["closed_full"],
-               "open": opened, "closed": closed[:CLOSED_KEPT]}
+        new = {"fetched": time.time(), "read": now, "closed_full": closed_full,
+               "open": opened, "closed": closed[:CLOSED_KEPT], **({"closed_scan": scan} if scan else {})}
         tmp = SNAPSHOT.with_suffix(".tmp")
         tmp.write_text(json.dumps(new))
         tmp.replace(SNAPSHOT)

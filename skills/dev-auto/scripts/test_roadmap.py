@@ -555,11 +555,27 @@ class Roadmap(unittest.TestCase):
         now = 200
         self.assertEqual(graphql.slowdown(), 1)
 
-    def run_graphql_schedule(self, seconds, history=()):
-        """Run schedule_graphql's jobs on the test clock against a GitHub that charges by connection count."""
+    def run_graphql_schedule(self, seconds, history=(), fresh=True):
+        """Run schedule_graphql's jobs on the test clock, two seconds per GitHub request, with 400 open and 400 closed
+        issues. Single-request jobs run between the issue refresh's pages, as the poller's threads do. Every simulated second, the sweep-facing
+        samples must be under 50 seconds old (when fresh) and, after the first hour, spend under 1,500 points."""
         opened = [issue(n, None) for n in range(1, 401)]
         closed = [dict(issue(n, None), state="CLOSED") for n in range(401, 801)]
         agents = [issue(1, "Coding")]
+        start = int(self.now)
+        self.now = start
+        jobs = []
+
+        def advance(until):
+            while self.now < until:
+                self.now += 1
+                status = self.poller.status()
+                for source in ("issues", "project"):
+                    age = status["sources"][source]["ageSeconds"]
+                    if fresh and age is not None:
+                        self.assertLess(age, 50, (source, self.now - start))
+                if self.now - start >= 3600:
+                    self.assertLess(status["graphql"]["pointsLastHour"], 1500, self.now - start)
 
         def upstream(argv, **_):
             query = next(arg for arg in argv if arg.startswith("query="))
@@ -570,9 +586,9 @@ class Roadmap(unittest.TestCase):
                 size = int(match[1])
                 rows = (agents if 'name:"dot-agents"' in query else opened if options["states"] == "OPEN"
                         else [] if "since" in options else closed)
-                start = int(options.get("endCursor", 0))
-                end = start + size
-                data["repository"] = {"issues": {"nodes": rows[start:end], "pageInfo": {
+                begin = int(options.get("endCursor", 0))
+                end = begin + size
+                data["repository"] = {"issues": {"nodes": rows[begin:end], "pageInfo": {
                     "hasNextPage": end < len(rows), "endCursor": str(end)}}}
                 connections += 1 + 4 * size
             if "pullRequests(" in query:
@@ -581,61 +597,83 @@ class Roadmap(unittest.TestCase):
             if "projectV2(" in query:
                 data["user"] = {"projectV2": {"id": "proj", "fields": {"nodes": list(FIELDS.values())}}}
                 connections += 1
-            # GitHub's charge, matching the measured 1 point per 37-row page and 4 per PR and Project query.
+            # GitHub's charge, matching the measured 1 point per 37-row page, 4 per PR query and 1 per Project query.
             data["rateLimit"] = {"cost": max(1, (connections + 50) // 100)}
-            self.now += 1
+            advance(self.now + 2)
             return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps({"data": data}), "")
 
-        start = int(self.now)
-        self.now = start
         graphql = self.poller.graphql = github_poller.GraphQL(clock=lambda: self.now, run=upstream)
         graphql.calls.extend(history)
-        jobs = []
+        query = graphql.query
+
+        running = []
+
+        def run(job):
+            running.append(job)
+            began, before = self.now, graphql.budget()["pointsLastHour"]
+            try:
+                job["operation"]()
+                ok = True
+            except github_poller.Unavailable:
+                ok = False
+            running.pop()
+            every = job["interval"] * (job["budget"].slowdown() if job["budget"] else 1)
+            job["log"].append((began - start, ok, every, graphql.budget()["pointsLastHour"] - before))
+            job["due"] = began + max(every, self.now - began)
+
+        def interleaved(*args, **options):
+            try:
+                return query(*args, **options)
+            finally:
+                if running == [issues]:
+                    for job in (prs, project):
+                        if job["due"] <= self.now:
+                            run(job)
+
+        graphql.query = interleaved
         self.poller.schedule = lambda stop, interval, operation, budget=None: jobs.append(
             {"due": start, "interval": interval, "operation": operation, "budget": budget, "log": []})
         roadmap.schedule_graphql(self.poller, None)
-        metadata, issues = jobs
-        self.assertIsNone(issues["budget"])
+        prs, project, issues = jobs
+        self.assertEqual((project["budget"], issues["budget"]), (None, None))
         with (patch.object(sweep.time, "time", side_effect=lambda: self.now),
               patch.object(roadmap, "pull_requests", REAL_PULL_REQUESTS)):
             while self.now < start + seconds:
                 job = min(jobs, key=lambda job: job["due"])
-                self.now = max(self.now, job["due"])
-                began = self.now
-                if issues["log"]:
-                    self.assertFalse(self.poller.status()["sources"]["issues"]["stale"], began - start)
-                try:
-                    job["operation"]()
-                    ok = True
-                except github_poller.Unavailable:
-                    ok = False
-                every = job["interval"] * (job["budget"].slowdown() if job["budget"] else 1)
-                job["log"].append((began - start, ok, every))
-                job["due"] = max(began + every, self.now)
-                if began - start >= 3600:
-                    self.assertLess(graphql.budget()["pointsLastHour"], 1500)
-        self.assertEqual(self.poller.samples["issues"].data["open"], opened)
+                advance(job["due"])
+                run(job)
         self.assertEqual(self.poller.samples["agent-issues"].data, agents)
-        return metadata["log"], issues["log"]
+        return prs["log"], project["log"], issues["log"]
 
-    def test_graphql_steady_state_with_400_open_issues(self):
-        metadata, issues = self.run_graphql_schedule(7200)
-        self.assertTrue(all(ok for _, ok, _ in metadata + issues))
-        self.assertEqual({every for _, _, every in metadata + issues}, {roadmap.ISSUES_INTERVAL})
-        self.assertEqual(len(self.poller.samples["issues"].data["closed"]), 400)
+    def test_graphql_two_hour_schedule_with_400_open_and_400_closed_issues(self):
+        prs, project, issues = self.run_graphql_schedule(7200)
+        self.assertTrue(all(ok for _, ok, _, _ in prs + project + issues))
+        self.assertEqual({every for _, _, every, _ in prs}, {roadmap.PRS_INTERVAL})
+        snap = self.poller.samples["issues"].data
+        self.assertEqual((len(snap["open"]), len(snap["closed"])), (400, 400))
 
-    def test_graphql_polling_slows_near_the_cap_and_keeps_issues_fresh(self):
+    def test_graphql_near_the_cap_backs_off_prs_and_keeps_issues_and_project_fresh(self):
         # 2,380 points spent evenly across the past hour, so they expire as the clock advances.
         start = int(self.now)
         history = [(start - 3600 + 3 * (k + 1), 200, 2) for k in range(1190)]
-        metadata, issues = self.run_graphql_schedule(1800, history)
-        self.assertTrue(all(ok for _, ok, _ in issues))
-        self.assertEqual({every for _, _, every in issues}, {roadmap.ISSUES_INTERVAL})
-        # PR and Project reads back off while the cap is near, keep trying, then return to the normal pace.
-        self.assertGreater(metadata[0][2], roadmap.ISSUES_INTERVAL)
-        self.assertFalse(metadata[0][1])
-        self.assertTrue(metadata[-1][1])
-        self.assertEqual(metadata[-1][2], roadmap.ISSUES_INTERVAL)
+        prs, project, issues = self.run_graphql_schedule(1800, history)
+        first = next(i for i, (_, ok, _, _) in enumerate(issues) if ok)
+        self.assertTrue(all(ok for _, ok, _, _ in project + issues[first:]))
+        # PR reads leave the room to required refreshes, back off, keep trying, then return to their pace.
+        self.assertFalse(prs[0][1])
+        self.assertGreater(prs[0][2], roadmap.PRS_INTERVAL)
+        self.assertTrue(prs[-1][1])
+        self.assertEqual(prs[-1][2], roadmap.PRS_INTERVAL)
+
+    def test_graphql_issue_refresh_starts_only_when_it_can_finish(self):
+        # 2,380 points spent in one burst ten minutes ago: nothing expires for 50 minutes.
+        start = int(self.now)
+        prs, project, issues = self.run_graphql_schedule(3300, [(start - 600, 200, 2380)], fresh=False)
+        # A refused refresh spends nothing, so no refresh is cut off part way; refreshes resume after expiry.
+        self.assertTrue(all(ok or spent == 0 for _, ok, _, spent in issues))
+        self.assertFalse(issues[0][1])
+        self.assertTrue(all(ok for began, ok, _, _ in issues if began >= 3000))
+        self.assertTrue(issues[-1][1])
 
     def test_invalidated_issue_snapshot_has_no_fresh_timestamp(self):
         sweep.stale_snapshot()

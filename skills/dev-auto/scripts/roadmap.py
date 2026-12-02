@@ -35,7 +35,8 @@ PR_FIELDS = """
     } } } }
   }
 """
-PR_SELECTION = """
+PR_QUERY = """
+query {
   relay: repository(owner: "julianthant", name: "hr-relay") {
     dev: pullRequests(first: 50, baseRefName: "development", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
     staging: pullRequests(first: 5, baseRefName: "staging", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
@@ -43,19 +44,23 @@ PR_SELECTION = """
   agents: repository(owner: "julianthant", name: "dot-agents") {
     task: pullRequests(first: 50, baseRefName: "main", states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {%s}
   }
+}
 """ % (PR_FIELDS, PR_FIELDS, PR_FIELDS)
-PROJECT_SELECTION = """
-user(login: "julianthant") { projectV2(number: 5) {
+PROJECT_QUERY = """
+query { user(login: "julianthant") { projectV2(number: 5) {
   id fields(first: 100) { nodes {
     ... on ProjectV2FieldCommon { id name }
     ... on ProjectV2SingleSelectField { options { id name } }
   } }
-} }
+} } }
 """
-PR_QUERY = "query {" + PR_SELECTION + "}"
-METADATA_QUERY = "query {" + PR_SELECTION + PROJECT_SELECTION + "}"
+# The sweep reads issues and Project fields, so they keep this pace; PR reads alone back off near the cap.
+PRS_INTERVAL = 60
+PROJECT_INTERVAL = 45
 ISSUES_INTERVAL = 45
-# Points of the hourly cap that PR and Project reads leave for issue scans.
+# Rows per issue page: four nested connections per issue keep 37 rows at one point.
+ISSUE_PAGE = 37
+# Points of the hourly cap that PR reads leave for issue and Project refreshes.
 ISSUES_ROOM = 150
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
@@ -80,7 +85,7 @@ def row(n):
         **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
 
 
-def pull_requests(data=None):
+def pull_requests(query=None):
     def pr(p):
         commit = p["commits"]["nodes"]
         rollup = (commit[0]["commit"]["statusCheckRollup"] or {}) if commit else {}
@@ -100,8 +105,7 @@ def pull_requests(data=None):
                     issues=[i["number"] for i in p["closingIssuesReferences"]["nodes"]
                             if i and i["repository"]["nameWithOwner"] == REPO])
 
-    if data is None:
-        data = github_query(PR_QUERY)
+    data = (query or github_query)(PR_QUERY)
     return {"devPrs": [pr(p) for p in data["relay"]["dev"]["nodes"]],
             "stagingPr": [pr(p) for p in data["relay"]["staging"]["nodes"]],
             "agentPrs": [pr(p) for p in data["agents"]["task"]["nodes"] if p["headRefName"].startswith("task/")]}
@@ -303,26 +307,32 @@ def pipeline(poller):
     return {"pipeline": stages, "milestones": api("milestones?state=open&per_page=50", lambda rows: [m["title"] for m in rows])}
 
 
-def poll_metadata(poller):
-    data = poller.graphql.query(METADATA_QUERY, room=ISSUES_ROOM)
-    project = data["user"]["projectV2"]
-    meta = {"id": project["id"], "fields": {field["name"]: field for field in project["fields"]["nodes"]}}
+def project(query):
+    data = query(PROJECT_QUERY)["user"]["projectV2"]
+    return {"id": data["id"], "fields": {field["name"]: field for field in data["fields"]["nodes"]}}
+
+
+def poll_project(poller):
+    meta = project(poller.graphql.query)
     sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
     write_json(sweep.PROJECT_CACHE, meta)
     poller.set("project", meta)
-    poller.set("prs", pull_requests(data))
 
 
 def poll_issues(poller):
     def query_page(query, *args, repo="hr-relay"):
-        # Four nested connections per issue keep a 37-row page below the two-point threshold.
-        query = query.replace("issues(first:50,", "issues(first:37,", 1)
+        query = query.replace("issues(first:50,", f"issues(first:{ISSUE_PAGE},", 1)
         return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args)
 
+    # Start only when the rolling cap can finish the refresh: open pages, closed delta and rebuild page, agents, Project.
+    known = poller.samples["issues"].data
+    pages = len(known["open"]) // ISSUE_PAGE + 5 if known else ISSUES_ROOM
+    budget = poller.graphql.budget()
+    if budget["pointsLastHour"] + poller.graphql.reserve + pages > poller.graphql.hourly_limit:
+        raise github_poller.Unavailable("GitHub graphql polling budget cannot finish an issue refresh")
     snap = sweep.refresh_snapshot(query_page)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
-    agents = sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents"))
-    poller.set("agent-issues", agents)
+    poller.set("agent-issues", sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents")))
 
 
 def executed_full_run(poller):
@@ -361,7 +371,7 @@ def publish_board(poller, directory):
     samples = poller.samples.copy()
     pages = poller.pages.copy()
     now = poller.clock()
-    times = [samples["prs"].at, samples["heads"].at, snap.get("fetched") or None, *(page.at for page in pages.values())]
+    times = [samples["prs"].at, samples["heads"].at, snap.get("fetched"), *(page.at for page in pages.values())]
     oldest = min(times) if all(at is not None for at in times) else None
     heads = samples["heads"].data or {}
     latest = {}
@@ -458,8 +468,9 @@ def make_server(directory, bind, port, poller=None):
 
 
 def schedule_graphql(poller, stop):
-    # Issue scans keep their pace to stay inside the freshness window; PR and Project reads slow near the cap.
-    poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_metadata(poller), budget=poller.graphql)
+    poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(
+        partial(poller.graphql.query, room=ISSUES_ROOM))), budget=poller.graphql)
+    poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller))
     poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller))
 
 

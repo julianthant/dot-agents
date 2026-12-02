@@ -2802,18 +2802,23 @@ with TemporaryDirectory() as tmp:
     assert f.cards[-1][0] == "Coding" and "newest handoff" in f.notes[0]
 
 # Confirmed usage limits can rotate accounts repeatedly at the same branch HEAD.
-with TemporaryDirectory() as tmp:
-    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
-    start = ("orchestration", "worker-start")
-    assert start in f.tick()
-    assert json.loads(f.holds.read_text())["term_restart"]["account"] == "x2"
+for checkpoint in (False, True):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+        start = ("orchestration", "worker-start")
+        if checkpoint:
+            f.checkpoint_failure("I hit my usage limit.\nSee the handoff for the next step.")
+        assert start in f.tick(), f.lines
+        assert json.loads(f.holds.read_text())["term_restart"]["account"] == "x2"
 
-    f.next_start = ("ctx_restart2", "term_restart2")
-    f.seats, f.screen = ["x2", "x3"], CODEX_AT_LIMIT
-    assert start in f.tick(), f.lines
-    assert json.loads(f.holds.read_text())["term_restart2"]["account"] == "x3"
-    assert not f.db.execute("SELECT 1 FROM watch_restarts").fetchone()
-    assert not f.comments and f.cards[-1][0] == "Coding"
+        f.next_start = ("ctx_restart2", "term_restart2")
+        f.seats, f.screen = ["x2", "x3"], CODEX_AT_LIMIT
+        if checkpoint:
+            f.checkpoint_failure("Usage limit reached.")
+        assert start in f.tick(), f.lines
+        assert json.loads(f.holds.read_text())["term_restart2"]["account"] == "x3"
+        assert not f.db.execute("SELECT 1 FROM watch_restarts").fetchone()
+        assert not f.comments and f.cards[-1][0] == "Coding"
 
 # A checkpoint's incidental mention of limits does not bypass the same-HEAD guard.
 for detail in ("No usage limit was reached.", "Approaching the weekly usage limit.",

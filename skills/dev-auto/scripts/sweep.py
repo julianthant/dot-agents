@@ -1523,8 +1523,12 @@ def review_route(body):
 
 
 CHECKPOINT_HANDOFF = "handed off with a checkpoint"
-USAGE_REPORT = re.compile(r"\b(?:(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+limit|quota (?:exhausted|exceeded))\b",
-                          re.IGNORECASE)
+USAGE_REPORT = re.compile(
+    r"(?:I hit (?:my |the )?(?:(?:weekly |session |5[- ]?hour |5h )?usage limit|rate limit)"
+    r"|(?:(?:weekly |session |5[- ]?hour |5h )?(?:usage )?limit|rate limit) (?:reached|exhausted)"
+    r"|(?:model )?quota (?:exhausted|exceeded))\.?[ \t]*(?=\r?\n|$)",
+    re.IGNORECASE,
+)
 
 
 def review_ci(ticket, sha):
@@ -3192,8 +3196,8 @@ def watch_pass(args, db, actions, errors, reads):
             if not live:
                 checkpoint = reported and report.get("outcome") == "failed" and report.get("reportPath")
                 if (reported and (state.get("handoff") or checkpoint)) or ticket["stage"] == "Handed off":
-                    detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
-                    limit = USAGE_REPORT.search(detail)
+                    detail = ((report.get(key) or "").strip() for key in ("subject", "body")) if reported else ()
+                    limit = next((match for text in detail if (match := USAGE_REPORT.match(text))), None)
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
                     why = CHECKPOINT_HANDOFF
                     screen_confirmed = pending and pending["why"].startswith("usage limit")

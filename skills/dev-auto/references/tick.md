@@ -26,7 +26,9 @@ A coder start appends `Claim: julianthant/<repo> refs/claims/<n> <sha>` to the
 brief and starts with the claim's request id. With `--task` it starts only if
 that Task's brief already names the claim; `--retry-request` must be the
 claim's request, and `--retry-of` starts a new attempt keyed by the claim and
-the replaced Dispatch.
+the replaced Dispatch. A FIX round after a completed coder starts a new Task with
+`--replaces <dispatch>` instead, keyed the same way, so it never replays the
+completed start.
 
 Each start locks `~/.local/state/dev-auto/seat-<host>.lock` on the Mac, even
 for a paired host. It prunes dead holds on the target host, reads usage, applies

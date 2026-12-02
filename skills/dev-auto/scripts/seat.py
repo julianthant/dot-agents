@@ -728,7 +728,7 @@ def record_hold(rec):
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
           before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None,
-          request=None, admission=None, task_spec=None):
+          request=None, admission=None, task_spec=None, replaces=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts.
     A claim's `request` goes to Orca as --retry-request; a repeat call starts on the account and route its first
     attempt recorded, so Orca replays that attempt instead of starting a second worker."""
@@ -755,7 +755,7 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             if retry_of and retry_request:
                 raise ValueError("a replacement needs --retry-of without --retry-request")
             if request is not None or retry_request is not None:
-                expected_request = attempt_request(held_claim, retry_of)
+                expected_request = attempt_request(held_claim, retry_of or replaces)
                 if any(key is not None and key != expected_request for key in (request, retry_request)):
                     raise ValueError("worker request does not match its admitted claim and attempt")
         restore_selection(lock, account)
@@ -880,6 +880,8 @@ def main(argv=None):
     brief.add_argument("--spec-file")
     for flag in ("worktree", "retry-request", "retry-of", "from", "run"):
         launch.add_argument("--" + flag)
+    launch.add_argument("--replaces", metavar="DISPATCH",
+                        help="a coder's settled Dispatch this new Task replaces, such as a completed one in a FIX round")
     launch.add_argument("--keep-open", action="store_true")
     launch.add_argument("--abandon-previous", action="store_true")
     args = p.parse_args(argv)
@@ -931,10 +933,12 @@ def main(argv=None):
                 held = owned_claim(git, args.issue, args.claim, repo=args.repo)
                 if args.retry_of and args.retry_request:
                     raise ValueError("a replacement needs --retry-of without --retry-request")
+                if args.replaces and (args.retry_of or args.retry_request):
+                    raise ValueError("--replaces starts a new Task: drop --retry-of and --retry-request")
                 if args.retry_request and args.retry_request != held["request"]:
                     raise ValueError(f"--retry-request {args.retry_request} is not claim {held['sha']}'s request")
                 # A replacement is a new attempt on the same claim: its own key, so the first attempt's receipt is not reused.
-                request = attempt_request(held, args.retry_of)
+                request = attempt_request(held, args.retry_of or args.replaces)
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             for reason in (str(exc), *getattr(exc, "__notes__", ())):
                 print(reason, file=sys.stderr)
@@ -1016,7 +1020,7 @@ def main(argv=None):
                 allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
         receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
                         before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
-                        request=request if args.role == "coder" else None,
+                        request=request if args.role == "coder" else None, replaces=args.replaces,
                         admission=(git, args.repo, "origin", held["sha"]) if args.role == "coder" else None,
                         task_spec=task_spec,
                         tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)

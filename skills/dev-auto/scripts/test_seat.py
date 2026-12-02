@@ -834,8 +834,17 @@ with TemporaryDirectory() as temp:
         # A named Task replays the claim's request; a replacement for an earlier Dispatch gets its own stable key.
         assert pick.main([*coder, "--claim", held["sha"], "--task", "named"]) == 0
         assert pick.main([*coder, "--claim", held["sha"], "--task", "named", "--retry-of", "old-dispatch"]) == 0
-    assert [k["request"] for k in starts[:2]] == [
-        held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch"))], starts
+        # #92: a FIX round after a completed coder starts a new Task; it has its own key, the same on every repeat.
+        for _ in range(2):
+            assert pick.main([*coder, "--claim", held["sha"], "--replaces", "done-dispatch"]) == 0
+        with redirect_stderr(io.StringIO()) as err:
+            assert pick.main([*coder, "--claim", held["sha"], "--replaces", "done-dispatch",
+                              "--retry-request", held["request"]]) == 1
+        assert "drop --retry-of and --retry-request" in err.getvalue()
+    replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
+    assert [k["request"] for k in starts] == [
+        held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
+    assert [k["replaces"] for k in starts[2:]] == ["done-dispatch"] * 2
     # A checkout of another repository cannot claim for this one.
     with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
         pick.checkout_git(root / "relay", "dot-agents")
@@ -885,5 +894,35 @@ with TemporaryDirectory() as temp:
     assert len(workers) == 1 and workers["claim-request"]["account"] == "seat1"
     assert (receipt["dispatch"], receipt["account"]) == ("d0", "seat1") and active == ["coord"]
     assert json.loads((root / "holds.json").read_text())["term0"]["account"] == "seat1"
+
+# #92: Orca replays a start by its request. Two FIX-round starts replacing the completed coder under one admitted
+# claim return the same new Dispatch, never the completed start the claim's own request recorded.
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    cfg = {"account": [dict(agent="codex", id="seat1", label="seat1", host="local", enabled=True, plan="plus")]}
+    claim_request = "00000062-0000-4000-8000-000000000000"
+    replays = {claim_request: {"dispatchId": "d-completed", "effects": [{"kind": "terminal", "role": "agent", "id": "term-old"}]}}
+    sent = []
+
+    def orca(*args):
+        if args[:2] == ("account", "list"):
+            return {"codex": {"activeAccountId": "seat1"}}
+        assert args[:2] == ("orchestration", "worker-start") and args[-2] == "--retry-request", args
+        sent.append(args[-1])
+        return replays.setdefault(args[-1], {"dispatchId": f"d{len(replays)}", "effects": [
+            {"kind": "terminal", "role": "agent", "id": f"term{len(replays)}"}]})
+
+    replacement = pick.attempt_request({"request": claim_request}, "d-completed")
+    with (patch.object(pick, "STATE", root), patch.object(pick, "live_handles", return_value=set()),
+          patch.object(pick, "start_claim", return_value={"request": claim_request}),
+          patch.object(pick, "choose", side_effect=lambda cfg, routes, *a, **k: (cfg["account"][0], routes[0], []))):
+        fix = [pick.start(cfg, "coder", 62, "local", ("codex", "gpt-6.2-sol", "high", None), runtime=orca,
+                          worker_args=("--spec", "FIX round brief"), holds_path=root / "holds.json",
+                          request=replacement, replaces="d-completed")["dispatch"] for _ in range(2)]
+        with TestCase().assertRaisesRegex(ValueError, "does not match its admitted claim"):
+            pick.start(cfg, "coder", 62, "local", ("codex", "gpt-6.2-sol", "high", None), runtime=orca,
+                       worker_args=("--spec", "FIX round brief"), holds_path=root / "holds.json",
+                       request=claim_request, replaces="d-completed")
+    assert fix == ["d1", "d1"] and "d-completed" not in fix and sent == [replacement], (fix, sent)
 
 print("seat: all checks pass")

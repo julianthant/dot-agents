@@ -472,6 +472,7 @@ for status in ("failed", "dispatched"):
                     result = {"dispatch": {"id": "old", "status": status}}
                 else:
                     assert request == ("orchestration", "worker-start") and args[3:7] == ("--task", "task", "--retry-of", "old")
+                    assert args[-2:] == ("--retry-request", str(uuid.uuid5(uuid.UUID(R1), "retry:old")))
                     result = {"dispatchId": "new", "effects": [{"kind": "terminal", "role": "agent", "id": "worker"}]}
             return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "result": result}))
 
@@ -482,8 +483,12 @@ for status in ("failed", "dispatched"):
               patch.object(pick.subprocess, "run", side_effect=restart_orca), patch.object(pick, "checkout_git"),
               patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
               redirect_stdout(io.StringIO()) as output):
-            code = pick.main(["start", "--role", "coder", "--issue", "56", "--claim", "c1", "--host", "local",
-                              "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old", "--abandon-previous"])
+            restart = ["start", "--role", "coder", "--issue", "56", "--claim", "c1", "--host", "local",
+                       "--route", "codex/gpt-6.2-sol/high", "--task", "task", "--retry-of", "old"]
+            with redirect_stderr(io.StringIO()):
+                assert pick.main([*restart, "--retry-request", R1]) == 1
+            assert requests == []
+            code = pick.main([*restart, "--abandon-previous"])
         if status == "failed":
             assert code == 0, "a settled Dispatch must allow its replacement to start"
             assert json.loads(output.getvalue())["dispatch"] == "new"

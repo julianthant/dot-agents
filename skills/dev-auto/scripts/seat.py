@@ -628,10 +628,10 @@ def claim(git, repo, issue, *, area, cap, open_issues=None, **fields):
         except (OSError, RuntimeError, subprocess.SubprocessError):
             pass  # The read-back decides whether the push took effect.
         held = read_claim(git, issue, remote)
-        if not held or held["sha"] != sha:
+        if not held:
+            raise RuntimeError(f"#{issue}: claim push failed")
+        if held["sha"] != sha:
             cleanup = False
-            if not held:
-                raise RuntimeError(f"#{issue}: claim push failed")
             raise ClaimTaken(f"#{issue} is already claimed by {held['sha']}")
         # All starts use one controller. Serialize the fresh scan and admission write across its processes.
         with host_lock("claim-admission"):
@@ -740,9 +740,10 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             retry_of = option("--retry-of")
             if retry_of and retry_request:
                 raise ValueError("a replacement needs --retry-of without --retry-request")
-            expected_request = attempt_request(held_claim, retry_of)
-            if any(key is not None and key != expected_request for key in (request, retry_request)):
-                raise ValueError("worker request does not match its admitted claim and attempt")
+            if request is not None or retry_request is not None:
+                expected_request = attempt_request(held_claim, retry_of)
+                if any(key is not None and key != expected_request for key in (request, retry_request)):
+                    raise ValueError("worker request does not match its admitted claim and attempt")
         restore_selection(lock, account)
         if retry_request:
             # Orca replays the earlier receipt. Its worker used the earlier account.

@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -536,16 +538,22 @@ with TemporaryDirectory() as tmp:
             # A lost reply still restores the previous account and keeps the claim for the next fill.
             check.assertEqual(active, ["coord"])
             check.assertIn(51, CLAIMS)
+            refused = True
+            with check.assertRaisesRegex(tick.OrcaError, "resumed start for Task fixture-task pending"):
+                launch()
+            refused = False
+            held = CLAIMS[51]
+            replay = pick.start({}, "coder", 51, "local", (*codex_ticket["route"][:3], None), runtime=recovery_runtime,
+                                worker_args=("--task", "fixture-task"), holds_path=holds, retry_request=held["request"],
+                                request=held["request"], admission=(None, "hr-relay", "hr-relay", held["sha"]),
+                                task_spec=pick.claim_line("hr-relay", 51, held["sha"]))
+            check.assertEqual(replay["dispatch"], "fixture-dispatch")
             # The lost start's worker may be running: a failed replay of the Task, or a refusal, keeps the claim, the
             # Task and the worktree until the start is reconciled.
             cancelled = len(cancels)
             task_fails[0] = True
             with check.assertRaisesRegex(tick.OrcaError, f"resumed start for Task None pending, worktree {root} kept"):
                 launch()
-            refused = True
-            with check.assertRaisesRegex(tick.OrcaError, "resumed start for Task fixture-task pending"):
-                launch()
-            refused = False
             check.assertIn(51, CLAIMS)
             check.assertEqual(len(cancels), cancelled)
             check.assertTrue(root.exists())
@@ -573,7 +581,7 @@ with TemporaryDirectory() as tmp:
             card["agent"] = "coder gpt-6.2-sol medium @example"
             tick.fill_tick(args, db)
     check.assertEqual(len(workers), 1)
-    check.assertEqual(operations.count(("orchestration", "worker-start")), 1)  # the replay; then the recorded receipt
+    check.assertEqual(operations.count(("orchestration", "worker-start")), 0)  # fill uses the explicit replay's receipt
     check.assertNotIn(("terminal", "send"), operations)
     check.assertNotIn(("orchestration", "approve"), operations)
 
@@ -714,8 +722,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     check.assertEqual(sorted(CLAIMS), [40, 41, 51])
 
 # Two production starters race against real origins: fill (tick) and a hand `seat.py claim` + `seat.py start`. Every
-# claim goes through the real admission, push and read-back; each start runs to the worker-start boundary
-# (seat.start). Whichever claims second starts nothing, for the same ticket or another ticket of the same Area.
+# claim goes through Git. Orca sees one worker-start even when both same-Area refs appear before admission.
 def real_origins(root):
     sh = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True)
     for repo in pick.REPOS:
@@ -746,7 +753,7 @@ def claim_router(root, fallback):
         return fallback(*argv)
     return route
 
-for hand_issue in (51, 52):
+for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
     with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory:") as db:
         CLAIMS.clear()
         root = Path(tmp)
@@ -765,25 +772,43 @@ for hand_issue in (51, 52):
                 writes.append(argv)
             return git(*argv)
         workers = []
-        def worker_start(cfg, role, issue, host, route, **kw):
-            workers.append((issue, kw["request"]))
-            return dict(account="seat", label="seat", route=("codex", "gpt-6.2-sol", "high", None), dispatch="d",
-                        terminal="t")
+        def orca(*a, **_):
+            if a[:2] == ("orchestration", "worker-start"):
+                issue = 51 if "--task" in a else hand_issue
+                workers.append((issue, option(a, "--retry-request")))
+                return full_start(f"d{issue}", f"t{issue}")
+            if a[:2] == ("orchestration", "task-create"):
+                return {"task": {"id": "T", "spec": option(a, "--spec")}}
+            if a[:2] == ("account", "list"):
+                return {"codex": {"activeAccountId": account["id"]}}
+            raise AssertionError(a)
         hand = root / "hand"
+        def start_hand(issue, sha):
+            spec = hand / "spec.md"
+            spec.write_text("brief")
+            check.assertEqual(pick.main(["start", "--role", "coder", "--issue", str(issue), "--claim", sha,
+                                         "--checkout", str(hand), "--host", "local",
+                                         "--route", "codex/gpt-6.2-sol/high", "--spec-file", str(spec)]), 0)
+
         def hand_start(issue):
             with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
                 if pick.main(["claim", "--issue", str(issue), "--checkout", str(hand)]):
                     return
-                sha = json.loads(out.getvalue())["sha"]
-                spec = hand / "spec.md"
-                spec.write_text("brief")
-                check.assertEqual(pick.main(["start", "--role", "coder", "--issue", str(issue), "--claim", sha,
-                                             "--checkout", str(hand), "--host", "local",
-                                             "--route", "codex/gpt-6.2-sol/high", "--spec-file", str(spec)]), 0)
+                start_hand(issue, json.loads(out.getvalue())["sha"])
+
         real_claims(stack)
         tick_claim, real_live = pick.claim, pick.live_claims
+        published = threading.Barrier(2) if simultaneous else None
         armed = []
-        def hand_first(git_, repo, issue, **fields):
+        def race_claim(git_, repo, issue, **fields):
+            if published is not None:
+                def publish(*a):
+                    out = git_(*a)
+                    if a[:2] == ("push", "--quiet") and a[-1].endswith(f":refs/claims/{issue}") and not a[2].startswith("--force-with-lease="):
+                        published.wait(5)
+                    return out
+
+                return tick_claim(publish, repo, issue, **fields)
             armed[:] = [fields.get("starter") == "tick"]
             return tick_claim(git_, repo, issue, **fields)
         def live(git_, open_issues=None):
@@ -791,14 +816,14 @@ for hand_issue in (51, 52):
             if armed.pop() if armed else False:
                 hand_start(hand_issue)  # the hand start lands between the tick's admission check and its push
             return found
-        stack.enter_context(patch.object(pick, "claim", side_effect=hand_first))
+        stack.enter_context(patch.object(pick, "claim", side_effect=race_claim))
         stack.enter_context(patch.object(pick, "live_claims", side_effect=live))
-        stack.enter_context(patch.object(pick, "start", side_effect=worker_start))
         stack.enter_context(patch.object(pick, "STATE", root))
+        stack.enter_context(patch.object(pick, "HOLDS", root / "holds.json"))
+        stack.enter_context(patch.object(tick, "worker_settings"))
         stack.enter_context(patch.object(tick, "command", claim_router(root, other_command)))
         stack.enter_context(patch.object(tick, "project_meta", return_value={"id": "project"}))
-        stack.enter_context(patch.object(tick, "runtime", side_effect=lambda *a: {
-            "task": {"id": "T", "spec": option(a, "--spec")}}))
+        stack.enter_context(patch.object(tick, "runtime", side_effect=orca))
         stack.enter_context(patch.object(tick, "confirm_start"))
         stack.enter_context(patch.object(tick, "tickets", side_effect=lambda fresh=False: [dict(ticket, agent=None, area="fleet")]))
         def found_tree(path, items, repo, emit, host, counts):
@@ -811,19 +836,36 @@ for hand_issue in (51, 52):
         stack.enter_context(patch.object(pick, "pick", return_value=(account, [])))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
-        decisions = tick.fill_tick(args, db)
+        if simultaneous:
+            def contend():
+                try:
+                    claim = pick.claim(pick.repo_git(hand), "hr-relay", hand_issue, area="fleet", cap=10, starter="hand")
+                except pick.ClaimRefused as e:
+                    return str(e)
+                start_hand(hand_issue, claim["sha"])
+                return None
+
+            with patch.object(pick.time, "time", return_value=1_795_389_500), ThreadPoolExecutor(1) as pool:
+                contender = pool.submit(contend)
+                decisions = tick.fill_tick(args, db)
+                check.assertEqual(contender.result(), "Area fleet already has a live ticket (hr-relay#51)")
+        else:
+            decisions = tick.fill_tick(args, db)
         claims = REAL_READ_CLAIMS(pick.repo_git(root / "tick"))
         check.assertEqual(len(workers), 1, workers)
-        check.assertEqual(list(claims), [hand_issue])
-        check.assertEqual(workers[0][1], REAL_READ_CLAIM(pick.repo_git(root / "tick"), hand_issue)["request"])
-        if hand_issue == 51:
+        winner = 51 if simultaneous else hand_issue
+        check.assertEqual(list(claims), [winner])
+        check.assertEqual(workers[0], (winner, REAL_READ_CLAIM(pick.repo_git(root / "tick"), winner)["request"]))
+        if simultaneous:
+            check.assertEqual(decisions, {51: None})
+        elif hand_issue == 51:
             check.assertEqual(decisions, {51: "claimed"})
         else:
             check.assertEqual(decisions, {51: "Area fleet already has a live ticket (hr-relay#52)"})
         check.assertEqual(writes, [])
         # Once the tick holds the ticket, a hand start is refused at its claim and starts nothing.
         stack.enter_context(patch.object(pick, "claim", tick_claim))
-        pick.release_claim(pick.repo_git(hand), hand_issue, claims[hand_issue])
+        pick.release_claim(pick.repo_git(hand), winner, claims[winner])
         workers.clear()
         tick.fill_tick(args, db)
         hand_start(hand_issue)
@@ -2588,7 +2630,8 @@ class Fleet:
         self.next_start = ("ctx_restart", "term_restart")
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw", stage="Coding")
         self.title = "#553 coder"
-        self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay", request="fixture-request")
+        self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
+                          request="00000553-0000-4000-8000-000000000000")
         self.claim_line = pick.claim_line("hr-relay", 553, self.claim["sha"])
         self.spec = f"/goal Implement julianthant/hr-relay#553 and report a green SHA.\n{self.claim_line}"
         self.worktree = "repo::/wt"
@@ -2822,6 +2865,22 @@ class Fleet:
     def sent(self):
         return [(e[e.index("--to") + 1], e[e.index("--subject") + 1]) for e in self.events
                 if e[:2] == ("orchestration", "send") and e[e.index("--to") + 1] != "dispatch:ctx_restart"]
+
+
+for bad_claim in ("provisional", "wrong final line", "wrong SHA"):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+        if bad_claim == "provisional":
+            f.claim["admitted"] = False
+        elif bad_claim == "wrong final line":
+            f.spec += "\nUnrelated instructions"
+        else:
+            f.claim["sha"] = "b" * 40
+        with check.assertRaises(tick.OrcaError):
+            f.tick()
+        check.assertIn("claim", f.lines[0].lower())
+        check.assertNotIn(("orchestration", "worker-stop"), [event[:2] for event in f.events])
+        check.assertNotIn(("orchestration", "worker-start"), [event[:2] for event in f.events])
 
 
 # Watch rotates a limited merger whose new pane inherited the coder's account from a PUSH follow-up.

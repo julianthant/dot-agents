@@ -4659,6 +4659,47 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     assert (state["coder"], state["coder_terminal"], state["stage"], state["host"]) == (
         "wsl-land", "wsl-merge", "Merging", host)
 
+# Launchd uses the current coordinator across a takeover and leaves Run mail unread.
+with TemporaryDirectory() as tmp, ExitStack() as stack:
+    root = Path(tmp)
+    args = SimpleNamespace(anchor="term_fallback", run="run_live", repo_paths=[root])
+    terminals = [args.anchor, "term_operator", "term_replacement"]
+    owner = args.anchor
+    calls, actors = [], []
+
+    def coordinator_rpc(*argv):
+        calls.append(argv)
+        match argv:
+            case ("orchestration", "run-show", "--id", "run_live", "--full"):
+                return {"run": {"id": "run_live", "coordinator_handle": owner}}
+            case ("terminal", "list", "--limit", "10000"):
+                return {"terminals": [{"handle": handle} for handle in terminals], "truncated": False}
+            case ("orchestration", "run-current", "--from", handle):
+                return {"runId": args.run if handle == owner else None}
+            case ("orchestration", "inbox", "--terminal", "run:run_live", "--limit", "10000", "--full"):
+                return {"messages": []}
+            case ("orchestration", "task-list", *_):
+                return {"tasks": []}
+        raise AssertionError(argv)
+
+    def fill_with_coordinator(opts, db):
+        actor, run = tick.supervisor(opts)
+        assert run == args.run
+        actors.append(actor)
+
+    for target, name, value in ((tick, "SNAPSHOT", root / "issues.json"), (tick, "runtime", coordinator_rpc),
+                                (tick, "tickets", Mock(return_value=[])), (tick, "fill_tick", fill_with_coordinator)):
+        stack.enter_context(patch.object(target, name, value))
+    for phase in ("watch_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick"):
+        stack.enter_context(patch.object(tick, phase))
+    stack.enter_context(patch.dict(tick.os.environ, {}, clear=True))
+    output = stack.enter_context(redirect_stdout(io.StringIO()))
+    for owner in ("term_operator", "term_replacement"):
+        assert tick.scheduled_tick(args) == 0, output.getvalue()
+    assert actors == [["--from", handle, "--run", args.run] for handle in ("term_operator", "term_replacement")]
+    assert [argv[1] for argv in calls].count("inbox") == 2
+    assert not {argv[1] for argv in calls} & {"check", "create", "run-use"}
+
 # launchd can recover a closed anchor and uses the saved replacement on the next invocation.
 def check_anchor(scenario):
     with TemporaryDirectory() as tmp, ExitStack() as stack:

@@ -1795,8 +1795,10 @@ def review_route(body):
 
 
 def mail_payload(message):
-    payload = message["payload"]
-    return json.loads(payload) if isinstance(payload, str) else payload
+    payload = message.get("payload")
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    return payload if isinstance(payload, dict) else {}
 
 
 class ReviewMailbox:

@@ -422,26 +422,12 @@ def overlap(left, right):
 CEILINGS = "tests/architecture/tooling/helpers/source-size-ceilings.json"
 
 
-def over_ceiling(repo_path, ref, paths):
+def over_ceiling(repo_path, ref, paths, *, host="local"):
     """Owned files the repository's size guard lists at ref: the files over their ceiling (tickets skill, T3)."""
-    git = lambda *a: command("git", "-C", str(repo_path), *a)
+    git = lambda *a: checkout_git(host, repo_path, *a)
     if not paths or not git("ls-tree", "--name-only", ref, "--", CEILINGS).strip():
         return set()
     return {f for f in json.loads(git("show", f"{ref}:{CEILINGS}"))["files"] if overlap([f], paths)}
-
-
-def oversized_overlap(repo_path, ticket, issues, pending):
-    rivals = [other for other in issues if (other.get("live") or other["number"] in pending)
-              and other["number"] != ticket["number"]
-              and overlap(other["paths"], ticket["paths"])]
-    if not rivals:
-        return []
-    try:
-        big = over_ceiling(repo_path, ticket["base"], ticket["paths"])
-    except (OrcaError, subprocess.SubprocessError) as e:
-        return [f"owned file sizes unknown: {e}"]
-    return [f"live #{other['number']} owns over-ceiling {file}" for other in rivals
-            for file in sorted(big) if overlap([file], other["paths"])]
 
 
 def fill_plan(tickets, seat, issue=None):
@@ -635,14 +621,23 @@ def inventory(repo_path, issues, repo, emit=log, host="local", counts=None):
     return {t["handle"] for t in terms["terminals"]}
 
 
+def checkout_git(host, path, *args):
+    argv = ("git", "-C", str(path), *args)
+    return command(*argv) if host == "local" else fleet_seat.account_usage.remote_output(host, path, argv)
+
+
+def fetch_base(host, path, ticket):
+    ref = "refs/heads/" + ticket["base"].removeprefix("origin/")
+    checkout_git(host, path, "fetch", "--no-tags", "origin", ref + ":refs/remotes/" + ticket["base"])
+    return ref
+
+
 def base_sha(host, path, ticket):
     """Fetch the ticket's base on the execution host; refuse when its task branch already exists on origin."""
-    ref = "refs/heads/" + ticket["base"].removeprefix("origin/")
+    ref = fetch_base(host, path, ticket)
     wanted = ["refs/heads/" + ticket["branch"]] if ticket["branch"] else []
-    git = command if host == "local" else lambda *args: fleet_seat.account_usage.remote_output(host, path, args)
-    git("git", "-C", str(path), "fetch", "--no-tags", "origin", ref + ":refs/remotes/" + ticket["base"])
-    latest_refs = git("git", "-C", str(path), "ls-remote", "--heads", "origin", ref, *wanted)
-    sha = git("git", "-C", str(path), "rev-parse", "--verify", ticket["base"]).strip()
+    latest_refs = checkout_git(host, path, "ls-remote", "--heads", "origin", ref, *wanted)
+    sha = checkout_git(host, path, "rev-parse", "--verify", ticket["base"]).strip()
     if latest_refs.split() != [sha, ref]:
         raise OrcaError(f"#{ticket['number']} base changed or task branch already exists on origin")
     return sha
@@ -763,14 +758,31 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
     refs = set(command("git", "-C", str(repo_path), "for-each-ref", "--format=%(refname:short)",
                        "refs/heads", "refs/remotes/origin").splitlines())
     repo_heads = (github_state("heads") if heads is None else heads)[repo]
+    admitted = {}
+
+    def ceiling_conflicts(ticket, items, host="local", sha=None):
+        rivals = admitted | {t["number"]: t for t in items if t.get("live") or t["number"] in pending}
+        rivals = [t for n, t in rivals.items() if n != ticket["number"] and overlap(t["paths"], ticket["paths"])]
+        if not rivals:
+            return []
+        path = paths[host]
+        try:
+            if sha is None and not args.dry_run:
+                fetch_base(host, path, ticket)
+            big = over_ceiling(path, sha or ticket["base"], ticket["paths"], host=host)
+        except (OrcaError, subprocess.SubprocessError) as e:
+            return [f"owned file sizes unknown: {e}"]
+        return [f"live #{t['number']} owns over-ceiling {f}" for t in rivals
+                for f in sorted(big) if overlap([f], t["paths"])]
+
     for t in issues:
         t["skip"] = []
         if t["branch"] in refs or "origin/" + (t["branch"] or "") in refs or t["branch"] in repo_heads:
             t["skip"].append("task branch exists")
         if not t["base"] or t["base"].removeprefix("origin/") not in repo_heads:
             t["skip"].append("base missing on origin")
-        elif not t.get("live"):
-            t["skip"].extend(oversized_overlap(repo_path, t, issues, pending))
+        elif not t.get("live") and not t["skip"]:
+            t["skip"].extend(ceiling_conflicts(t, issues))
 
     def seat(ticket, extra, state=snapshot, *, local_only=False):
         all_holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
@@ -815,8 +827,10 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 seat_wait(ticket, "coder", ticket["seat_reasons"], lambda: supervisor(args), snapshot[2])
             continue
         host = acct.get("host", "local")
-        emit("would start" if args.dry_run else "start", dict(issue=n, repo=repo, branch=ticket["branch"],
-            base=ticket["base"], host=host, agent=route[0], model=route[1], effort=route[2], advisor=route[3], account=acct["label"]))
+        start = dict(issue=n, repo=repo, branch=ticket["branch"], base=ticket["base"], host=host,
+                     agent=route[0], model=route[1], effort=route[2], advisor=route[3], account=acct["label"])
+        if args.dry_run:
+            emit("would start", start)
         if not args.dry_run:
             # Refresh GitHub, ownership and the picker immediately before committing to side effects.
             current = mark_claimed([t for t in tickets(fresh=True) if t["repo"] == repo])
@@ -836,12 +850,12 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
             if not candidate or not candidate[1] or candidate[1]["id"] != acct["id"] or candidate[1].get("host", "local") != host or any(
                 candidate[0].get(k) != ticket.get(k) for k in ("branch", "base", "route", "paths", "item", "research")):
                 raise OrcaError(f"#{n} readiness or seat changed")
-            if overlaps := oversized_overlap(repo_path, candidate[0], current, pending):
-                decisions[n] = overlaps[0]
-                emit("skip", {"issue": n, "reason": overlaps[0]})
-                continue
             sha = base_sha(host, paths[host], ticket)
             _, run = supervisor(args)
+            if conflicts := ceiling_conflicts(candidate[0], current, host, sha):
+                decisions[n] = conflicts[0]
+                emit("skip", {"issue": n, "reason": conflicts[0]})
+                continue
             try:
                 held = fleet_seat.claim(claim_git, "hr-relay", n, starter="tick", run=run, host=host)
             except fleet_seat.ClaimTaken as e:
@@ -853,6 +867,8 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 continue
             claims[n] = held["sha"]
             pending[n] = held
+            admitted[n] = candidate[0]
+            emit("start", start)
             try:
                 launch(paths[host], dict(candidate[0], sha=sha, overlap_note=overlap_note(ticket, current)),
                        host, args, holds_path, held, reserved=reservations(holds_path, pending, latest, n))
@@ -2958,6 +2974,14 @@ def watch_pass(args, db, actions, errors, reads):
             pending = state.get("pending") or {}
             card = state.get("card") or {}
             work = pending if pending.get("starting") else card
+            if not work and (note := state.get("note")):
+                number, repo = task_identity({"title": note["subject"], "spec": note["body"]})
+                if not repo and (worker := next((w for w in roster if w["dispatchId"] == note["to"]), None)):
+                    _, number, repo = issue_of(worker)
+                if not repo:
+                    actions.append({"dispatch": note["to"], "resume deferred": "ticket identity unavailable"})
+                    continue
+                work = {"number": number, "repo": repo, "dispatch": note["to"]}
             ticket = card_for(work.get("number"), work.get("repo"))
             if ticket and ticket["stage"] == "Needs you":
                 park(ticket, work.get("dispatch") or terminal, ticket["stage"])
@@ -3125,6 +3149,8 @@ def watch_pass(args, db, actions, errors, reads):
                 except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                     if verdict == "live":
                         errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
+                    else:
+                        actions.append({"issue": number, "dispatch": dispatch, "screen unavailable": str(error)})
             hit = screen_limit(tail, launch)
             if verdict == "unverifiable" and not hit:
                 lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
@@ -3382,9 +3408,43 @@ def audit_tick(opts, checkouts, now=None):
     """Every three days while the cleanup Area has open issues, start one read-only deepening audit of hr-relay."""
     now = time.time() if now is None else now
     try:
-        last = json.loads(AUDIT_STAMP.read_text()).get("at", 0)
-    except (OSError, ValueError, AttributeError):
-        last = 0
+        saved = json.loads(AUDIT_STAMP.read_text())
+    except (OSError, ValueError):
+        saved = {}
+    saved = saved if isinstance(saved, dict) else {}
+    last = saved.get("at", 0)
+
+    def stamp(state):
+        tmp = AUDIT_STAMP.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.replace(AUDIT_STAMP)
+
+    if path := saved.get("worktree"):
+        dispatch = saved.get("dispatch")
+        if not dispatch:
+            # A lost start reply still has a Task in the Run if Orca accepted it.
+            tasks = runtime("orchestration", "task-list", "--run", saved["run"], "--full")
+            matches = [task for task in tasks["tasks"] if task.get("task_title") == saved["title"]]
+            if not tasks.get("truncated") and len(matches) == 1:
+                attempt = runtime("orchestration", "dispatch-show", "--task", matches[0]["id"], "--full")
+                dispatch = (attempt.get("dispatch") or {}).get("id")
+            if not dispatch:
+                log("audit", "skipped: previous start unconfirmed")
+                return
+        show = inspect_worker(dispatch)
+        attempt = show["dispatch"]
+        resource = (show.get("projection") or {}).get("resource") or {}
+        if attempt["id"] != dispatch or attempt["runId"] != saved["run"]:
+            raise OrcaError("audit Dispatch identity changed")
+        if (attempt["status"] not in ("completed", "failed")
+                or (watch_liveness(show) != "exited" and "released" not in
+                    (resource.get("releaseState"), resource.get("terminalState")))):
+            log("audit", "skipped: previous worker has not exited")
+            return
+        if Path(path).exists():
+            checkout_git("local", saved["checkout"], "worktree", "remove", path)
+        stamp({"at": last})
+
     if now - last < AUDIT_SECONDS:
         log("audit", "skipped: started within 3 days")
         return
@@ -3401,8 +3461,9 @@ def audit_tick(opts, checkouts, now=None):
         raise OrcaError("audit needs an hr-relay checkout")
     command("git", "-C", str(checkout), "fetch", "--no-tags", "origin",
             "refs/heads/development:refs/remotes/origin/development")
+    sha = checkout_git("local", checkout, "rev-parse", "--verify", "origin/development").strip()
     areas = [a.removeprefix("src/") for a in command(
-        "git", "-C", str(checkout), "ls-tree", "-d", "--name-only", "origin/development", "src/").split()]
+        "git", "-C", str(checkout), "ls-tree", "-d", "--name-only", sha, "src/").split()]
     if not areas:
         raise OrcaError("audit found no directory under src/ on origin/development")
     date = time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -3413,30 +3474,40 @@ def audit_tick(opts, checkouts, now=None):
         cfg = fleet_seat.account_usage.load_config()
     except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
         raise OrcaError(f"audit account config: {e}") from None
-    spec = (f"/goal Write deepening candidates for each area of hr-relay at origin/development. Load the codebase-design "
+    spec = (f"/goal Write deepening candidates for each area of hr-relay from the checked-out commit {sha} "
+            "of origin/development. Load the codebase-design "
             "skill and use its vocabulary (module, interface, depth, seam, adapter). For each area below, read src/<area> and "
             f"write {out}/<area>.md, listing deepening candidates, largest files "
             f"first, each with its file and line count and the interface you would propose. Areas: {', '.join(areas)}. "
             "Change no repository files and open no issues or tickets: the operator picks from the files. "
             "Finish with worker_done naming the files you wrote.")
-    actor, _ = supervisor(opts)
+    actor, run = supervisor(opts)
+    path = tempfile.mkdtemp(prefix="checkout-", dir=out)
+    title = f"deepening audit {date} {Path(path).name}"
+    state = dict(at=now, checkout=str(checkout), worktree=path, run=run, title=title)
+    attempting = False
 
-    def stamp(at):
-        tmp = AUDIT_STAMP.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"at": at}))
-        tmp.replace(AUDIT_STAMP)
+    def prepare(*_):
+        nonlocal attempting
+        stamp(state)
+        attempting = True
 
-    # Stamped once a launch may happen: an unconfirmed start waits three days rather than risk a second audit.
-    stamp(now)
     try:
+        checkout_git("local", checkout, "worktree", "add", "--detach", path, sha)
         receipt = fleet_seat.start(
             cfg, "research", None, "local", route, runtime=runtime,
-            candidates=fleet_seat.routes_for("loop_worker", route),
-            worker_args=[*actor, "--task-title", f"deepening audit {date}", "--spec", spec,
-                         "--worktree", "path:" + str(checkout)])
-    except (StartNotApplied, fleet_seat.NoSeat):
-        stamp(last)  # nothing started: the next sweep may start afresh
+            candidates=fleet_seat.routes_for("loop_worker", route), before_start=prepare,
+            worker_args=[*actor, "--task-title", title, "--spec", spec, "--worktree", "path:" + path])
+    except Exception as e:
+        if not attempting or isinstance(e, (StartNotApplied, RunSenderFenced)):
+            if (Path(path) / ".git").is_file():
+                checkout_git("local", checkout, "worktree", "remove", path)
+            else:
+                Path(path).rmdir()
+            if attempting:
+                stamp({"at": last})
         raise
+    stamp(dict(state, dispatch=receipt["dispatch"]))
     log("audit", {"dispatch": receipt["dispatch"], "route": receipt["route"], "areas": areas})
 
 

@@ -675,8 +675,12 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         args = SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json")
         if simultaneous:
+            def contend():
+                held = pick.claim(pick.repo_git(hand), "hr-relay", hand_issue, starter="hand")
+                start_hand(hand_issue, held["sha"])
+
             with ThreadPoolExecutor(1) as pool:
-                contender = pool.submit(hand_start, hand_issue)
+                contender = pool.submit(contend)
                 decisions = sweep.fill_tick(args)
                 contender.result()
         else:

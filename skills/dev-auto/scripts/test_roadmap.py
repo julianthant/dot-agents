@@ -138,7 +138,8 @@ class Roadmap(unittest.TestCase):
         self.poller.set("heads", roadmap.branch_heads())
         self.poller.set("prs", roadmap.pull_requests())
         opened = json.loads(sweep.SNAPSHOT.read_text())["open"]
-        with patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: opened if state == "OPEN" else []):
+        with (patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: opened if state == "OPEN" else []),
+              patch.object(sweep, "issue_page", return_value={"nodes": [], "pageInfo": {"hasNextPage": False}})):
             roadmap.poll_issues(self.poller)
 
     def full(self):
@@ -555,25 +556,32 @@ class Roadmap(unittest.TestCase):
         now = 200
         self.assertEqual(graphql.slowdown(), 1)
 
-    def run_graphql_schedule(self, seconds, history=(), fresh=True):
-        """Run schedule_graphql's jobs on the test clock, two seconds per GitHub request, with 400 open and 400 closed
-        issues. Single-request jobs run between the issue refresh's pages, as the poller's threads do. Every simulated second, the sweep-facing
-        samples must be under 50 seconds old (when fresh) and, after the first hour, spend under 1,500 points."""
+    def test_graphql_schedule_keeps_sweep_reads_fresh_for_two_hours(self):
+        """schedule_graphql's jobs on the test clock at two seconds per GitHub request, 400 open and 400 closed issues,
+        an uneven spend history and, at 1,000 s, a burst of 400 recently updated closed issues. PR and Project reads run
+        between the issue refresh's pages, as the poller's threads do."""
+        start = int(self.now)
+        self.now = start
         opened = [issue(n, None) for n in range(1, 401)]
         closed = [dict(issue(n, None), state="CLOSED") for n in range(401, 801)]
         agents = [issue(1, "Coding")]
-        start = int(self.now)
-        self.now = start
-        jobs = []
+        stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        # The closed rebuild is due at once, while the burst still fills the window.
+        snap = {"fetched": start, "read": start, "closed_full": start - 600, "open": opened, "closed": closed}
+        sweep.SNAPSHOT.write_text(json.dumps(snap))
+        self.poller.samples["issues"] = github_poller.Sample(snap, start)
+        self.poller.set("project", {"id": "proj", "fields": FIELDS})
+        jobs, running = [], []
 
         def advance(until):
             while self.now < until:
                 self.now += 1
+                if self.now == start + 1000:
+                    for row in closed:
+                        row["updatedAt"] = stamp(self.now)
                 status = self.poller.status()
                 for source in ("issues", "project"):
-                    age = status["sources"][source]["ageSeconds"]
-                    if fresh and age is not None:
-                        self.assertLess(age, 50, (source, self.now - start))
+                    self.assertLess(status["sources"][source]["ageSeconds"], 50, (source, self.now - start))
                 if self.now - start >= 3600:
                     self.assertLess(status["graphql"]["pointsLastHour"], 1500, self.now - start)
 
@@ -584,8 +592,9 @@ class Roadmap(unittest.TestCase):
             data = {}
             if match := re.search(r"issues\(first:(\d+)", query):
                 size = int(match[1])
-                rows = (agents if 'name:"dot-agents"' in query else opened if options["states"] == "OPEN"
-                        else [] if "since" in options else closed)
+                rows = (agents if 'name:"dot-agents"' in query else opened if options["states"] == "OPEN" else
+                        sorted((row for row in closed if row["updatedAt"] >= options.get("since", "")),
+                               key=lambda row: row["updatedAt"], reverse=True))
                 begin = int(options.get("endCursor", 0))
                 end = begin + size
                 data["repository"] = {"issues": {"nodes": rows[begin:end], "pageInfo": {
@@ -603,14 +612,13 @@ class Roadmap(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps({"data": data}), "")
 
         graphql = self.poller.graphql = github_poller.GraphQL(clock=lambda: self.now, run=upstream)
-        graphql.calls.extend(history)
+        # Uneven history: a 2,000-point burst 50 minutes ago and 400 points spread over the hour.
+        graphql.calls.extend([(start - 3000, 200, 2000)] + [(start - 3600 + 9 * (k + 1), 200, 2) for k in range(200)])
         query = graphql.query
-
-        running = []
 
         def run(job):
             running.append(job)
-            began, before = self.now, graphql.budget()["pointsLastHour"]
+            began = self.now
             try:
                 job["operation"]()
                 ok = True
@@ -618,7 +626,7 @@ class Roadmap(unittest.TestCase):
                 ok = False
             running.pop()
             every = job["interval"] * (job["budget"].slowdown() if job["budget"] else 1)
-            job["log"].append((began - start, ok, every, graphql.budget()["pointsLastHour"] - before))
+            job["log"].append((began - start, ok, every))
             job["due"] = began + max(every, self.now - began)
 
         def interleaved(*args, **options):
@@ -638,42 +646,20 @@ class Roadmap(unittest.TestCase):
         self.assertEqual((project["budget"], issues["budget"]), (None, None))
         with (patch.object(sweep.time, "time", side_effect=lambda: self.now),
               patch.object(roadmap, "pull_requests", REAL_PULL_REQUESTS)):
-            while self.now < start + seconds:
+            while self.now < start + 7200:
                 job = min(jobs, key=lambda job: job["due"])
                 advance(job["due"])
                 run(job)
-        self.assertEqual(self.poller.samples["agent-issues"].data, agents)
-        return prs["log"], project["log"], issues["log"]
-
-    def test_graphql_two_hour_schedule_with_400_open_and_400_closed_issues(self):
-        prs, project, issues = self.run_graphql_schedule(7200)
-        self.assertTrue(all(ok for _, ok, _, _ in prs + project + issues))
-        self.assertEqual({every for _, _, every, _ in prs}, {roadmap.PRS_INTERVAL})
+        # Required reads never fail; PR reads pause and slow while the burst is in the window, then recover.
+        self.assertTrue(all(ok for _, ok, _ in project["log"] + issues["log"]))
+        self.assertFalse(prs["log"][0][1])
+        self.assertGreater(prs["log"][0][2], roadmap.PRS_INTERVAL)
+        self.assertEqual(prs["log"][-1][1:], (True, roadmap.PRS_INTERVAL))
         snap = self.poller.samples["issues"].data
         self.assertEqual((len(snap["open"]), len(snap["closed"])), (400, 400))
-
-    def test_graphql_near_the_cap_backs_off_prs_and_keeps_issues_and_project_fresh(self):
-        # 2,380 points spent evenly across the past hour, so they expire as the clock advances.
-        start = int(self.now)
-        history = [(start - 3600 + 3 * (k + 1), 200, 2) for k in range(1190)]
-        prs, project, issues = self.run_graphql_schedule(1800, history)
-        first = next(i for i, (_, ok, _, _) in enumerate(issues) if ok)
-        self.assertTrue(all(ok for _, ok, _, _ in project + issues[first:]))
-        # PR reads leave the room to required refreshes, back off, keep trying, then return to their pace.
-        self.assertFalse(prs[0][1])
-        self.assertGreater(prs[0][2], roadmap.PRS_INTERVAL)
-        self.assertTrue(prs[-1][1])
-        self.assertEqual(prs[-1][2], roadmap.PRS_INTERVAL)
-
-    def test_graphql_issue_refresh_starts_only_when_it_can_finish(self):
-        # 2,380 points spent in one burst ten minutes ago: nothing expires for 50 minutes.
-        start = int(self.now)
-        prs, project, issues = self.run_graphql_schedule(3300, [(start - 600, 200, 2380)], fresh=False)
-        # A refused refresh spends nothing, so no refresh is cut off part way; refreshes resume after expiry.
-        self.assertTrue(all(ok or spent == 0 for _, ok, _, spent in issues))
-        self.assertFalse(issues[0][1])
-        self.assertTrue(all(ok for began, ok, _, _ in issues if began >= 3000))
-        self.assertTrue(issues[-1][1])
+        self.assertEqual({row["updatedAt"] for row in snap["closed"]}, {stamp(start + 1000)})
+        self.assertNotIn("closed_delta", snap)
+        self.assertEqual(self.poller.samples["agent-issues"].data, agents)
 
     def test_invalidated_issue_snapshot_has_no_fresh_timestamp(self):
         sweep.stale_snapshot()

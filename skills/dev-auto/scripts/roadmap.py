@@ -54,14 +54,13 @@ query { user(login: "julianthant") { projectV2(number: 5) {
   } }
 } } }
 """
-# The sweep reads issues and Project fields, so they keep this pace; PR reads alone back off near the cap.
+# The sweep reads issues and Project fields, so they are required: they keep this pace and skip the local hourly
+# cap. PR reads and the closed-issue rebuild are optional: they alone are capped, and PR reads back off near the cap.
 PRS_INTERVAL = 60
 PROJECT_INTERVAL = 45
 ISSUES_INTERVAL = 45
 # Rows per issue page: four nested connections per issue keep 37 rows at one point.
 ISSUE_PAGE = 37
-# Points of the hourly cap that PR reads leave for issue and Project refreshes.
-ISSUES_ROOM = 150
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
 
@@ -313,7 +312,7 @@ def project(query):
 
 
 def poll_project(poller):
-    meta = project(poller.graphql.query)
+    meta = project(partial(poller.graphql.query, required=True))
     sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
     write_json(sweep.PROJECT_CACHE, meta)
     poller.set("project", meta)
@@ -322,14 +321,9 @@ def poll_project(poller):
 def poll_issues(poller):
     def query_page(query, *args, repo="hr-relay"):
         query = query.replace("issues(first:50,", f"issues(first:{ISSUE_PAGE},", 1)
-        return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args)
+        rebuild = "states=CLOSED" in args and not any(arg.startswith("since=") for arg in args)
+        return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args, required=not rebuild)
 
-    # Start only when the rolling cap can finish the refresh: open pages, closed delta and rebuild page, agents, Project.
-    known = poller.samples["issues"].data
-    pages = len(known["open"]) // ISSUE_PAGE + 5 if known else ISSUES_ROOM
-    budget = poller.graphql.budget()
-    if budget["pointsLastHour"] + poller.graphql.reserve + pages > poller.graphql.hourly_limit:
-        raise github_poller.Unavailable("GitHub graphql polling budget cannot finish an issue refresh")
     snap = sweep.refresh_snapshot(query_page)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
     poller.set("agent-issues", sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents")))
@@ -468,8 +462,7 @@ def make_server(directory, bind, port, poller=None):
 
 
 def schedule_graphql(poller, stop):
-    poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(
-        partial(poller.graphql.query, room=ISSUES_ROOM))), budget=poller.graphql)
+    poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(poller.graphql.query)), budget=poller.graphql)
     poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller))
     poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller))
 

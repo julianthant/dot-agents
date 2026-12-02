@@ -138,6 +138,7 @@ SNAPSHOT = Path.home() / ".local/state/dev-auto/issues.json"
 SCHEDULE_STATUS = "tick.json"
 CLOSED_FULL_SECONDS = 600
 CLOSED_KEPT = 400
+CLOSED_DELTA_PAGES = 2
 # The Project's id and its field and option ids are stable; field-list alone costs about 100 GraphQL points.
 PROJECT_CACHE = SNAPSHOT.with_name("project.json")
 
@@ -298,15 +299,31 @@ def refresh_snapshot(query=None):
         opened = issue_nodes("OPEN", query=query)
         # Closed issues change only when updated, so read the recent ones and rebuild the full list every ten minutes.
         first = "closed_full" not in old
-        since = None if first else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old["read"] - 120))
         closed = {} if first else {i["number"]: i for i in old.get("closed", [])}
-        closed.update((i["number"], i) for i in issue_nodes("CLOSED", since, CLOSED_KEPT, query=query))
+        delta = None
+        if first:
+            closed.update((i["number"], i) for i in issue_nodes("CLOSED", None, CLOSED_KEPT, query=query))
+            read = now
+        else:
+            # A few delta pages per refresh keep every refresh short; a longer list continues from its cursor next time.
+            delta = old.get("closed_delta") or {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old["read"] - 120)),
+                                                "cursor": None, "started": now}
+            for _ in range(CLOSED_DELTA_PAGES):
+                page = issue_page("CLOSED", delta["since"], delta["cursor"], query=query)
+                closed.update((i["number"], i) for i in page["nodes"])
+                delta = {**delta, "cursor": page["pageInfo"]["endCursor"] if page["pageInfo"]["hasNextPage"] else None}
+                if not delta["cursor"]:
+                    break
+            read, delta = (old["read"], delta) if delta["cursor"] else (delta["started"], None)
         closed_full, scan = now if first else old["closed_full"], old.get("closed_scan")
         if scan is None and not 0 <= now - closed_full < CLOSED_FULL_SECONDS:
             scan = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120)), "cursor": None, "rows": []}
-        if scan is not None:
-            # One rebuild page per refresh, so a rebuild never delays a refresh by more than one page.
-            page = issue_page("CLOSED", cursor=scan["cursor"], query=query)
+        try:
+            # One rebuild page per refresh; the rebuild is optional, so a refused page waits for the next refresh.
+            page = scan and issue_page("CLOSED", cursor=scan["cursor"], query=query)
+        except github_poller.Unavailable:
+            page = None
+        if page:
             scan = {**scan, "cursor": page["pageInfo"]["endCursor"], "rows": scan["rows"] + page["nodes"]}
             if not page["pageInfo"]["hasNextPage"] or len(scan["rows"]) >= CLOSED_KEPT:
                 rows = {i["number"]: i for i in scan["rows"]}
@@ -314,8 +331,9 @@ def refresh_snapshot(query=None):
                 closed, closed_full, scan = rows, now, None
         numbers = {i["number"] for i in opened}
         closed = sorted((i for n, i in closed.items() if n not in numbers), key=lambda i: i["updatedAt"], reverse=True)
-        new = {"fetched": time.time(), "read": now, "closed_full": closed_full,
-               "open": opened, "closed": closed[:CLOSED_KEPT], **({"closed_scan": scan} if scan else {})}
+        new = {"fetched": time.time(), "read": read, "closed_full": closed_full, "open": opened,
+               "closed": closed[:CLOSED_KEPT], **({"closed_scan": scan} if scan else {}),
+               **({"closed_delta": delta} if delta else {})}
         tmp = SNAPSHOT.with_suffix(".tmp")
         tmp.write_text(json.dumps(new))
         tmp.replace(SNAPSHOT)

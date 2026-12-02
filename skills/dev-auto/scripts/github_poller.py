@@ -125,9 +125,13 @@ class Quota:
             return 2
         return 4 if remaining >= 250 else 8
 
-    def request(self, args, room=0):
+    def request(self, args, required=False):
         budget = self.budget()
-        if budget["limitedUntil"] or budget["pointsLastHour"] + self.reserve + room > self.hourly_limit:
+        # Required reads skip the local hourly cap; GitHub's own floor and retry-after still stop them.
+        if required and (self.retry > self.clock() or (
+                budget["remaining"] is not None and budget["remaining"] < self.floor + self.reserve)):
+            raise Unavailable(f"GitHub {self.resource} quota is below its floor")
+        if not required and budget["limitedUntil"]:
             raise Unavailable(f"GitHub {self.resource} polling budget reached")
         code = 0
         cost = self.reserve
@@ -173,11 +177,11 @@ class GraphQL(Quota):
         # The current queries cost at most four points. Reserve extra for incomplete responses.
         super().__init__("graphql", GRAPHQL_HOURLY_LIMIT, 10, **options)
 
-    def query(self, query, *variables, room=0):
+    def query(self, query, *variables, required=False):
         fields, close, trailing = query.rpartition("}")
         query = fields + "rateLimit { cost }" + close + trailing
         with self.request_lock:
-            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], room)
+            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], required)
         if code != 200 or body.get("errors"):
             raise ValueError(f"GitHub GraphQL query failed (HTTP {code})")
         return body["data"]

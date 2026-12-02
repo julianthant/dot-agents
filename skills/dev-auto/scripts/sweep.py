@@ -1543,12 +1543,13 @@ def reviewer_spec(repo, ticket, sha, coder):
 def find_review_coder(run, ticket, tasks, workers):
     by_task = {task["id"]: task for task in tasks}
 
-    candidates = []
+    candidates, claims = [], {}
     for worker in workers:
         if (worker.get("runId") != run or worker["dispatchStatus"] != "dispatched"
                 or watch_liveness(worker) == "exited"):
             continue
-        role = task_role(by_task.get(worker["taskId"], {}))
+        task = by_task.get(worker["taskId"], {})
+        role = task_role(task)
         if role == "reviewer":
             continue
         dispatch, host = worker["dispatchId"], worker_host(worker)
@@ -1559,8 +1560,14 @@ def find_review_coder(run, ticket, tasks, workers):
             tree_id = (show.get("worker") or {}).get("worktreeId") or worker_worktree(show)
         if not tree_id:
             continue
-        tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + tree_id)["worktree"]
-        if (tree["id"] != tree_id or (tree.get("branch") or "").removeprefix("refs/heads/") != ticket["branch"]
+        try:
+            tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + tree_id)["worktree"]
+        except (OrcaError, OSError) as e:
+            if not missing_worktree(e):
+                raise
+            tree = None
+        if tree is not None and (
+                tree["id"] != tree_id or (tree.get("branch") or "").removeprefix("refs/heads/") != ticket["branch"]
                 or checkout_name(host, Path(tree["path"])) != ticket["repo"]):
             continue
 
@@ -1571,17 +1578,30 @@ def find_review_coder(run, ticket, tasks, workers):
         if (attempt["status"] != "dispatched" or watch_liveness(show) == "exited"
                 or shown_tree not in (None, tree_id) or terminal_owner(show) not in (None, dispatch)):
             continue
+        number, repo = task_identity(task) if tree is None else (None, None)
         seen = {dispatch}
-        while role is None and (prior := attempt.get("retryOfDispatchId") or attempt.get("followUpOf")):
+        while ((role is None or (tree is None and not repo))
+               and (prior := attempt.get("retryOfDispatchId") or attempt.get("followUpOf"))):
             if prior in seen:
                 raise UncertainReview("coder Dispatch lineage is cyclic")
             seen.add(prior)
             attempt = inspect_worker(prior)["dispatch"]
             if (attempt["id"], attempt["runId"]) != (prior, run):
                 raise UncertainReview("coder Dispatch lineage changed")
-            role = task_role(by_task.get(attempt["taskId"], {}))
-        if role != "reviewer":
-            candidates.append((dispatch, host, tree, receipt))
+            task = by_task.get(attempt["taskId"], {})
+            role = role or task_role(task)
+            if tree is None and not repo:
+                prior_number, prior_repo = task_identity(task)
+                if number in (None, prior_number) and prior_number is not None:
+                    number, repo = prior_number, prior_repo
+        if role == "reviewer":
+            continue
+        if tree is None:
+            if number is None:
+                number, repo = ticket["number"], ticket.get("issue_repo", "hr-relay")
+            require_unclaimed(claims, number, repo, "Task worktree lookup returned selector_not_found")
+            continue
+        candidates.append((dispatch, host, tree, receipt))
     if len(candidates) > 1:
         raise UncertainReview("multiple live coder Dispatches match the issue worktree")
     return next(iter(candidates), None)
@@ -1913,9 +1933,7 @@ def release_close_workers(workers, workspace, run, paths, *, proofs=None):
         raise OrcaError("; ".join(errors))
 
 
-def remove_closed_tree(repo, workspace, tree, branch, sha):
-    ref = "refs/heads/" + branch
-    git_repo = ("git", "-C", str(repo))
+def check_closed_tree(repo, git_repo, workspace, tree, ref, sha):
     path = workspace.partition("::")[2]
     if not Path(path).is_absolute():
         raise OrcaError("invalid Orca worktree path")
@@ -1931,6 +1949,13 @@ def remove_closed_tree(repo, workspace, tree, branch, sha):
             raise OrcaError("worktree contains local changes or untracked files")
     elif matching or Path(path).exists():
         raise OrcaError("worktree still exists outside the verified Orca inventory")
+    return path
+
+
+def remove_closed_tree(repo, workspace, tree, branch, sha):
+    ref = "refs/heads/" + branch
+    git_repo = ("git", "-C", str(repo))
+    path = check_closed_tree(repo, git_repo, workspace, tree, ref, sha)
 
     local_tips = command(*git_repo, "for-each-ref", "--format=%(objectname) %(refname)", ref).splitlines()
     local = [line for line in local_tips if line.endswith(" " + ref)]
@@ -1973,14 +1998,17 @@ def close_tick(args, db):
         raise OrcaError("incomplete Orca worktree inventory")
     project, (_, (stage, _), (agent, _)), (_, needs_you) = project_fields()
     db.execute("CREATE TABLE IF NOT EXISTS sweep_cleanup (run TEXT, repo TEXT, issue INTEGER,"
-               " workspace TEXT, claim TEXT, PRIMARY KEY(run,repo,issue))")
+               " workspace TEXT, claim TEXT, contained_head TEXT, PRIMARY KEY(run,repo,issue))")
+    if "contained_head" not in {row[1] for row in db.execute("PRAGMA table_info(sweep_cleanup)")}:
+        db.execute("ALTER TABLE sweep_cleanup ADD COLUMN contained_head TEXT")
     failures = []
     for ticket, issue_repo in candidates:
         number, branch, item = ticket["number"], ticket["branch"], ticket["item"]
         if not branch:
             continue
         key = (run, issue_repo, number)
-        saved = db.execute("SELECT workspace,claim FROM sweep_cleanup WHERE run=? AND repo=? AND issue=?", key).fetchone()
+        saved = db.execute("SELECT workspace,claim,contained_head FROM sweep_cleanup"
+                           " WHERE run=? AND repo=? AND issue=?", key).fetchone()
         matching = [tree for tree in trees["worktrees"] if not tree["isMainWorktree"]
                     and (tree["branch"] or "").removeprefix("refs/heads/") == branch]
         tree = matching[0] if len(matching) == 1 else None
@@ -1998,9 +2026,23 @@ def close_tick(args, db):
             heads = {pr["headRefOid"] for pr in merged_prs
                      if pr["merged"] and not pr["isCrossRepository"] and pr["headRefName"] == branch
                      and pr["repository"]["nameWithOwner"] == f"{OWNER}/{repo_name}"}
-            if len(heads) != 1 or not github_poller.SHA.fullmatch(next(iter(heads)) or ""):
+            contained_head = saved[2] if saved else None
+            if len(heads) > 1 or (heads and not github_poller.SHA.fullmatch(next(iter(heads)) or "")):
                 raise OrcaError("closed without a uniquely verified merged task PR")
-            sha = heads.pop()
+            if not heads and tree:
+                ref = "refs/heads/" + branch
+                git_repo = ("git", "-C", str(repo))
+                sha = command(*git_repo, "rev-parse", "--verify", ref).strip()
+                if not github_poller.SHA.fullmatch(sha) or contained_head not in (None, sha):
+                    raise OrcaError("task branch changed before contained-branch cleanup")
+                check_closed_tree(repo, git_repo, workspace, tree, ref, sha)
+                base = "main" if repo_name == "dot-agents" else "development"
+                command(*git_repo, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
+                command(*git_repo, "merge-base", "--is-ancestor", sha, "origin/" + base)
+                contained_head = sha
+            sha = next(iter(heads), contained_head)
+            if not sha or contained_head not in (None, sha):
+                raise OrcaError("closed without a uniquely verified merged task PR or contained branch")
             claim_sha = saved[1] if saved else close_claim_sha(run, workers, issue_repo, number)
             if workers:
                 proofs = {w["dispatchId"]: inspect_worker(w["dispatchId"]) for w in workers
@@ -2011,7 +2053,9 @@ def close_tick(args, db):
                     continue
                 release_close_workers(workers, workspace, run, {args.holds or fleet_seat.HOLDS}, proofs=proofs)
             with db:
-                db.execute("INSERT OR IGNORE INTO sweep_cleanup VALUES (?,?,?,?,?)", (*key, workspace, claim_sha))
+                db.execute("INSERT INTO sweep_cleanup VALUES (?,?,?,?,?,?)"
+                           " ON CONFLICT(run,repo,issue) DO UPDATE SET contained_head=excluded.contained_head",
+                           (*key, workspace, claim_sha, contained_head))
             remove_closed_tree(repo, workspace, tree, branch, sha)
             release_close_claim(repo, issue_repo, number, claim_sha)
             note_swept_close(issue_repo, number)
@@ -2131,6 +2175,19 @@ def terminal_owner(show):
 
 def watch_host_call(host, *args):
     return runtime(*args) if host == "local" else fleet_seat.account_usage.host_orca(host, *args)
+
+
+def missing_worktree(error):
+    return re.search(r'''["']code["']:\s*["']selector_not_found["']''', str(error)) is not None
+
+
+def require_unclaimed(claims, number, repo, reason):
+    for source in (repo,) if repo else fleet_seat.REPOS:
+        if source not in claims:
+            claims[source] = fleet_seat.read_claims(
+                lambda *args: command("git", *args), f"https://github.com/{OWNER}/{source}.git")
+        if number in claims[source]:
+            raise OrcaError(f"{reason} for claimed issue {OWNER}/{source}#{number}")
 
 
 def watch_show(w, repo="hr-relay"):
@@ -2318,7 +2375,7 @@ def watch_pass(args, db, actions, errors, reads):
                 try:
                     tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
                 except (OrcaError, OSError) as e:
-                    if not re.search(r'''["']code["']:\s*["']selector_not_found["']''', str(e)):
+                    if not missing_worktree(e):
                         raise
                     tree = None
                 if tree is not None and tree["id"] != worktree:
@@ -2327,12 +2384,7 @@ def watch_pass(args, db, actions, errors, reads):
             if trees[key] is not None:
                 return trees[key]
             reason = "Task worktree lookup returned selector_not_found"
-        for source in (repo,) if repo else fleet_seat.REPOS:
-            if source not in claims:
-                claims[source] = fleet_seat.read_claims(
-                    lambda *args: command("git", *args), f"https://github.com/{OWNER}/{source}.git")
-            if number in claims[source]:
-                raise OrcaError(f"{reason} for claimed issue {OWNER}/{source}#{number}")
+        require_unclaimed(claims, number, repo, reason)
         return None
 
     def issue_of(worker):
@@ -2447,6 +2499,7 @@ def watch_pass(args, db, actions, errors, reads):
             current = task_attempt(task_id, host)
             if current and current["id"] != dispatch:
                 save(terminal, None)
+                actions.append({"issue": number, "dispatch": dispatch, "superseded by": current["id"]})
                 return
             if successor := live_successor(dispatch, host):
                 save(terminal, None)
@@ -2677,15 +2730,17 @@ def watch_pass(args, db, actions, errors, reads):
                 lineage = p["dispatch"] if p.get("retry", True) else None
                 require_task_owner(candidate, (d["status"],))
                 tree = worker.get("worktreeId")
+                action = {"issue": p["number"], "cleared pending restart": p["dispatch"], "current attempt": new}
                 if d.get("retryOfDispatchId") == lineage and tree in (None, p["worktree"]):
                     started, handle = start_identity(worker)
-                    if not tree or started != new:
+                    if started == new and not tree:
                         raise OrcaError("restart worker receipt disagrees with the current Task attempt")
-                    adopt(terminal, state, started, handle)
-                else:
-                    save(terminal, None)
-                    actions.append({"issue": p["number"], "cleared pending restart": p["dispatch"],
-                                    "current attempt": new})
+                    if started == new:
+                        adopt(terminal, state, started, handle)
+                        return
+                    action["receipt attempt"] = started
+                save(terminal, None)
+                actions.append(action)
                 return
         if state.get("escalated") != "start":
             if p.get("task"):

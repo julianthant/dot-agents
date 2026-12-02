@@ -2236,6 +2236,24 @@ class SweepCleanPassAcceptance(TestCase):
             with self.assertRaisesRegex(sweep.OrcaError, "worktree lookup unavailable"):
                 sweep.find_review_coder("run", ticket, [task], [worker])
 
+    def test_review_checks_missing_followup_worktree_against_its_own_issue(self):
+        ticket, _ = review_fixture()
+        tasks = [{"id": "task", "task_title": "New messages"},
+                 {"id": "parent", "task_title": "Earlier follow-up", "spec": "Issue julianthant/hr-relay#1085."}]
+        worker = {"dispatchId": "coder", "runId": "run", "taskId": "task", "dispatchStatus": "dispatched",
+                  "projection": {"workspace": {"id": "missing"}}}
+        show = {"dispatch": {"id": "coder", "status": "dispatched", "followUpOf": "prior"}}
+        prior = {"dispatch": {"id": "prior", "status": "completed", "runId": "run", "taskId": "parent"}}
+        missing = sweep.OrcaError('orca worktree failed: {"error":{"code":"selector_not_found"}}')
+        with patch.object(sweep, "watch_host_call", side_effect=missing), \
+                patch.object(sweep, "watch_show", return_value=show), \
+                patch.object(sweep, "inspect_worker", return_value=prior), \
+                patch.object(pick, "read_claims", return_value={41: sha}) as claims:
+            self.assertIsNone(sweep.find_review_coder("run", ticket, tasks, [worker]))
+            claims.return_value = {1085: sha}
+            with self.assertRaisesRegex(sweep.OrcaError, "for claimed issue julianthant/hr-relay#1085"):
+                sweep.find_review_coder("run", ticket, tasks, [worker])
+
     def test_close_cleans_contained_branch_and_resumes_after_removal(self):
         with TemporaryDirectory() as tmp:
             close_fixture(tmp, merged=False, contained=True, claim_failure="retry", ticks=2)

@@ -459,8 +459,8 @@ with TemporaryDirectory() as temp, ExitStack() as stack:
     stack.enter_context(redirect_stdout(io.StringIO()))
     CLAIMS.clear()
     sweep.fill_tick(args)
-    check.assertEqual(start.call_args.args[2]["sha"], "abc")
-    check.assertEqual(start.call_args.args[6], CLAIMS[51])
+    check.assertEqual(start.call_args.args[1]["sha"], "abc")
+    check.assertEqual(start.call_args.args[5], CLAIMS[51])
     check.assertEqual((CLAIMS[51]["starter"], CLAIMS[51]["run"], CLAIMS[51]["host"]), ("tick", "own", "local"))
     check.assertEqual([c[3] for c in calls][-3:], ["fetch", "ls-remote", "rev-parse"])
     raced = True
@@ -489,7 +489,7 @@ with TemporaryDirectory() as temp, ExitStack() as stack:
               patch.object(sweep, "inventory", side_effect=scan), redirect_stdout(io.StringIO()) as output):
             sweep.fill_tick(args)
         start.assert_called_once()
-        assert start.call_args.args[1] == root.resolve() and start.call_args.args[3] == "local"
+        assert start.call_args.args[0] == root.resolve() and start.call_args.args[2] == "local"
         assert host in output.getvalue() and "unavailable" in output.getvalue()
 
 
@@ -519,7 +519,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack, sqlite3.connect(":memory
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     sweep.fill_tick(args)
     check.assertIn("reconcile from its owning Run different", output.getvalue())
-    starts = [call.args[2] for call in start.call_args_list]
+    starts = [call.args[1] for call in start.call_args_list]
     check.assertEqual([t["number"] for t in starts], [41, ticket["number"]])
     check.assertIn("#40", starts[0]["overlap_note"])
     check.assertIn("src/occupied", starts[0]["overlap_note"])
@@ -709,7 +709,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     decisions = sweep.fill_tick(SimpleNamespace(repo_path=root / "tick", dry_run=False, issue=None, holds=root / "holds.json"))
     check.assertEqual(decisions, {70: "Area fleet already has a live ticket (dot-agents#9)", 71: None,
                                   72: "total cap of 2 live tickets reached"})
-    check.assertEqual([c.args[2]["number"] for c in start.call_args_list], [71])
+    check.assertEqual([c.args[1]["number"] for c in start.call_args_list], [71])
     check.assertEqual(sorted(REAL_READ_CLAIMS(pick.repo_git(root / "tick"))), [71])
 
 # A refreshed Area and an issue reopened between the first scan and read-back both affect admission.
@@ -2733,7 +2733,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         sweep.runtime("orchestration", "send", *actor, "--to", "dispatch:coder",
                      "--subject", "hand off now", "--body", "Please hand off.")
 
-    def fill_with_takeover(args, db):
+    def fill_with_takeover(args):
         sweep.launch(root, planned, "local", args, root / "holds.json", claim)
 
     def run_command(args, **kwargs):

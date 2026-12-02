@@ -1483,11 +1483,12 @@ def codex_prompt(tail):
     return None
 
 
-def fleet_workers(run, *, include_remote=True):
+def fleet_workers(run, *, include_remote=True, on=None):
     cursor = []
     seen = set()
+    host_args = ("--on", on) if on else ("--include-remote",) if include_remote else ()
     while True:
-        inventory = runtime("orchestration", "worker-list", "--run", run, *(("--include-remote",) if include_remote else ()),
+        inventory = runtime("orchestration", "worker-list", "--run", run, *host_args,
                             "--full", "--limit", "100", *cursor)
         yield from inventory["workers"]
         page = inventory["page"]
@@ -3506,7 +3507,7 @@ def watch_pass(args, db, actions, errors, reads):
                 tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 if not usage or f"usage limit ({screen_limit(tail, launch)})" != why:
                     raise OrcaError("worker no longer has a confirmed usage limit")
-            return fresh, missing
+            return fresh
 
         if leased:
             restart_evidence()
@@ -3648,7 +3649,7 @@ def watch_pass(args, db, actions, errors, reads):
                         else original_spec + "\n\n" + note)
 
         def prepare(account, selected, reason):
-            fresh, missing = restart_evidence() if leased else (current_watch(w, show, ticket, "restart"), False)
+            fresh = restart_evidence() if leased else current_watch(w, show, ticket, "restart")
             attempt = fresh["dispatch"]
             original = show["dispatch"]
             owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
@@ -3676,17 +3677,33 @@ def watch_pass(args, db, actions, errors, reads):
                 else:
                     remote_tree_settings(host, Path(checkout["path"]), checkout, selected)
                 if leased:
-                    _, missing = restart_evidence()
+                    fresh = restart_evidence()
                 else:
                     current_watch(w, show, ticket)
             if show["dispatch"]["status"] == "dispatched":
-                # A vanished terminal cannot be closed, but its Dispatch still has to be fenced.
-                verb = "worker-abandon" if missing else "worker-stop"
-                stop = watch_host_call(host if missing else "local", "orchestration", verb, "--dispatch", dispatch, "--full")
-                expected_state = "abandoned" if missing else "stopped"
+                abandon = leased and crash
+                if abandon:
+                    # An exited process can still have an unfenced Dispatch or a newly attached pane.
+                    current = next((row for row in fleet_workers(run, include_remote=False,
+                                                                on=host if host != "local" else None)
+                                    if row["dispatchId"] == dispatch), None)
+                    if (not current or (current["runId"], current["taskId"], current["dispatchStatus"]) !=
+                            (run, task_id, "dispatched")
+                            or (current.get("resource") or {}).get("ownerDispatchId") not in (None, dispatch)):
+                        raise OrcaError("Dispatch inventory changed before crash fence")
+                    latest = {**current, "host": host}
+                    evidence = current_watch(latest, fresh, ticket, "crash fence")
+                    handle = watch_terminal(latest, evidence)
+                    if (handle != watch_terminal(w, fresh) or not handle or not handle.startswith("term_")
+                            or watch_liveness(evidence) not in ("exited", "unverifiable")
+                            or handle in fleet_seat.live_handles(host)):
+                        raise OrcaError("worker terminal is present or changed before crash fence")
+                verb = "worker-abandon" if abandon else "worker-stop"
+                stop = watch_host_call(host if abandon else "local", "orchestration", verb, "--dispatch", dispatch, "--full")
+                expected_state = "abandoned" if abandon else "stopped"
                 if (stop.get("dispatchId") != dispatch or stop.get("state") != expected_state
                         or stop.get("alreadySettled") is not False
-                        or stop.get("stale", None if missing else False) is not False):
+                        or stop.get("stale", None if abandon else False) is not False):
                     raise OrcaError("worker Dispatch was not fenced by this watch attempt")
                 require_task_owner(w, ("failed",))
                 actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})

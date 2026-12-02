@@ -2826,8 +2826,12 @@ class Fleet:
                        projection={"host": {"kind": "local"}, "workspace": {"id": self.worktree},
                                    "liveness": {"verdict": self.liveness}})
             if self.host != "local":
-                assert "--include-remote" in args
-                return {"workers": [dict(row, server={"name": self.host}, projection=None, resource=None)],
+                if "--on" in args:
+                    assert args[args.index("--on") + 1] == self.host
+                else:
+                    assert "--include-remote" in args
+                    row = dict(row, server={"name": self.host}, projection=None, resource=None)
+                return {"workers": [row],
                         "page": {"hasMore": False, "nextCursor": None}}
             manual, remote = [], []
             if self.replacement:
@@ -4085,29 +4089,33 @@ class LeaseWatchAcceptance(TestCase):
         self.assertNotIn(self.start, f.tick())
 
     def test_current_pane_reappearing_on_the_same_dispatch_blocks_abandon(self):
-        f = self.fleet
-        f.omit_show_handle = True
-        f.liveness, f.live_handles = "unverifiable", {"term_reacquired"}
-        before = f.orca
-        owner_reads = 0
+        for host in ("local", "WSL"):
+            with self.subTest(host=host), TemporaryDirectory() as tmp:
+                f = Fleet(tmp, screen=CLAUDE_WORKING)
+                f.host, f.omit_show_handle = host, True
+                f.ticket["lease"] = f.now
+                f.liveness, f.live_handles = "unverifiable", {"term_reacquired"}
+                before = f.orca
+                owner_reads = 0
 
-        def pane_change(*args):
-            nonlocal owner_reads
-            response = before(*args)
-            if args[:2] == ("orchestration", "dispatch-show"):
-                owner_reads += 1
-                if owner_reads == 2:
-                    f.terminal = "term_reacquired"
-            return response
+                def pane_change(*args):
+                    nonlocal owner_reads
+                    response = before(*args)
+                    if args[:2] == ("orchestration", "dispatch-show"):
+                        owner_reads += 1
+                        if owner_reads == (2 if host == "local" else 4):
+                            f.terminal = "term_reacquired"
+                    return response
 
-        with patch.object(f, "orca", pane_change):
-            try:
-                f.tick(31)
-            except tick.OrcaError:
-                pass  # A changed fence observation can defer to the next pass.
-        self.assertEqual(f.terminal, "term_reacquired")
-        self.assertNotIn(("orchestration", "worker-abandon"), [event[:2] for event in f.events], f.events)
-        self.assertNotIn(self.start, [event[:2] for event in f.events])
+                with patch.object(f, "orca", pane_change), self.assertRaises(tick.OrcaError):
+                    f.tick(31)
+                self.assertEqual(f.terminal, "term_reacquired")
+                listings = [event for event in f.events if event[:2] == ("orchestration", "worker-list")]
+                self.assertEqual(len(listings), 2, f.lines)
+                if host != "local":
+                    self.assertEqual(listings[-1][4:6], ("--on", host))
+                self.assertNotIn(("orchestration", "worker-abandon"), [event[:2] for event in f.events])
+                self.assertNotIn(self.start, [event[:2] for event in f.events])
 
     def test_exited_dispatched_worker_is_abandoned_before_retry(self):
         f = self.fleet
@@ -4133,7 +4141,7 @@ class LeaseWatchAcceptance(TestCase):
 
     def test_stopped_successor_at_same_head_is_parked_once(self):
         f = self.fleet
-        f.liveness = "exited"
+        f.liveness, f.live_handles = "exited", set()
         self.assertIn(self.start, f.tick(31))
         f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
         self.assertNotIn(self.start, f.tick(31))

@@ -3665,13 +3665,14 @@ def watch_pass(args, db, actions, errors, reads):
             task_id = next((task["id"] for task in tasks.values() if task.get("task_title") == p["fresh_title"]
                             and task.get("spec") == p["fresh_spec"]), None)
         if task_id:
-            row = next((worker for worker in roster if worker["taskId"] == task_id
-                        and worker_host(worker) == p.get("host", "local")
-                        and worker["dispatchId"] != p["dispatch"]), None)
-            new = (row or {}).get("dispatchId") or (
-                runtime("orchestration", "dispatch-show", "--task", task_id, "--full").get("dispatch") or {}).get("id")
+            host = p.get("host", "local")
+            new = (runtime("orchestration", "dispatch-show", "--task", task_id, "--full").get("dispatch") or {}).get("id")
+            if host != "local" and new in (None, p["dispatch"]):
+                new = next((worker["dispatchId"] for worker in roster if worker["taskId"] == task_id
+                            and worker_host(worker) == host and worker["dispatchId"] != p["dispatch"]
+                            and worker["dispatchStatus"] == "dispatched"), None)
             if new and new != p["dispatch"]:
-                show = watch_show(row or {"dispatchId": new, "host": p.get("host", "local"), "runId": run, "taskId": task_id})
+                show = watch_show({"dispatchId": new, "host": host, "runId": run, "taskId": task_id})
                 d, worker = show["dispatch"], show.get("worker") or {}
                 lineage = p["dispatch"] if p.get("retry", True) else None
                 if (d["id"] == new and d.get("retryOfDispatchId") == lineage and d["runId"] == run

@@ -3438,6 +3438,8 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("watch should report the failed start")
     except tick.OrcaError:
         assert "timed out" in f.lines[0]
+    pending = json.loads(f.db.execute("SELECT state FROM watch WHERE terminal='term_coder'").fetchone()[0])
+    assert f.status == "failed" and pending["pending"]["starting"], (f.events, f.lines, pending)
     f.start_error = None
     calls = f.tick(1)
     assert ("orchestration", "worker-start") not in calls and f.sent() == [("run:run", "#553: restart unconfirmed")]

@@ -22,6 +22,8 @@ sweep.SNAPSHOT = sweep.Path(_snapshot_dir.name) / "issues.json"
 sweep.PROJECT_CACHE = sweep.Path(_snapshot_dir.name) / "project.json"
 sweep.RETRO_STAMP = sweep.Path(_snapshot_dir.name) / "retro.json"
 sweep.RETRO_STAMP.write_text('{"at": 1e12}')  # the weekly retro never starts a worker here; test_retro covers it
+sweep.AUDIT_STAMP = sweep.Path(_snapshot_dir.name) / "deepening.json"
+sweep.AUDIT_STAMP.write_text('{"at": 1e12}')  # the deepening audit starts only in its own test below
 pick.STATE = sweep.Path(_snapshot_dir.name)
 pick.HOLDS = pick.STATE / "holds.json"
 patch.object(pick, "live_handles", return_value=set()).start()
@@ -2615,7 +2617,7 @@ with TemporaryDirectory() as tmp:
         assert calls == [("watch", None), ("review", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"']
+            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"', '"audit"']
         calls.clear()
         other_run = {"run": {"id": "run_other", "coordinator_handle": args.anchor}}
         with patch.object(sweep, "runtime", return_value=other_run):
@@ -2839,7 +2841,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
     stack.enter_context(patch.object(sweep, "watch_tick", side_effect=watch_with_takeover))
     stack.enter_context(patch.object(sweep, "fill_tick", side_effect=fill_with_takeover))
-    for phase in ("review_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick"):
+    for phase in ("review_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick", "audit_tick"):
         stack.enter_context(patch.object(sweep, phase))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     CLAIMS.clear()
@@ -3022,7 +3024,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     for target, name, value in ((sweep, "SNAPSHOT", root / "issues.json"), (sweep, "runtime", coordinator_rpc),
                                 (sweep, "tickets", Mock(return_value=[])), (sweep, "fill_tick", fill_with_coordinator)):
         stack.enter_context(patch.object(target, name, value))
-    for phase in ("watch_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick"):
+    for phase in ("watch_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick", "audit_tick"):
         stack.enter_context(patch.object(sweep, phase))
     stack.enter_context(patch.dict(sweep.os.environ, {}, clear=True))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
@@ -3314,3 +3316,48 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert len(tasks) == 1
     assert len(list((root / "research").glob("issue-762-*"))) == 1
     assert json.loads(args.holds.read_text())["research-pane"]["account"] == "grok-seat"
+
+# The deepening audit: one read-only session every three days while the cleanup Area is open, one file per
+# top-level src/ directory of hr-relay at origin/development; it opens no tickets.
+with TemporaryDirectory() as tmp, ExitStack() as stack:
+    root = Path(tmp)
+    sh = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+    for name in ("hr-relay", "dot-agents"):
+        sh("init", "--quiet", "--bare", "-b", "development", f"julianthant/{name}.git")
+        sh("clone", "--quiet", f"julianthant/{name}.git", name)
+    for area in ("backend", "frontend"):
+        (root / "hr-relay/src" / area).mkdir(parents=True)
+        (root / "hr-relay/src" / area / "a.ts").write_text("x\n")
+    (root / "hr-relay/README.md").write_text("x\n")
+    sh("add", ".", cwd=root / "hr-relay")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "src", cwd=root / "hr-relay")
+    sh("push", "--quiet", "origin", "HEAD:development", cwd=root / "hr-relay")
+    starts, open_areas = [], []
+    stack.enter_context(patch.object(sweep, "AUDIT_STAMP", root / "state/deepening.json"))
+    (root / "state").mkdir()
+    stack.enter_context(patch.object(sweep, "tickets", side_effect=lambda: [{"area": a} for a in open_areas]))
+    stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "term_anchor"], "run_fleet")))
+    stack.enter_context(patch.object(sweep.fleet_seat.account_usage, "load_config", return_value={}))
+    stack.enter_context(patch.object(sweep.fleet_seat, "start", side_effect=lambda cfg, role, issue, host, route, **kw: (
+        starts.append(dict(role=role, issue=issue, **kw)) or dict(dispatch="ctx_audit", route=route))))
+    output = stack.enter_context(redirect_stdout(io.StringIO()))
+    checkouts = [root / "dot-agents", root / "hr-relay"]
+    open_areas[:] = ["Foundation"]
+    sweep.audit_tick(None, checkouts, NOW := 1_800_000_000)
+    check.assertEqual(starts, [])
+    check.assertIn("no open issue in Simplify the core", output.getvalue())
+    open_areas.append("Simplify the core")
+    sweep.audit_tick(None, checkouts, NOW)
+    check.assertEqual([(s["role"], s["issue"]) for s in starts], [("research", None)])
+    worker = starts[0]["worker_args"]
+    spec = worker[worker.index("--spec") + 1]
+    out = root / "state/deepening/2027-01-15"
+    check.assertTrue(out.is_dir())
+    check.assertIn(f"write {out}/<area>.md", spec)
+    check.assertIn("Areas: src/backend, src/frontend.", spec)
+    check.assertIn("open no issues or tickets", spec)
+    check.assertEqual(worker[worker.index("--worktree") + 1], f"path:{root / 'hr-relay'}")
+    sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600 - 1)
+    check.assertEqual(len(starts), 1)
+    sweep.audit_tick(None, checkouts, NOW + 3 * 24 * 3600)
+    check.assertEqual(len(starts), 2)

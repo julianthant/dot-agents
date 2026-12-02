@@ -3246,6 +3246,68 @@ def retro_tick(opts, checkout, now=None):
     log("retro", {"dispatch": receipt["dispatch"], "route": receipt["route"]})
 
 
+AUDIT_SECONDS = 3 * 24 * 3600
+AUDIT_STAMP = SNAPSHOT.with_name("deepening.json")
+CLEANUP_AREA = "Simplify the core"
+
+
+def audit_tick(opts, checkouts, now=None):
+    """Every three days while the cleanup Area has open issues, start one read-only deepening audit of hr-relay."""
+    now = time.time() if now is None else now
+    try:
+        last = json.loads(AUDIT_STAMP.read_text()).get("at", 0)
+    except (OSError, ValueError, AttributeError):
+        last = 0
+    if now - last < AUDIT_SECONDS:
+        log("audit", "skipped: started within 3 days")
+        return
+    if not any(t["area"] == CLEANUP_AREA for t in tickets()):
+        log("audit", f"skipped: no open issue in {CLEANUP_AREA}")
+        return
+    checkout = next((c for c in checkouts if re.search(r"julianthant/hr-relay(?:\.git)?$", command(
+        "git", "-C", str(c), "remote", "get-url", "origin").strip())), None)
+    if not checkout:
+        raise OrcaError("audit needs an hr-relay checkout")
+    command("git", "-C", str(checkout), "fetch", "--no-tags", "origin",
+            "refs/heads/development:refs/remotes/origin/development")
+    areas = command("git", "-C", str(checkout), "ls-tree", "-d", "--name-only", "origin/development", "src/").split()
+    if not areas:
+        raise OrcaError("audit found no directory under src/ on origin/development")
+    date = time.strftime("%Y-%m-%d", time.gmtime(now))
+    out = AUDIT_STAMP.with_name("deepening") / date
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
+    try:
+        cfg = fleet_seat.account_usage.load_config()
+    except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
+        raise OrcaError(f"audit account config: {e}") from None
+    spec = (f"/goal Write deepening candidates for each area of hr-relay at origin/development. Load the codebase-design "
+            "skill and use its vocabulary (module, interface, depth, seam, adapter). For each area below, read it and "
+            f"write {out}/<area>.md, where <area> is the directory name, listing deepening candidates, largest files "
+            f"first, each with its file and line count and the interface you would propose. Areas: {', '.join(areas)}. "
+            "Change no repository files and open no issues or tickets: the operator picks from the files. "
+            "Finish with worker_done naming the files you wrote.")
+    actor, _ = supervisor(opts)
+
+    def stamp(at):
+        tmp = AUDIT_STAMP.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"at": at}))
+        tmp.replace(AUDIT_STAMP)
+
+    # Stamped once a launch may happen: an unconfirmed start waits three days rather than risk a second audit.
+    stamp(now)
+    try:
+        receipt = fleet_seat.start(
+            cfg, "research", None, "local", route, runtime=runtime,
+            candidates=fleet_seat.routes_for("loop_worker", route),
+            worker_args=[*actor, "--task-title", f"deepening audit {date}", "--spec", spec,
+                         "--worktree", "path:" + str(checkout)])
+    except (StartNotApplied, fleet_seat.NoSeat):
+        stamp(last)  # nothing started: the next sweep may start afresh
+        raise
+    log("audit", {"dispatch": receipt["dispatch"], "route": receipt["route"], "areas": areas})
+
+
 @contextmanager
 def run_bind_lock(state):
     import fcntl
@@ -3361,6 +3423,7 @@ def scheduled_sweep(args):
             step("signal", signal_tick, opts, args.repo_paths[0])
             step("full-run", full_run_tick)
             step("retro", retro_tick, opts, args.repo_paths[0])
+            step("audit", audit_tick, opts, args.repo_paths)
 
         path = state / SCHEDULE_STATUS
         tmp = path.with_suffix(".tmp")

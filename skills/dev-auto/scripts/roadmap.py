@@ -79,7 +79,8 @@ def row(n):
         blockers=[b["number"] for b in n["blockedBy"]["nodes"] if b["state"] == "OPEN"],
         deps=[b["number"] for b in n["blockedBy"]["nodes"]],
         who=(it.get("agent") or {}).get("text"), updated=n["updatedAt"],
-        status=v("status"), agent=v("stage"), area=v("area"), lease=(it.get("lease") or {}).get("number"))
+        status=v("status"), agent=v("stage"), area=v("area"),
+        **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
 
 
 def pull_requests(query=None):

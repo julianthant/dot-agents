@@ -3295,20 +3295,21 @@ def watch_pass(args, db, actions, errors, reads):
             review_card(ticket, name, agent or ticket["agent"] or "")
             ticket["stage"] = name
 
-    def expired(ticket, state):
-        if not ticket or "lease" not in ticket:
-            return False
+    def expired(ticket, state, *, after_nudge=False):
         lease = ticket["lease"]
         if lease is None:
             lease = state.get("lease_seen", now)
-        return now - max(lease, state.get("started_at", 0), state.get("lease_nudge", 0)) > LEASE_SECONDS
+        if after_nudge:
+            lease = max(lease, state.get("lease_nudge", 0))
+        return now - max(lease, state.get("started_at", 0)) > LEASE_SECONDS
 
     def unverifiable_missing(show, host):
         verdict = ((show.get("projection") or {}).get("liveness") or {}).get("verdict")
         if verdict != "unverifiable":
             return False
-        handle = show["dispatch"].get("assigneeHandle")
-        return handle not in fleet_seat.live_handles(host)
+        resource = show.get("terminalResource") or {}
+        handle = resource.get("terminalHandle") or show["dispatch"].get("assigneeHandle") or ""
+        return handle.startswith("term_") and handle not in fleet_seat.live_handles(host)
 
     def lease_attention(ticket, dispatch, terminal, state, reason):
         if state.get("lease_attention") == reason:
@@ -3565,7 +3566,8 @@ def watch_pass(args, db, actions, errors, reads):
             note += "\n\n" + fleet_seat.last_spec_line(task.get("spec"))
         # --retry-of names a failed Task's last attempt; after an Orca restart the Task can be ready again.
         retry = show["dispatch"]["status"] == "dispatched" or task.get("status") != "ready"
-        fresh_task = leased and (state.get("fresh_task") or not retry or show["dispatch"]["status"] == "completed")
+        fresh_task = leased and (state.get("fresh_task") or not retry
+                                 or show["dispatch"]["status"] not in ("dispatched", "failed"))
         restart_title = f"#{number} {role} restart of {dispatch}"
         original_spec = (task.get("spec") or "").rstrip()
         brief, _, claim_line = original_spec.rpartition("\n")
@@ -3714,7 +3716,7 @@ def watch_pass(args, db, actions, errors, reads):
                "note": {"to": new, "subject": f"#{number}: resume" if number else "resume", "body": p["note"]}}
         if p.get("leased"):
             row["started_at"] = int(now)
-            row["note"]["host"] = p.get("host", "local")
+            row["note"]["leased"] = True
         if p.get("fresh_title"):
             row.pop("note")
         if checkpoint := p.get("checkpoint") or state.get("checkpoint"):
@@ -3790,6 +3792,7 @@ def watch_pass(args, db, actions, errors, reads):
                 note["sending"] = True
                 save(handle, row)
                 receipt = runtime("orchestration", "send", *actor, "--to", "dispatch:" + note["to"],
+                                  *(("--type", "question") if note.get("leased") else ()),
                                   "--subject", note["subject"], "--body", note["body"],
                                   "--retry-request", note["request"])
             row.pop("note")
@@ -4138,8 +4141,9 @@ def watch_pass(args, db, actions, errors, reads):
                     actions.append({"issue": number, "dispatch": dispatch, "forwarded": prompt})
             elif (near := next((line.strip() for line in tail if NEAR_LIMIT.match(line)), None) or due.get((host, terminal))):
                 if not state.get("handoff"):
+                    request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/usage-handoff"))
                     runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch,
-                            *(("--type", "question") if leased else ()),
+                            *(("--type", "question", "--retry-request", request) if leased else ()),
                             "--subject", f"#{number}: hand off now" if number else "hand off now",
                             "--body", HANDOFF.format(why=near))
                     state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, title))
@@ -4147,7 +4151,7 @@ def watch_pass(args, db, actions, errors, reads):
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})
             elif leased:
-                if verdict != "live" or not expired(ticket, state):
+                if verdict != "live" or not expired(ticket, state, after_nudge=True):
                     continue
                 if state.get("lease_nudge"):
                     lease_attention(ticket, dispatch, terminal, state, "worker Lease expired after nudge")

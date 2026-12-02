@@ -153,6 +153,7 @@ class Roadmap(unittest.TestCase):
 
     def test_project_lease_is_available_on_the_roadmap_card(self):
         self.edit("f_lease", "--number", "1795389500")
+        self.edit("f_lease", "--clear", item="item2")
         self.warm()
         rows = self.full()["issues"]
         self.assertEqual({row["n"]: row["lease"] for row in rows}, {1: 1795389500, 2: None})

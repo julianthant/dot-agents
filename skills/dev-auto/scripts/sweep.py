@@ -300,7 +300,7 @@ def refresh_snapshot(query=None):
         # Closed issues change only when updated, so read the recent ones and rebuild the full list every ten minutes.
         closed = {i["number"]: i for i in old.get("closed", [])}
         # A few delta pages per refresh keep every refresh short; a longer list continues from its cursor next time.
-        # With no snapshot yet, the delta looks back one rebuild period and the rebuild below fills in the rest.
+        # With no snapshot yet, the delta looks back one rebuild period and rebuild_closed fills in the rest.
         read = old.get("read", now - CLOSED_FULL_SECONDS)
         delta = old.get("closed_delta") or {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(read - 120)),
                                             "cursor": None, "started": now}
@@ -311,30 +311,48 @@ def refresh_snapshot(query=None):
             if not delta["cursor"]:
                 break
         read, delta = (read, delta) if delta["cursor"] else (delta["started"], None)
-        closed_full, scan = old.get("closed_full", 0), old.get("closed_scan")
-        if scan is None and not 0 <= now - closed_full < CLOSED_FULL_SECONDS:
-            scan = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120)), "cursor": None, "rows": []}
-        try:
-            # One rebuild page per refresh. The rebuild is optional: a refused or failed page keeps its cursor for the
-            # next refresh, and this refresh still publishes.
-            page = scan and issue_page("CLOSED", cursor=scan["cursor"], query=query)
-        except (github_poller.Unavailable, OrcaError, ValueError, KeyError, OSError, subprocess.SubprocessError):
-            page = None
-        if page:
-            scan = {**scan, "cursor": page["pageInfo"]["endCursor"], "rows": scan["rows"] + page["nodes"]}
-            if not page["pageInfo"]["hasNextPage"] or len(scan["rows"]) >= CLOSED_KEPT:
-                rows = {i["number"]: i for i in scan["rows"]}
-                rows.update((n, i) for n, i in closed.items() if i["updatedAt"] >= scan["since"])
-                closed, closed_full, scan = rows, now, None
         numbers = {i["number"] for i in opened}
         closed = sorted((i for n, i in closed.items() if n not in numbers), key=lambda i: i["updatedAt"], reverse=True)
-        new = {"fetched": time.time(), "read": read, "closed_full": closed_full, "open": opened,
-               "closed": closed[:CLOSED_KEPT], **({"closed_scan": scan} if scan else {}),
+        new = {"fetched": time.time(), "read": read, "closed_full": old.get("closed_full", 0), "open": opened,
+               "closed": closed[:CLOSED_KEPT], **({"closed_scan": old["closed_scan"]} if "closed_scan" in old else {}),
                **({"closed_delta": delta} if delta else {})}
         tmp = SNAPSHOT.with_suffix(".tmp")
         tmp.write_text(json.dumps(new))
         tmp.replace(SNAPSHOT)
         return new
+
+
+def rebuild_closed(query=None):
+    """Read one page of the ten-minute closed-issue rebuild into the snapshot, after a refresh has published it.
+    The rebuild is optional: a refused or failed page keeps its cursor for the next call. Returns the new snapshot."""
+    try:
+        old = json.loads(SNAPSHOT.read_text())
+    except (OSError, ValueError):
+        return None
+    now = time.time()
+    scan = old.get("closed_scan")
+    if scan is None:
+        if 0 <= now - old.get("closed_full", 0) < CLOSED_FULL_SECONDS:
+            return None
+        scan = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120)), "cursor": None, "rows": []}
+    try:
+        page = issue_page("CLOSED", cursor=scan["cursor"], query=query)
+    except (github_poller.Unavailable, OrcaError, ValueError, KeyError, OSError, subprocess.SubprocessError):
+        return None
+    rows = scan["rows"] + page["nodes"]
+
+    def change(snap):
+        if page["pageInfo"]["hasNextPage"] and len(rows) < CLOSED_KEPT:
+            return {**snap, "closed_scan": {**scan, "cursor": page["pageInfo"]["endCursor"], "rows": rows}}
+        # Swap in the full list, keeping rows the refreshes updated since the rebuild began.
+        closed = {i["number"]: i for i in rows}
+        closed.update((i["number"], i) for i in snap["closed"] if i["updatedAt"] >= scan["since"])
+        numbers = {i["number"] for i in snap["open"]}
+        closed = sorted((i for n, i in closed.items() if n not in numbers), key=lambda i: i["updatedAt"], reverse=True)
+        return {**{k: v for k, v in snap.items() if k != "closed_scan"}, "closed": closed[:CLOSED_KEPT], "closed_full": now}
+
+    edit_snapshot(change)
+    return json.loads(SNAPSHOT.read_text())
 
 
 def edit_snapshot(change):

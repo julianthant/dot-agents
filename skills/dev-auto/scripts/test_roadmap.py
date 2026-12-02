@@ -558,8 +558,9 @@ class Roadmap(unittest.TestCase):
 
     def test_graphql_schedule_keeps_sweep_reads_fresh_for_two_hours(self):
         """schedule_graphql's jobs on the test clock at two seconds per GitHub request, 400 open and 400 closed issues,
-        an uneven spend history and, at 1,000 s, a burst of 400 recently updated closed issues. PR and Project reads run
-        between the issue refresh's pages, as the poller's threads do."""
+        an uneven spend history and, at 1,000 s, a burst of 400 recently updated closed issues. The third closed-rebuild
+        page times out after ten seconds. PR and Project reads run between the issue refresh's pages, as the poller's
+        threads do."""
         start = int(self.now)
         self.now = start
         opened = [issue(n, None) for n in range(1, 401)]
@@ -571,7 +572,7 @@ class Roadmap(unittest.TestCase):
         sweep.SNAPSHOT.write_text(json.dumps(snap))
         self.poller.samples["issues"] = github_poller.Sample(snap, start)
         self.poller.set("project", {"id": "proj", "fields": FIELDS})
-        jobs, running = [], []
+        jobs, running, rebuild = [], [], []
 
         def advance(until):
             while self.now < until:
@@ -591,6 +592,11 @@ class Roadmap(unittest.TestCase):
             connections = 0
             data = {}
             if match := re.search(r"issues\(first:(\d+)", query):
+                if options["states"] == "CLOSED" and "since" not in options:
+                    rebuild.append(options.get("endCursor"))
+                    if len(rebuild) == 3:
+                        advance(self.now + 10)
+                        raise subprocess.TimeoutExpired(argv, 10)
                 size = int(match[1])
                 rows = (agents if 'name:"dot-agents"' in query else opened if options["states"] == "OPEN" else
                         sorted((row for row in closed if row["updatedAt"] >= options.get("since", "")),
@@ -659,7 +665,24 @@ class Roadmap(unittest.TestCase):
         self.assertEqual((len(snap["open"]), len(snap["closed"])), (400, 400))
         self.assertEqual({row["updatedAt"] for row in snap["closed"]}, {stamp(start + 1000)})
         self.assertNotIn("closed_delta", snap)
+        self.assertEqual(rebuild[:4], [None, "37", "74", "74"])
         self.assertEqual(self.poller.samples["agent-issues"].data, agents)
+
+    def test_issue_refresh_publishes_before_the_optional_rebuild(self):
+        published = self.now
+        seen = []
+
+        def rebuild(query):
+            # A rebuild page that times out: the clock moves on and nothing is rebuilt.
+            seen.append(self.poller.samples["issues"].at)
+            self.now += 10
+
+        with (patch.object(sweep, "refresh_snapshot", return_value={"fetched": published, "open": [], "closed": []}),
+              patch.object(sweep, "issue_nodes", return_value=[]),
+              patch.object(sweep, "rebuild_closed", side_effect=rebuild)):
+            roadmap.poll_issues(self.poller)
+        self.assertEqual(seen, [published])
+        self.assertEqual(self.poller.samples["issues"].at, published)
 
     def test_invalidated_issue_snapshot_has_no_fresh_timestamp(self):
         sweep.stale_snapshot()

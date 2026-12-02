@@ -327,6 +327,9 @@ def poll_issues(poller):
     snap = sweep.refresh_snapshot(query_page)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
     poller.set("agent-issues", sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents")))
+    # The optional closed-issue rebuild runs only after the required reads have published.
+    if rebuilt := sweep.rebuild_closed(query_page):
+        poller.samples["issues"] = github_poller.Sample(rebuilt, rebuilt["fetched"])
 
 
 def executed_full_run(poller):

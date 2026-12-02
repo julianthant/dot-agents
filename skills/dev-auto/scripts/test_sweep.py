@@ -1007,8 +1007,10 @@ with TemporaryDirectory() as tmp:
             patch.object(sweep.time, "time", lambda: clock[0]):
         snap = sweep.refresh_snapshot()
         check.assertEqual(len(snap["open"]), 3)
-        # Two open pages, a closed delta one rebuild period back, and the first closed rebuild page.
-        check.assertEqual(calls, [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:01:20Z"), ("CLOSED", None)])
+        # Two open pages and a closed delta one rebuild period back; the closed rebuild is a separate, later step.
+        check.assertEqual(calls, [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:01:20Z")])
+        snap = sweep.rebuild_closed()
+        check.assertEqual(calls[3:], [("CLOSED", None)])
         with patch.object(sweep.github_poller, "read", return_value=snap) as shared:
             sweep.tickets(), sweep.snapshot()
             check.assertEqual([request.args for request in shared.call_args_list], [("issues",), ("issues",)])
@@ -1027,39 +1029,51 @@ with TemporaryDirectory() as tmp:
         check.assertEqual(len(calls), 12)
         clock[0] += 600
         sweep.refresh_snapshot()
-        check.assertEqual(calls[-1], ("CLOSED", None))  # ten minutes on: a full closed read again
+        sweep.rebuild_closed()
+        check.assertEqual(calls[-1], ("CLOSED", None))  # ten minutes on: a closed rebuild page again
 
-# With no snapshot, the first refresh publishes the open issues even when every optional rebuild page fails: refused
-# by the local cap, an HTTP error or a timeout. The rebuild keeps its cursor and fills the closed list later.
+# With no snapshot, the first refresh publishes the open issues before any optional rebuild page. A rebuild page that
+# is refused by the local cap, fails with an HTTP error or times out (the clock moving on) changes nothing; the next
+# call resumes from the same cursor and the closed list fills in.
 with TemporaryDirectory() as tmp:
-    closed_pages, failures = [], [sweep.github_poller.Unavailable("cap"), ValueError("HTTP 502"),
-                                  subprocess.TimeoutExpired("gh", 10)]
+    closed_pages, failures = [], {2: sweep.github_poller.Unavailable("cap"), 4: ValueError("HTTP 502"),
+                                  6: subprocess.TimeoutExpired("gh", 10)}
 
     def gh(*args):
         if "states=OPEN" in args:
             return issue_page(rows)
         if any(a.startswith("since=") for a in args):
             return issue_page([])
-        if failures:
-            raise failures.pop(0)
         closed_pages.append(args)
-        return issue_page([dict(issue_row(n, "closed"), number=1000 + n, updatedAt=f"{1000 - n}")
-                           for n in range(50 * len(closed_pages) - 50, 50 * len(closed_pages))], more=True)
+        if failure := failures.get(len(closed_pages)):
+            clock[0] += 10
+            raise failure
+        served = len(closed_pages) - sum(1 for index in failures if index < len(closed_pages))
+        return json.dumps({"data": {"repository": {"issues": {"nodes": [
+            dict(issue_row(n, "closed"), number=1000 + n, updatedAt=f"{1000 - n}") for n in range(50 * served - 50, 50 * served)],
+            "pageInfo": {"hasNextPage": True, "endCursor": str(served)}}}}})
 
     clock = [1_795_400_000]
     with patch.object(sweep, "SNAPSHOT", Path(tmp) / "issues.json"), patch.object(sweep, "command", gh), \
             patch.object(sweep.time, "time", lambda: clock[0]):
-        for _ in range(3):
+        snap = sweep.refresh_snapshot()
+        check.assertEqual((snap["fetched"], len(snap["open"]), snap["closed"]), (clock[0], 3, []))
+        while True:
             clock[0] += 45
-            snap = sweep.refresh_snapshot()
-            check.assertEqual((snap["fetched"], len(snap["open"]), snap["closed"]), (clock[0], 3, []))
-            check.assertEqual(snap["closed_scan"]["cursor"], None)
-        while "closed_scan" in snap:
-            clock[0] += 45
-            snap = sweep.refresh_snapshot()
-        check.assertEqual((len(snap["closed"]), len(closed_pages), snap["closed_full"]), (400, 8, clock[0]))
-        check.assertNotIn("endCursor=c", closed_pages[0])
-        check.assertTrue(all("endCursor=c" in page for page in closed_pages[1:]))
+            published = clock[0]
+            check.assertEqual(sweep.refresh_snapshot()["fetched"], published)
+            before = json.loads(sweep.SNAPSHOT.read_text())
+            rebuilt = sweep.rebuild_closed()
+            if len(closed_pages) in failures:
+                check.assertIsNone(rebuilt)
+                check.assertEqual(json.loads(sweep.SNAPSHOT.read_text()), before)
+            elif "closed_scan" not in rebuilt:
+                break
+        check.assertEqual((len(rebuilt["closed"]), len(closed_pages)), (400, 11))
+        # Each failed page is asked for again with the same cursor.
+        cursors = [next((a for a in page if a.startswith("endCursor=")), None) for page in closed_pages]
+        check.assertEqual(cursors[:7], [None, "endCursor=1", "endCursor=1", "endCursor=2", "endCursor=2",
+                                        "endCursor=3", "endCursor=3"])
 
 # The ten-minute closed rebuild reads one page per refresh and swaps in at its end, keeping rows updated meanwhile.
 with TemporaryDirectory() as tmp:
@@ -1086,7 +1100,8 @@ with TemporaryDirectory() as tmp:
                                               "open": [], "closed": old}))
         for refresh in range(3):
             clock[0] += 45
-            snap = sweep.refresh_snapshot()
+            sweep.refresh_snapshot()
+            snap = sweep.rebuild_closed()
             check.assertEqual(requests[-2:], [("CLOSED", True, 0), ("CLOSED", False, refresh)])
             if refresh < 2:
                 check.assertEqual([(i["number"], i["title"]) for i in snap["closed"]], [(1, "before")])
@@ -1096,6 +1111,7 @@ with TemporaryDirectory() as tmp:
                           [(1, "edited")] + [(n, "old") for n in range(2, 10)])
         clock[0] += 45
         sweep.refresh_snapshot()
+        check.assertIsNone(sweep.rebuild_closed())  # not due again for ten minutes
         check.assertEqual(requests[-1], ("CLOSED", True, 0))
 
 # Bug 8: the roadmap moved here renders a recorded snapshot exactly as the live script did for the same GitHub

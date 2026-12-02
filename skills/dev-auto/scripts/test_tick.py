@@ -956,7 +956,7 @@ for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dr
         if state == "legacy":
             del held["admitted"]
 
-        def scan_claim(path, items, repo, emit, host, counts):
+        def scan_claim(path, items, repo, emit, host, counts=None):
             if host == "Juzzark-WSL" and state == "remote unavailable":
                 raise OSError("offline")
             for t in items:

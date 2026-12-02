@@ -19,7 +19,7 @@ def harness(tmp):
     """Drive signal_tick and full_run_tick the way the sweep does, against fake GitHub and seat."""
     root = Path(tmp)
     state = argparse.Namespace(attempts={}, starts=[], detail_reads=[], fail=None, dispatched="", tasks=[],
-                               lookups=[], malformed_reply=None,
+                               lookups=[], start_stamps=[], signal_log=[], malformed_reply=None,
                                opts=argparse.Namespace(anchor="term_anchor", run="run_fleet"))
 
     def read(source, **query):
@@ -45,6 +45,7 @@ def harness(tmp):
 
     def start(cfg, role, issue, host, route, **kw):
         state.starts.append(dict(role=role, issue=issue, host=host, route=route, **kw))
+        state.start_stamps.append(state.pending())
         assert kw.get("retry_request") is None
         if state.fail:
             error, state.fail = state.fail, None
@@ -57,6 +58,7 @@ def harness(tmp):
 
     def tick_once(now, dispatched=""):
         state.dispatched = dispatched
+        output = io.StringIO()
         with (patch.object(tick, "FULL_RUN_STAMP", root / "full-run.json"),
               patch.object(tick.fleet_seat, "HOLDS", root / "holds.json"),
               patch.object(tick.github_poller, "read", side_effect=read), patch.object(tick, "command", command),
@@ -64,12 +66,14 @@ def harness(tmp):
               patch.object(tick, "supervisor", return_value=(["--from", "term_anchor", "--run", "run_fleet"], "run_fleet")),
               patch.object(tick.fleet_seat, "start", side_effect=start),
               patch.object(tick.fleet_seat.account_usage, "load_config", return_value={}),
-              redirect_stdout(io.StringIO())):
+              redirect_stdout(output)):
             try:
                 tick.signal_tick(state.opts, root / "hr-relay")
             except tick.OrcaError:
                 pass  # scheduled_tick logs a failed step and runs the next one
             tick.full_run_tick(now + 100_000)  # well past the zero "last dispatch" of an empty stamp
+        state.signal_log.extend(json.loads(line.partition(" ")[2])
+                                for line in output.getvalue().splitlines() if line.startswith("signal "))
 
     state.tick, state.root = tick_once, root
     state.pending = lambda: json.loads((root / "full-run.json").read_text()).get("pending", [])
@@ -145,7 +149,8 @@ with TemporaryDirectory() as tmp:
     h.attempts[401] = {1: attempt("completed", "failure")}
     h.fail = "lost"
     h.tick(SWEEP)
-    assert h.tasks == ["signal 401 attempt 1"] and h.pending() == [{"run": 401, "starting": True}]
+    assert h.tasks == ["signal 401 attempt 1"]
+    assert h.pending() == [{"run": 401, "starting": True, "task_title": h.tasks[0]}]
     h.tick(2 * SWEEP)
     h.tick(3 * SWEEP)
     assert len(h.starts) == 1 and h.pending() == []
@@ -198,6 +203,9 @@ class SignalStartRecovery(TestCase):
                 h.tick(2 * SWEEP)
                 self.assertEqual(len(h.lookups), 1)
                 self.assertEqual(len(h.starts), 2)
+                self.assertEqual(h.start_stamps, [[{
+                    "run": 701, "starting": True, "task_title": "signal 701 attempt 1",
+                }]] * 2)
                 self.assertEqual(h.pending(), [])
 
     def test_ambiguous_start_waits_for_its_task(self):
@@ -217,7 +225,8 @@ class SignalStartRecovery(TestCase):
             self.assertEqual(h.pending(), [])
 
     def test_malformed_task_list_keeps_later_runs_moving(self):
-        for reply in ({"tasks": None}, {"tasks": [None]}, {"tasks": [{}]}, {"tasks": {}}, []):
+        for reply in ({"tasks": None}, {"tasks": [None]}, {"tasks": [{}]}, {"tasks": {}}, [],
+                      {"tasks": [], "truncated": True}):
             with self.subTest(reply=reply), TemporaryDirectory() as tmp:
                 h = harness(tmp)
                 h.tick(0, dispatched=URL.format(703))
@@ -230,6 +239,21 @@ class SignalStartRecovery(TestCase):
                 self.assertEqual(len(h.starts), 2)
                 self.assertIn("704 attempt 1", spec_of(h.starts[-1]))
                 self.assertEqual([entry["run"] for entry in h.pending()], [703])
+                self.assertIn({"run": 703, "reason": "malformed or incomplete signal task-list reply"}, h.signal_log)
+
+    def test_reconciliation_uses_the_saved_title(self):
+        with TemporaryDirectory() as tmp:
+            h = harness(tmp)
+            h.tick(0, dispatched=URL.format(705))
+            path = h.root / "full-run.json"
+            stamp = json.loads(path.read_text())
+            stamp["pending"][0].update(starting=True, task_title="previous signal task title")
+            path.write_text(json.dumps(stamp))
+            h.tasks.append("previous signal task title")
+            h.tick(SWEEP)
+            self.assertEqual(h.starts, [])
+            self.assertEqual(h.detail_reads, [])
+            self.assertEqual(h.pending(), [])
 
 
 if not TextTestRunner().run(defaultTestLoader.loadTestsFromTestCase(SignalStartRecovery)).wasSuccessful():

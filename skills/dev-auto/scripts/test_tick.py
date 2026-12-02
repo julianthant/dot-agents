@@ -2223,7 +2223,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
                   released_projection=False, release_race=False,
                   release_unknown=False, ticks=1, card_fails=False, send_lost=False, rewritten=False, pre_upgrade=None,
                   rollback=False, remote_worker=False, request_ids=False, pilot_liveness=None,
-                  claim_failure=None, comment_lost=False, legacy_claim=False, worker_revived=False):
+                  claim_failure=None, comment_lost=False, legacy_claim=False, worker_revived=False, pilot_settled=False):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -2253,7 +2253,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
                                                 ("ctx_review", "term_reviewer", True),
                                                 ("ctx_initial", "term_coder", False))]
     if pilot_liveness:
-        if pilot_liveness == "exited":
+        if pilot_liveness == "exited" and not pilot_settled:
             workers[0]["dispatchStatus"] = "dispatched"
         workers[0]["projection"]["liveness"] = {"verdict": pilot_liveness}
         workers[1]["terminalState"] = "released"
@@ -2376,7 +2376,7 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
             assert args[3] == "ctx_merge" and pilot_liveness == "exited" and not worker_revived
             return {"dispatchId": args[3], "processAction": "closed_agent_terminal"}
         if args[:2] == ("orchestration", "worker-release"):
-            assert not (pilot_liveness and args[3] == "ctx_merge")
+            assert not (pilot_liveness and not pilot_settled and args[3] == "ctx_merge")
             if release_uncertain and args[3] == "ctx_review":
                 # Orca stamps every refused call with a fresh request id (#1066: 156 notices for one state).
                 return {"state": "release_pending",
@@ -2465,8 +2465,10 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
         return
     if pilot_liveness:
         assert not present and not local_ref
-        assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == ["ctx_merge"]
-        assert [event[3] for event in events if event[:2] == REL] == ["ctx_initial"]
+        assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == (
+            [] if pilot_settled else ["ctx_merge"])
+        assert [event[3] for event in events if event[:2] == REL] == (
+            ["ctx_merge", "ctx_initial"] if pilot_settled else ["ctx_initial"])
         edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
         blocked = [("stage", "--single-select-option-id", "needs")]
         if claim_failure == "race":
@@ -2526,6 +2528,8 @@ def close_fixture(tmp, *, merged=True, dirty=False, refused=False, release_uncer
 
 for scenario in ({"pilot_liveness": "live"}, {"pilot_liveness": "unverifiable"}, {"pilot_liveness": "exited"},
                  {"pilot_liveness": "exited", "worker_revived": True},
+                 {"pilot_liveness": "exited", "pilot_settled": True},
+                 {"pilot_liveness": "exited", "pilot_settled": True, "worker_revived": True},
                  {"pilot_liveness": "exited", "claim_failure": "retry", "ticks": 2},
                  {"pilot_liveness": "exited", "claim_failure": "race", "ticks": 2},
                  {"pilot_liveness": "exited", "comment_lost": True, "ticks": 2},

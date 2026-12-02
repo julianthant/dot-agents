@@ -2704,7 +2704,7 @@ def close_cards(repo, issue):
     for source, rows in sources.items():
         for ticket in tickets(rows=[row for row in rows if not issue or row["number"] == issue]):
             pilot = bool(WORKER_DRIVE.search(ticket["body"]))
-            if (not ticket["research"] and ticket["branch"] and (source == "dot-agents" or ticket["repo"] == repo)
+            if (not ticket["research"] and (source == "dot-agents" or ticket["repo"] == repo)
                     and ticket["item"] and (pilot or ticket["agent"] or ticket["stage"])):
                 yield ticket, source, pilot
 
@@ -2788,7 +2788,7 @@ def note_swept_close(repo, number):
         command("gh", "issue", "comment", number, "-R", slug, "--body", marker)
 
 
-def release_close_workers(workers, workspace, run, paths, *, exited=None):
+def release_close_workers(workers, workspace, run, paths, *, proofs=None):
     import seat as pick
     releases, errors = [], []
     for worker in workers:
@@ -2799,7 +2799,8 @@ def release_close_workers(workers, workspace, run, paths, *, exited=None):
                 # No release to send. The terminal inventory below still fences hold and worktree cleanup.
                 releases.append((worker, terminal, {"state": "already_released"}))
                 continue
-            show = (exited or {}).get(dispatch) or inspect_worker(dispatch)
+            proof = (proofs or {}).get(dispatch)
+            show = proof or inspect_worker(dispatch)
             attempt, receipt = show["dispatch"], show.get("worker") or {}
             if (attempt["id"] != dispatch or attempt["runId"] != run or attempt["taskId"] != worker["taskId"]
                     or attempt["status"] != worker["dispatchStatus"]):
@@ -2815,7 +2816,7 @@ def release_close_workers(workers, workspace, run, paths, *, exited=None):
             if any(e.get("kind") == "terminal" and e.get("role") == "agent" for e in receipt.get("effects", ())):
                 if start_identity(receipt) != (dispatch, terminal):
                     raise OrcaError("Dispatch terminal changed")
-            if exited is not None and dispatch in exited:
+            if proof and attempt["status"] == "dispatched":
                 stop = runtime("orchestration", "worker-stop", "--dispatch", dispatch, "--full")
                 if stop.get("dispatchId") != dispatch:
                     raise OrcaError("Dispatch stop unconfirmed")
@@ -2957,7 +2958,8 @@ def close_tick(args, db):
             continue
         edit = ("gh", "project", "item-edit", "--project-id", project, "--id", item, "--field-id")
         try:
-            if ((not workers and not (saved and claim and not tree)) or len(matching) > 1 or (saved and workspace != saved[0])
+            if ((not workers and not (saved and claim and not tree)) or not branch or len(matching) > 1
+                    or (saved and workspace != saved[0])
                     or (recorded_path and workspace.partition("::")[2] != recorded_path)):
                 raise OrcaError("no unique ticket worktree and worker inventory in this Run")
             merged_prs = verify_closed(issue_repo, number, item, pilot)
@@ -2976,12 +2978,13 @@ def close_tick(args, db):
                 raise OrcaError("invalid merged PR head")
             claim_sha = claim[0] if claim else close_claim_sha(run, workers, issue_repo, number, pilot)
             if pilot and workers:
-                exited = {w["dispatchId"]: inspect_worker(w["dispatchId"]) for w in workers
-                          if w["dispatchStatus"] == "dispatched"}
-                if any(not worker_exited(show) or show["dispatch"]["status"] != "dispatched"
-                       for show in exited.values()):
+                proofs = {w["dispatchId"]: inspect_worker(w["dispatchId"]) for w in workers
+                          if (w["agentTerminalHandle"] or w["dispatchStatus"] == "dispatched")
+                          and not released_worker(w)
+                          and (w.get("resource") or {}).get("ownerDispatchId") in (None, w["dispatchId"])}
+                if any(not worker_exited(show) for show in proofs.values()):
                     continue
-                release_close_workers(workers, workspace, run, paths, exited=exited)
+                release_close_workers(workers, workspace, run, paths, proofs=proofs)
             with db:
                 db.execute("INSERT OR IGNORE INTO closing VALUES (?,?,?)", (*key, workspace))
                 db.execute("INSERT OR IGNORE INTO close_claim VALUES (?,?,?)", (*key, claim_sha))

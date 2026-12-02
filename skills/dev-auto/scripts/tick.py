@@ -3320,11 +3320,12 @@ def watch_pass(args, db, actions, errors, reads):
             lease = max(lease, state.get("lease_nudge", 0))
         return now - max(lease, state.get("started_at", 0)) > LEASE_SECONDS
 
-    def unverifiable_missing(w, show):
+    def unverifiable_terminal_present(w, show):
         if watch_liveness(show) != "unverifiable":
-            return False
+            return None
         handle = watch_terminal(w, show)
-        return bool(handle and handle.startswith("term_") and handle not in fleet_seat.live_handles(worker_host(w)))
+        if handle and handle.startswith("term_"):
+            return handle in fleet_seat.live_handles(worker_host(w))
 
     def task_attempt(task_id, host):
         args = ("orchestration", "dispatch-show", "--task", task_id, "--full")
@@ -3340,13 +3341,13 @@ def watch_pass(args, db, actions, errors, reads):
             raise OrcaError("worker is no longer the current attempt of its Task")
 
     def current_watch(w, original, ticket):
-        fresh = watch_show(w, ticket["repo"])
+        fresh = watch_show(w, ticket["repo"] if ticket else "hr-relay")
         attempt, prior = fresh["dispatch"], original["dispatch"]
-        resource = fresh.get("terminalResource") or ((fresh.get("projection") or {}).get("resource") or {})
+        resources = (fresh.get("terminalResource"), (fresh.get("projection") or {}).get("resource"))
         if (any(attempt.get(key) != prior.get(key) for key in ("status", "lastFailure"))
                 or watch_terminal(w, fresh) != watch_terminal(w, original)
                 or (fresh.get("worker") or {}).get("worktreeId") != (original.get("worker") or {}).get("worktreeId")
-                or resource.get("ownerDispatchId") not in (None, w["dispatchId"])):
+                or any((resource or {}).get("ownerDispatchId") not in (None, w["dispatchId"]) for resource in resources)):
             raise OrcaError("Dispatch evidence changed before watch action")
         require_task_owner(w, (attempt["status"],))
         return fresh
@@ -3356,7 +3357,7 @@ def watch_pass(args, db, actions, errors, reads):
             return
         fresh = current_watch(w, show, ticket)
         if reason == "worker liveness unverifiable":
-            if watch_liveness(fresh) != "unverifiable" or unverifiable_missing(w, fresh):
+            if unverifiable_terminal_present(w, fresh) is not True:
                 return
         elif watch_liveness(fresh) != "live":
             return
@@ -3496,7 +3497,7 @@ def watch_pass(args, db, actions, errors, reads):
 
         def restart_evidence():
             fresh = current_watch(w, show, ticket)
-            missing = crash and unverifiable_missing(w, fresh)
+            missing = crash and unverifiable_terminal_present(w, fresh) is False
             if crash:
                 if watch_liveness(fresh) != "exited" and not missing:
                     raise OrcaError("worker is no longer exited or missing")
@@ -3537,6 +3538,7 @@ def watch_pass(args, db, actions, errors, reads):
             checkpoint = {"task": task_id, "head": head}
             if checkpoint == state.get("checkpoint"):
                 if state.get("checkpoint_blocked") != dispatch:
+                    current_watch(w, show, ticket)
                     escalate(number, "checkpoint restart limit",
                              f"Dispatch {dispatch} reported another checkpoint at {head[:12]}. "
                              f"Inspect its handoff: {report['reportPath']}.")
@@ -3552,6 +3554,8 @@ def watch_pass(args, db, actions, errors, reads):
             if state.get("escalated") != "account":
                 if leased:
                     restart_evidence()
+                else:
+                    current_watch(w, show, ticket)
                 escalate(number, "limit account unknown", f"Dispatch {dispatch} must restart ({why}), but no hold "
                          "records its account, so another account cannot be proven. It was left running.")
                 stage(ticket, "Needs you")
@@ -3582,6 +3586,7 @@ def watch_pass(args, db, actions, errors, reads):
                 fleet_seat.comment_once(command, repo, number,
                                         f"Needs you. The {role} stopped again at branch HEAD `{head}`.",
                                         f"lease-restart/{repo}/{number}/{role}/{head}")
+                require_task_owner(w, (show["dispatch"]["status"],))
                 stage(ticket, "Needs you")
                 actions.append({"issue": number, "dispatch": dispatch, "reported": "restart limit"})
                 return
@@ -3643,7 +3648,7 @@ def watch_pass(args, db, actions, errors, reads):
                         else original_spec + "\n\n" + note)
 
         def prepare(account, selected, reason):
-            fresh, missing = restart_evidence() if leased else (watch_show(w), False)
+            fresh, missing = restart_evidence() if leased else (current_watch(w, show, ticket), False)
             attempt = fresh["dispatch"]
             original = show["dispatch"]
             owner = ((fresh.get("projection") or {}).get("resource") or {}).get("ownerDispatchId")
@@ -3672,16 +3677,17 @@ def watch_pass(args, db, actions, errors, reads):
                     remote_tree_settings(host, Path(checkout["path"]), checkout, selected)
                 if leased:
                     _, missing = restart_evidence()
+                else:
+                    current_watch(w, show, ticket)
             if show["dispatch"]["status"] == "dispatched":
                 # A vanished terminal cannot be closed, but its Dispatch still has to be fenced.
                 verb = "worker-abandon" if missing else "worker-stop"
                 stop = watch_host_call(host if missing else "local", "orchestration", verb, "--dispatch", dispatch, "--full")
-                if leased:
-                    if (stop.get("dispatchId") != dispatch or stop.get("state") not in ("stopped", "abandoned")
-                            or stop.get("alreadySettled") is not False
-                            or (stop.get("stale") is not False if missing else stop.get("stale"))):
-                        raise OrcaError("worker Dispatch was not fenced by this watch attempt")
-                    require_task_owner(w, ("failed",))
+                if (stop.get("dispatchId"), stop.get("state"), stop.get("alreadySettled")) != (
+                        dispatch, "abandoned" if missing else "stopped", False
+                ) or stop.get("stale", None if missing else False) is not False:
+                    raise OrcaError("worker Dispatch was not fenced by this watch attempt")
+                require_task_owner(w, ("failed",))
                 actions.append({"issue": number, "stopped": dispatch, "process": stop.get("processAction")})
             state["pending"].update(starting=True, dispatch=dispatch, task=task_id, number=number, title=title,
                                     worktree=show["worker"]["worktreeId"], route=selected, account=account["id"],
@@ -3712,6 +3718,8 @@ def watch_pass(args, db, actions, errors, reads):
             if usage and ticket:
                 if leased:
                     restart_evidence()
+                else:
+                    current_watch(w, show, ticket)
                 seat_wait(ticket, role, e.reasons, lambda: (actor, run), now)
             return
         except (fleet_seat.ClaimTaken, subprocess.SubprocessError) as e:
@@ -4159,7 +4167,7 @@ def watch_pass(args, db, actions, errors, reads):
             if leased and pending and not pending.get("starting") and pending["crash"]:
                 # The attempt can recover while the picker waits for a seat.
                 state.pop("pending")
-                if not expired(ticket, state) or not (exited or unverifiable_missing(w, show)):
+                if not expired(ticket, state) or not (exited or unverifiable_terminal_present(w, show) is False):
                     state.pop("fresh_task", None)
                 save(terminal, state)
                 pending = None
@@ -4192,9 +4200,10 @@ def watch_pass(args, db, actions, errors, reads):
             if leased and (exited or verdict == "unverifiable"):
                 if not expired(ticket, state):
                     continue
-                if exited or unverifiable_missing(w, show):
+                present = unverifiable_terminal_present(w, show)
+                if exited or present is False:
                     restart(w, show, state, "its agent exited" if exited else "its terminal is missing", True)
-                else:
+                elif present:
                     lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
                 continue
             if leased and not live:
@@ -4203,6 +4212,8 @@ def watch_pass(args, db, actions, errors, reads):
                 if not state.get("relaunched"):
                     restart(w, show, state, "its agent exited", True)
                 elif not state.get("escalated"):
+                    if not worker_exited(current_watch(w, show, ticket)):
+                        continue
                     escalate(number, "worker crashed again", f"Dispatch {dispatch} exited after its relaunch.")
                     stage(ticket, "Needs you")
                     state["escalated"] = "crash"
@@ -4238,14 +4249,13 @@ def watch_pass(args, db, actions, errors, reads):
             elif prompt:
                 key = json.dumps(prompt, ensure_ascii=False, sort_keys=True)
                 if state.get("prompt") != key:
-                    if leased:
-                        fresh = current_watch(w, show, ticket)
-                        fresh_wait = (fresh.get("observation") or {}).get("agentWait") or (fresh.get("terminal") or {}).get("agentWait")
-                        if wait and fresh_wait != wait:
-                            continue
-                        if not wait and codex_prompt(watch_host_call(
-                                host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]) != hooks:
-                            continue
+                    fresh = current_watch(w, show, ticket)
+                    fresh_wait = (fresh.get("observation") or {}).get("agentWait") or (fresh.get("terminal") or {}).get("agentWait")
+                    if wait and fresh_wait != wait:
+                        continue
+                    if not wait and codex_prompt(watch_host_call(
+                            host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]) != hooks:
+                        continue
                     escalate(number, "permission prompt", f"Dispatch {dispatch} is waiting on: {key}")
                     state.setdefault("prompt_stage", phase(ticket, state, title))
                     stage(ticket, "Needs you")

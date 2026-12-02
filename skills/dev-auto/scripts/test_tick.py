@@ -2873,7 +2873,7 @@ class Fleet:
             return {"worktree": {"id": "repo::/wt", "path": str(self.tmp), "branch": "task/test/work"}}
         if verb == ("orchestration", "dispatch-show") and args[3] == "task_follow":
             current = "ctx_follow_retry" if self.follow_retried else "ctx_follow"
-            return {"dispatch": {"id": current, "status": "dispatched", "taskId": None, "assigneeHandle": None}}
+            return {"dispatch": {"id": current, "status": self.follow_status, "taskId": None, "assigneeHandle": None}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_follow_retry":
             return {"dispatch": {"id": "ctx_follow_retry", "runId": "run", "taskId": "task_follow",
                                  "retryOfDispatchId": "ctx_follow", "followUpOf": None},
@@ -2916,13 +2916,15 @@ class Fleet:
             return {"terminal": {"handle": self.terminal, "tail": self.screen, "source": "screen"}}
         if verb == ("orchestration", "worker-stop") and args[3] == "ctx_follow":
             self.follow_status = "failed"
-            return {"dispatchId": "ctx_follow", "processAction": "closed_agent_terminal"}
+            return {"dispatchId": "ctx_follow", "state": "stopped", "alreadySettled": False,
+                    "processAction": "closed_agent_terminal"}
         if verb in (("orchestration", "worker-stop"), ("orchestration", "worker-abandon")):
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
                 raise tick.OrcaError("timed out")
-            return {"dispatchId": self.dispatch, "state": "stopped", "alreadySettled": False, "stale": False,
+            return {"dispatchId": self.dispatch, "state": "abandoned" if verb[1] == "worker-abandon" else "stopped",
+                    "alreadySettled": False, "stale": False,
                     "processAction": "none" if verb[1] == "worker-abandon" else "closed_agent_terminal"}
         if verb == ACCOUNT_SELECT:
             if self.select_error and args[-1] == "coord":

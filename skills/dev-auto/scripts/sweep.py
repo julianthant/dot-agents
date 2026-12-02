@@ -298,30 +298,27 @@ def refresh_snapshot(query=None):
         now = time.time()
         opened = issue_nodes("OPEN", query=query)
         # Closed issues change only when updated, so read the recent ones and rebuild the full list every ten minutes.
-        first = "closed_full" not in old
-        closed = {} if first else {i["number"]: i for i in old.get("closed", [])}
-        delta = None
-        if first:
-            closed.update((i["number"], i) for i in issue_nodes("CLOSED", None, CLOSED_KEPT, query=query))
-            read = now
-        else:
-            # A few delta pages per refresh keep every refresh short; a longer list continues from its cursor next time.
-            delta = old.get("closed_delta") or {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old["read"] - 120)),
-                                                "cursor": None, "started": now}
-            for _ in range(CLOSED_DELTA_PAGES):
-                page = issue_page("CLOSED", delta["since"], delta["cursor"], query=query)
-                closed.update((i["number"], i) for i in page["nodes"])
-                delta = {**delta, "cursor": page["pageInfo"]["endCursor"] if page["pageInfo"]["hasNextPage"] else None}
-                if not delta["cursor"]:
-                    break
-            read, delta = (old["read"], delta) if delta["cursor"] else (delta["started"], None)
-        closed_full, scan = now if first else old["closed_full"], old.get("closed_scan")
+        closed = {i["number"]: i for i in old.get("closed", [])}
+        # A few delta pages per refresh keep every refresh short; a longer list continues from its cursor next time.
+        # With no snapshot yet, the delta looks back one rebuild period and the rebuild below fills in the rest.
+        read = old.get("read", now - CLOSED_FULL_SECONDS)
+        delta = old.get("closed_delta") or {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(read - 120)),
+                                            "cursor": None, "started": now}
+        for _ in range(CLOSED_DELTA_PAGES):
+            page = issue_page("CLOSED", delta["since"], delta["cursor"], query=query)
+            closed.update((i["number"], i) for i in page["nodes"])
+            delta = {**delta, "cursor": page["pageInfo"]["endCursor"] if page["pageInfo"]["hasNextPage"] else None}
+            if not delta["cursor"]:
+                break
+        read, delta = (read, delta) if delta["cursor"] else (delta["started"], None)
+        closed_full, scan = old.get("closed_full", 0), old.get("closed_scan")
         if scan is None and not 0 <= now - closed_full < CLOSED_FULL_SECONDS:
             scan = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120)), "cursor": None, "rows": []}
         try:
-            # One rebuild page per refresh; the rebuild is optional, so a refused page waits for the next refresh.
+            # One rebuild page per refresh. The rebuild is optional: a refused or failed page keeps its cursor for the
+            # next refresh, and this refresh still publishes.
             page = scan and issue_page("CLOSED", cursor=scan["cursor"], query=query)
-        except github_poller.Unavailable:
+        except (github_poller.Unavailable, OrcaError, ValueError, KeyError, OSError, subprocess.SubprocessError):
             page = None
         if page:
             scan = {**scan, "cursor": page["pageInfo"]["endCursor"], "rows": scan["rows"] + page["nodes"]}

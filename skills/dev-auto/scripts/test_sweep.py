@@ -1007,40 +1007,59 @@ with TemporaryDirectory() as tmp:
             patch.object(sweep.time, "time", lambda: clock[0]):
         snap = sweep.refresh_snapshot()
         check.assertEqual(len(snap["open"]), 3)
-        check.assertEqual(calls, [("OPEN", None), ("OPEN", None), ("CLOSED", None)])  # two open pages, one full closed read
+        # Two open pages, a closed delta one rebuild period back, and the first closed rebuild page.
+        check.assertEqual(calls, [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:01:20Z"), ("CLOSED", None)])
         with patch.object(sweep.github_poller, "read", return_value=snap) as shared:
             sweep.tickets(), sweep.snapshot()
             check.assertEqual([request.args for request in shared.call_args_list], [("issues",), ("issues",)])
-        check.assertEqual(len(calls), 3)
+        check.assertEqual(len(calls), 4)
         clock[0] += 61
         snap = sweep.refresh_snapshot()
-        check.assertEqual(calls[3:], [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:11:20Z")])
+        check.assertEqual(calls[4:], [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:11:20Z")])
         # An edited closed issue is replaced; one still open is never listed as closed.
         check.assertEqual([(i["number"], i["title"]) for i in snap["closed"]], [(2, "c / 2"), (1, "edited")])
         sweep.stale_snapshot()
         sweep.refresh_snapshot()
-        check.assertEqual(calls[6:], [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:12:21Z")])
+        check.assertEqual(calls[7:], [("OPEN", None), ("OPEN", None), ("CLOSED", "since=2026-11-23T02:12:21Z")])
         with patch.object(sweep, "SNAPSHOT", Path(tmp) / "missing" / "issues.json"):
             sweep.stale_snapshot()  # no snapshot yet (nor its directory): nothing to mark
         sweep.tickets(fresh=True)  # fill's refresh before side effects never uses a cached read
-        check.assertEqual(len(calls), 11)
+        check.assertEqual(len(calls), 12)
         clock[0] += 600
         sweep.refresh_snapshot()
         check.assertEqual(calls[-1], ("CLOSED", None))  # ten minutes on: a full closed read again
 
+# With no snapshot, the first refresh publishes the open issues even when every optional rebuild page fails: refused
+# by the local cap, an HTTP error or a timeout. The rebuild keeps its cursor and fills the closed list later.
 with TemporaryDirectory() as tmp:
-    closed_pages = []
+    closed_pages, failures = [], [sweep.github_poller.Unavailable("cap"), ValueError("HTTP 502"),
+                                  subprocess.TimeoutExpired("gh", 10)]
 
     def gh(*args):
         if "states=OPEN" in args:
+            return issue_page(rows)
+        if any(a.startswith("since=") for a in args):
             return issue_page([])
+        if failures:
+            raise failures.pop(0)
         closed_pages.append(args)
-        return issue_page([dict(issue_row(n, "closed"), updatedAt=f"{1000 - n}")
+        return issue_page([dict(issue_row(n, "closed"), number=1000 + n, updatedAt=f"{1000 - n}")
                            for n in range(50 * len(closed_pages) - 50, 50 * len(closed_pages))], more=True)
 
-    with patch.object(sweep, "SNAPSHOT", Path(tmp) / "issues.json"), patch.object(sweep, "command", gh):
-        check.assertEqual(len(sweep.refresh_snapshot()["closed"]), 400)
-        check.assertEqual(len(closed_pages), 8)
+    clock = [1_795_400_000]
+    with patch.object(sweep, "SNAPSHOT", Path(tmp) / "issues.json"), patch.object(sweep, "command", gh), \
+            patch.object(sweep.time, "time", lambda: clock[0]):
+        for _ in range(3):
+            clock[0] += 45
+            snap = sweep.refresh_snapshot()
+            check.assertEqual((snap["fetched"], len(snap["open"]), snap["closed"]), (clock[0], 3, []))
+            check.assertEqual(snap["closed_scan"]["cursor"], None)
+        while "closed_scan" in snap:
+            clock[0] += 45
+            snap = sweep.refresh_snapshot()
+        check.assertEqual((len(snap["closed"]), len(closed_pages), snap["closed_full"]), (400, 8, clock[0]))
+        check.assertNotIn("endCursor=c", closed_pages[0])
+        check.assertTrue(all("endCursor=c" in page for page in closed_pages[1:]))
 
 # The ten-minute closed rebuild reads one page per refresh and swaps in at its end, keeping rows updated meanwhile.
 with TemporaryDirectory() as tmp:
@@ -1163,6 +1182,8 @@ with TemporaryDirectory() as tmp:
           patch.object(sweep, "SNAPSHOT", root / "issues.json"),
           patch.object(sweep, "PROJECT_CACHE", root / "project.json"),
           patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: RM_OPEN if state == "OPEN" else RM_CLOSED),
+          patch.object(sweep, "issue_page", side_effect=lambda state, since=None, *_, **kw: {
+              "nodes": [] if since else RM_CLOSED, "pageInfo": {"hasNextPage": False, "endCursor": None}}),
           patch.object(roadmap, "github_query", lambda _: rm_answer(["api", "graphql"])["data"]),
           patch.object(poller.rest, "poll", lambda url, _: (
               200, None, json.dumps({"total_count": 7} if url.startswith("search/issues?")

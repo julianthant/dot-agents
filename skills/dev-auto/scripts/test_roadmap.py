@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from importlib.machinery import SourceFileLoader
@@ -11,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -137,7 +138,8 @@ class Roadmap(unittest.TestCase):
         self.poller.set("heads", roadmap.branch_heads())
         self.poller.set("prs", roadmap.pull_requests())
         opened = json.loads(sweep.SNAPSHOT.read_text())["open"]
-        with patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: opened if state == "OPEN" else []):
+        with (patch.object(sweep, "issue_nodes", side_effect=lambda state, *_, **kw: opened if state == "OPEN" else []),
+              patch.object(sweep, "issue_page", return_value={"nodes": [], "pageInfo": {"hasNextPage": False}})):
             roadmap.poll_issues(self.poller)
 
     def full(self):
@@ -553,6 +555,184 @@ class Roadmap(unittest.TestCase):
         self.assertEqual((len(sent), graphql.budget()["pointsLastHour"], graphql.budget()["limitedUntil"]), (2, 8, 200))
         now = 200
         self.assertEqual(graphql.slowdown(), 1)
+
+    def test_graphql_schedule_keeps_sweep_reads_fresh_for_two_hours(self):
+        """schedule_graphql's jobs on the test clock at two seconds per GitHub request, 400 open and 400 closed issues,
+        an uneven spend history and, at 1,000 s, a burst of 400 recently updated closed issues. The third closed-rebuild
+        page times out after ten seconds. PR and Project reads run between the issue refresh's pages, as the poller's
+        threads do."""
+        start = int(self.now)
+        self.now = start
+        opened = [issue(n, None) for n in range(1, 401)]
+        closed = [dict(issue(n, None), state="CLOSED") for n in range(401, 801)]
+        agents = [issue(1, "Coding")]
+        stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        # The closed rebuild is due at once, while the burst still fills the window.
+        snap = {"fetched": start, "read": start, "closed_full": start - 600, "open": opened, "closed": closed}
+        sweep.SNAPSHOT.write_text(json.dumps(snap))
+        self.poller.samples["issues"] = github_poller.Sample(snap, start)
+        self.poller.set("project", {"id": "proj", "fields": FIELDS})
+        jobs, running, rebuild = [], [], []
+
+        def advance(until):
+            while self.now < until:
+                self.now += 1
+                if self.now == start + 1000:
+                    for row in closed:
+                        row["updatedAt"] = stamp(self.now)
+                status = self.poller.status()
+                for source in ("issues", "project"):
+                    self.assertLess(status["sources"][source]["ageSeconds"], 50, (source, self.now - start))
+                if self.now - start >= 3600:
+                    self.assertLess(status["graphql"]["pointsLastHour"], 1500, self.now - start)
+
+        def upstream(argv, **_):
+            query = next(arg for arg in argv if arg.startswith("query="))
+            options = dict(arg.split("=", 1) for arg in argv if "=" in arg and not arg.startswith("query="))
+            connections = 0
+            data = {}
+            if match := re.search(r"issues\(first:(\d+)", query):
+                if options["states"] == "CLOSED" and "since" not in options:
+                    rebuild.append(options.get("endCursor"))
+                    if len(rebuild) == 3:
+                        advance(self.now + 10)
+                        raise subprocess.TimeoutExpired(argv, 10)
+                size = int(match[1])
+                rows = (agents if 'name:"dot-agents"' in query else opened if options["states"] == "OPEN" else
+                        sorted((row for row in closed if row["updatedAt"] >= options.get("since", "")),
+                               key=lambda row: row["updatedAt"], reverse=True))
+                begin = int(options.get("endCursor", 0))
+                end = begin + size
+                data["repository"] = {"issues": {"nodes": rows[begin:end], "pageInfo": {
+                    "hasNextPage": end < len(rows), "endCursor": str(end)}}}
+                connections += 1 + 4 * size
+            if "pullRequests(" in query:
+                data.update(relay={"dev": {"nodes": []}, "staging": {"nodes": []}}, agents={"task": {"nodes": []}})
+                connections += sum(1 + 4 * int(size) for size in re.findall(r"pullRequests\(first: (\d+)", query))
+            if "projectV2(" in query:
+                data["user"] = {"projectV2": {"id": "proj", "fields": {"nodes": list(FIELDS.values())}}}
+                connections += 1
+            # GitHub's charge, matching the measured 1 point per 37-row page, 4 per PR query and 1 per Project query.
+            data["rateLimit"] = {"cost": max(1, (connections + 50) // 100)}
+            advance(self.now + 2)
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps({"data": data}), "")
+
+        graphql = self.poller.graphql = github_poller.GraphQL(clock=lambda: self.now, run=upstream)
+        # Uneven history: a 2,000-point burst 50 minutes ago and 400 points spread over the hour.
+        graphql.calls.extend([(start - 3000, 200, 2000)] + [(start - 3600 + 9 * (k + 1), 200, 2) for k in range(200)])
+        query = graphql.query
+
+        def run(job):
+            running.append(job)
+            began = self.now
+            try:
+                job["operation"]()
+                ok = True
+            except github_poller.Unavailable:
+                ok = False
+            running.pop()
+            every = job["interval"] * (job["budget"].slowdown() if job["budget"] else 1)
+            job["log"].append((began - start, ok, every))
+            job["due"] = began + max(every, self.now - began)
+
+        def interleaved(*args, **options):
+            try:
+                return query(*args, **options)
+            finally:
+                if running == [issues]:
+                    for job in (prs, project):
+                        if job["due"] <= self.now:
+                            run(job)
+
+        graphql.query = interleaved
+        self.poller.schedule = lambda stop, interval, operation, budget=None: jobs.append(
+            {"due": start, "interval": interval, "operation": operation, "budget": budget, "log": []})
+        roadmap.schedule_graphql(self.poller, None)
+        prs, project, issues = jobs
+        self.assertEqual((project["budget"], issues["budget"]), (None, None))
+        with (patch.object(sweep.time, "time", side_effect=lambda: self.now),
+              patch.object(roadmap, "pull_requests", REAL_PULL_REQUESTS)):
+            while self.now < start + 7200:
+                job = min(jobs, key=lambda job: job["due"])
+                advance(job["due"])
+                run(job)
+        # Required reads never fail; PR reads pause and slow while the burst is in the window, then recover.
+        self.assertTrue(all(ok for _, ok, _ in project["log"] + issues["log"]))
+        self.assertFalse(prs["log"][0][1])
+        self.assertGreater(prs["log"][0][2], roadmap.PRS_INTERVAL)
+        self.assertEqual(prs["log"][-1][1:], (True, roadmap.PRS_INTERVAL))
+        snap = self.poller.samples["issues"].data
+        self.assertEqual((len(snap["open"]), len(snap["closed"])), (400, 400))
+        self.assertEqual({row["updatedAt"] for row in snap["closed"]}, {stamp(start + 1000)})
+        self.assertNotIn("closed_delta", snap)
+        self.assertEqual(rebuild[:4], [None, "37", "74", "74"])
+        self.assertEqual(self.poller.samples["agent-issues"].data, agents)
+
+    def test_project_read_is_not_held_behind_a_timed_out_pr_read(self):
+        waiting, release, failures = Event(), Event(), []
+
+        def upstream(argv, **_):
+            if "pullRequests(" in next(arg for arg in argv if arg.startswith("query=")):
+                waiting.set()
+                release.wait(5)
+                self.now += 10
+                raise subprocess.TimeoutExpired(argv, 10)
+            data = {"user": {"projectV2": {"id": "proj", "fields": {"nodes": list(FIELDS.values())}}},
+                    "rateLimit": {"cost": 1}}
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps({"data": data}), "")
+
+        def prs():
+            try:
+                REAL_PULL_REQUESTS(self.poller.graphql.query)
+            except subprocess.TimeoutExpired as e:
+                failures.append(e)
+
+        self.poller.graphql = github_poller.GraphQL(clock=lambda: self.now, run=upstream)
+        self.poller.samples["project"] = github_poller.Sample({"id": "proj", "fields": FIELDS}, self.now - 44)
+        reading = Thread(target=prs)
+        reading.start()
+        try:
+            self.assertTrue(waiting.wait(5))
+            # The Project read comes due while the PR read is still waiting on GitHub, and publishes at once.
+            roadmap.poll_project(self.poller)
+            self.assertEqual(self.poller.status()["sources"]["project"]["ageSeconds"], 0)
+        finally:
+            release.set()
+            reading.join(5)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(self.poller.status()["sources"]["project"]["ageSeconds"], 10)
+        self.assertEqual(self.poller.graphql.budget()["callsLastHour"], 2)
+
+    def test_issue_refresh_publishes_before_the_optional_rebuild(self):
+        published = self.now
+        seen = []
+
+        def rebuild(query):
+            # A rebuild page that times out: the clock moves on and nothing is rebuilt.
+            seen.append(self.poller.samples["issues"].at)
+            self.now += 10
+
+        with (patch.object(sweep, "refresh_snapshot", return_value={"fetched": published, "open": [], "closed": []}),
+              patch.object(sweep, "issue_nodes", return_value=[]),
+              patch.object(sweep, "rebuild_closed", side_effect=rebuild)):
+            roadmap.poll_issues(self.poller)
+        self.assertEqual(seen, [published])
+        self.assertEqual(self.poller.samples["issues"].at, published)
+
+    def test_invalidated_issue_snapshot_has_no_fresh_timestamp(self):
+        sweep.stale_snapshot()
+        with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller) as server:
+            serving = Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/issues?number=1", timeout=5) as response:
+                    answer = json.load(response)
+                self.assertEqual(answer["data"]["number"], 1)
+                self.assertTrue(answer["stale"])
+                self.assertIsNone(answer["ageSeconds"])
+            finally:
+                server.shutdown()
+                serving.join(5)
 
     def test_rolling_caps_apply_even_when_github_has_quota(self):
         rest = github_poller.Rest(clock=lambda: 100)

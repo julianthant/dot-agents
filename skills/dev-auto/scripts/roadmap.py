@@ -54,9 +54,13 @@ query { user(login: "julianthant") { projectV2(number: 5) {
   } }
 } } }
 """
-PRS_INTERVAL = 20
-PROJECT_INTERVAL = 25
-ISSUES_INTERVAL = 25
+# The sweep reads issues and Project fields, so they are required: they keep this pace and skip the local hourly
+# cap. PR reads and the closed-issue rebuild are optional: they alone are capped, and PR reads back off near the cap.
+PRS_INTERVAL = 60
+PROJECT_INTERVAL = 45
+ISSUES_INTERVAL = 45
+# Rows per issue page: four nested connections per issue keep 37 rows at one point.
+ISSUE_PAGE = 37
 PIPELINE_INTERVAL = 120
 NON_REQUIRED_CHECKS = {"GitGuardian", "GitGuardian Security Checks"}
 
@@ -308,18 +312,24 @@ def project(query):
 
 
 def poll_project(poller):
-    meta = project(poller.graphql.query)
+    meta = project(partial(poller.graphql.query, required=True))
     sweep.PROJECT_CACHE.parent.mkdir(parents=True, exist_ok=True)
     write_json(sweep.PROJECT_CACHE, meta)
     poller.set("project", meta)
 
 
 def poll_issues(poller):
-    snap = sweep.refresh_snapshot(poller.graphql.query)
+    def query_page(query, *args, repo="hr-relay"):
+        query = query.replace("issues(first:50,", f"issues(first:{ISSUE_PAGE},", 1)
+        rebuild = "states=CLOSED" in args and not any(arg.startswith("since=") for arg in args)
+        return poller.graphql.query(query.replace('name:"hr-relay"', f'name:"{repo}"', 1), *args, required=not rebuild)
+
+    snap = sweep.refresh_snapshot(query_page)
     poller.samples["issues"] = github_poller.Sample(snap, snap["fetched"])
-    agents = sweep.issue_nodes("OPEN", query=lambda query, *args:
-                              poller.graphql.query(query.replace('name:"hr-relay"', 'name:"dot-agents"', 1), *args))
-    poller.set("agent-issues", agents)
+    poller.set("agent-issues", sweep.issue_nodes("OPEN", query=partial(query_page, repo="dot-agents")))
+    # The optional closed-issue rebuild runs only after the required reads have published.
+    if rebuilt := sweep.rebuild_closed(query_page):
+        poller.samples["issues"] = github_poller.Sample(rebuilt, rebuilt["fetched"])
 
 
 def executed_full_run(poller):
@@ -440,7 +450,7 @@ def make_server(directory, bind, port, poller=None):
                         if not re.fullmatch(r"[0-9]{1,10}", number):
                             return self.send_json({"error": "invalid issue number"}, 400)
                         data = next((row for row in snap["open"] + snap["closed"] if row["number"] == int(number)), None)
-                    return self.send_json(github_poller.Sample(data, snap.get("fetched")).answer(poller.clock()))
+                    return self.send_json(github_poller.Sample(data, snap.get("fetched") or None).answer(poller.clock()))
             if source in ("runs", "jobs", "prs", "heads", "issues", "project", "agent-issues"):
                 try:
                     self.send_json(poller.read(source, query))
@@ -452,6 +462,12 @@ def make_server(directory, bind, port, poller=None):
             super().do_GET()
 
     return ThreadingHTTPServer((bind, port), partial(Handler, directory=directory))
+
+
+def schedule_graphql(poller, stop):
+    poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(poller.graphql.query)), budget=poller.graphql)
+    poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller))
+    poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller))
 
 
 def serve(directory, bind, port):
@@ -467,9 +483,7 @@ def serve(directory, bind, port):
             Thread(target=tailnet.serve_forever, daemon=True).start()
         poller.schedule(stop, github_poller.RUN_INTERVAL, poller.poll_runs, budget=poller.rest)
         poller.schedule(stop, 5, poller.poll_details, budget=poller.rest)
-        poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(poller.graphql.query)), budget=poller.graphql)
-        poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller), budget=poller.graphql)
-        poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller), budget=poller.graphql)
+        schedule_graphql(poller, stop)
         poller.schedule(stop, 10, lambda: poller.set("heads", branch_heads()))
         poller.schedule(stop, PIPELINE_INTERVAL, lambda: poller.set("pipeline", pipeline(poller)), budget=poller.rest)
         poller.schedule(stop, 5, lambda: publish_board(poller, directory))

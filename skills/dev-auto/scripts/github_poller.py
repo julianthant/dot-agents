@@ -94,7 +94,6 @@ class Quota:
         self.reset = None
         self.retry = 0
         self.lock = Lock()
-        self.request_lock = Lock()
 
     def budget(self):
         with self.lock:
@@ -114,15 +113,24 @@ class Quota:
                                         reset if remaining is not None and remaining < self.floor + self.reserve else 0) or None}
 
     def slowdown(self):
-        remaining = self.budget()["remaining"]
-        if remaining is None or remaining >= 1000:
+        budget = self.budget()
+        remaining = budget["remaining"] if budget["remaining"] is not None else float("inf")
+        if self.resource == "graphql":
+            # Start pacing before the rolling cap, not only when GitHub runs low.
+            remaining = min(remaining, 2 * (self.hourly_limit - budget["pointsLastHour"]))
+        if remaining >= 1000:
             return 1
         if remaining >= 500:
             return 2
         return 4 if remaining >= 250 else 8
 
-    def request(self, args):
-        if self.budget()["limitedUntil"]:
+    def request(self, args, required=False):
+        budget = self.budget()
+        # Required reads skip the local hourly cap; GitHub's own floor and retry-after still stop them.
+        if required and (self.retry > self.clock() or (
+                budget["remaining"] is not None and budget["remaining"] < self.floor + self.reserve)):
+            raise Unavailable(f"GitHub {self.resource} quota is below its floor")
+        if not required and budget["limitedUntil"]:
             raise Unavailable(f"GitHub {self.resource} polling budget reached")
         code = 0
         cost = self.reserve
@@ -158,8 +166,7 @@ class Rest(Quota):
 
     def poll(self, endpoint, etag=None):
         args = [*(["-H", f"If-None-Match: {etag}"] if etag else []), endpoint]
-        with self.request_lock:
-            code, headers, body = self.request(args)
+        code, headers, body = self.request(args)
         return code, headers.get("etag", etag), body
 
 
@@ -168,11 +175,11 @@ class GraphQL(Quota):
         # The current queries cost at most four points. Reserve extra for incomplete responses.
         super().__init__("graphql", GRAPHQL_HOURLY_LIMIT, 10, **options)
 
-    def query(self, query, *variables):
+    def query(self, query, *variables, required=False):
         fields, close, trailing = query.rpartition("}")
         query = fields + "rateLimit { cost }" + close + trailing
-        with self.request_lock:
-            code, _, body = self.request(["graphql", "-f", f"query={query}", *variables])
+        # No lock spans the network call, so a slow optional read never holds a required one; self.lock guards accounting.
+        code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], required)
         if code != 200 or body.get("errors"):
             raise ValueError(f"GitHub GraphQL query failed (HTTP {code})")
         return body["data"]

@@ -184,11 +184,11 @@ def claude_reason(plan, model, held, five, week):
 
 
 def codex_reason(plan_name, plan, route, held, five, week):
-    if plan_name == "prolite":  # operator 2026-12-01: one Astra reviewer at a time, no coders
+    if plan_name == "prolite":  # Astra reviewers only, no coders
         if not route.startswith("gpt-6.2-astra:"):
             return f"{route}: gpt-6.2-astra reviewers only"
-        if held:
-            return f"{len(held)} held: one gpt-6.2-astra reviewer at a time"
+        if len(held) >= plan["reviewers"]:
+            return f"{len(held)} held: {plan['reviewers']} gpt-6.2-astra reviewers at a time"
         return None
     weights = plan["weights"]
     if route not in weights:

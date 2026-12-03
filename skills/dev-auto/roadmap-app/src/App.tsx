@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Counts, FeatureCounts, FeatureList, GridSide, Legend, MilestoneGates, NowTable, Panel, RoadmapGrid, Stamp, StatusBar } from '@/components/roadmap'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -51,6 +51,11 @@ function Cockpit({ m }: { m: Model }) {
 
 export default function App() {
   const feed = useRoadmapData()
+  const [, clock] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => clock((tick) => tick + 1), 5_000)
+    return () => clearInterval(timer)
+  }, [])
   const data = feed.data
   const githubTime = data?.githubFetchedAt
   const age = githubTime ? Math.max(0, (Date.now() - Date.parse(githubTime)) / 1000) : null

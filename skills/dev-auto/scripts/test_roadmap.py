@@ -61,6 +61,58 @@ REST = {
 
 
 class Roadmap(unittest.TestCase):
+    def test_open_stream_emits_after_a_sweep_write_and_cached_source_changes(self):
+        self.live_card(step="Before the edit")
+        self.warm()
+        stop = Event()
+        stream = roadmap.BoardStream()
+        watcher = self.poller.schedule(stop, 0.1, roadmap.board_observer(self.poller, stream))
+        with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller, stream) as server:
+            serving = Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            try:
+                def receive(response):
+                    for line in iter(response.readline, b""):
+                        if line.startswith(b"data: "):
+                            self.assertEqual(response.readline(), b"\n")
+                            return json.loads(line[6:])
+                    self.fail("roadmap stream disconnected")
+
+                url = f"http://127.0.0.1:{server.server_port}/events"
+                with urlopen(url, timeout=2) as response:
+                    self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+                    initial = receive(response)
+                    self.assertEqual(initial["issues"][0]["now"]["step"], "Before the edit")
+
+                    self.edit("f_step", "--text", "Written through")
+                    edited = receive(response)
+                    self.assertEqual(edited["issues"][0]["now"]["step"], "Written through")
+                    self.assertEqual(edited["issues"][1], initial["issues"][1])
+
+                    agent = issue(8, "Coding")
+                    self.poller.set("agent-issues", [agent])
+                    self.assertEqual(receive(response)["agentIssues"][0]["n"], 8)
+
+                    self.poller.set("prs", {"devPrs": [{"n": 13, "head": "task/example", "issues": [], "checks": "green"}]})
+                    self.assertEqual(receive(response)["pipeline"]["devPrs"][0]["checks"], "green")
+
+                    meta = {"id": "proj", "fields": {"Area": {"options": [{"name": "Fleet"}]}}}
+                    self.poller.set("project", meta)
+                    self.assertEqual(receive(response)["areas"], ["Fleet"])
+
+                    sweep.edit_snapshot(lambda snap: {**snap, "open": snap["open"][:1], "closed": [
+                        dict(snap["open"][1], state="CLOSED", stateReason="COMPLETED")]})
+                    self.assertTrue(receive(response)["issues"][1]["done"])
+
+                with urlopen(url, timeout=2) as response:
+                    self.assertTrue(receive(response)["issues"][1]["done"])
+            finally:
+                stop.set()
+                watcher.join(5)
+                server.shutdown()
+                serving.join(5)
+        self.assertEqual(self.sent, [])
+
     def test_status_is_available_without_requesting_a_refresh(self):
         with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0) as server:
             serving = Thread(target=server.serve_forever, daemon=True)

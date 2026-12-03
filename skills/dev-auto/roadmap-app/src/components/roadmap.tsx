@@ -1,5 +1,5 @@
 import { ArrowUpRight, Check, Ellipsis, X } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -179,8 +179,6 @@ export function Panel({ title, meta, right, children, className, id }: { title: 
 }
 
 export function Stamp({ feed }: { feed: Feed }) {
-  const [, tick] = useState(0)
-  useEffect(() => { const id = setInterval(() => tick((x) => x + 1), 15_000); return () => clearInterval(id) }, [])
   const gen = feed.data?.generated
   const stale = gen ? Date.now() - Date.parse(gen) > 10 * 60_000 : false
   if (feed.error && !feed.data) return null

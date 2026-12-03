@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Condition, Event, Thread
+from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import github_poller
@@ -430,11 +431,9 @@ def executed_full_run(poller):
     return None
 
 
-def publish_board(poller, directory):
-    snap = read_json(sweep.SNAPSHOT, {"open": [], "closed": []})
+def board_state(poller, snap):
     samples = poller.samples.copy()
     pages = poller.pages.copy()
-    now = poller.clock()
     times = [samples["prs"].at, samples["heads"].at, snap.get("fetched"), *(page.at for page in pages.values())]
     oldest = min(times) if all(at is not None for at in times) else None
     heads = samples["heads"].data or {}
@@ -455,12 +454,74 @@ def publish_board(poller, directory):
                          "fullRun": full_run},
             "githubFetchedAt": (datetime.datetime.fromtimestamp(oldest, datetime.timezone.utc).isoformat()
                                 if oldest else None)}
-    if oldest and now - oldest <= github_poller.STALE_SECONDS:
-        data["readiness"] = {str(number): reason for number, reason in readiness(snap, heads).items()}
+    return data, oldest
+
+
+def publish_board(poller, directory):
+    snap = read_json(sweep.SNAPSHOT, {"open": [], "closed": []})
+    data, oldest = board_state(poller, snap)
+    if oldest and poller.clock() - oldest <= github_poller.STALE_SECONDS:
+        data["readiness"] = {str(number): reason for number, reason in readiness(snap, data["heads"]).items()}
     return render(directory, state=data)
 
 
-def make_server(directory, bind, port, poller=None):
+class BoardStream:
+    def __init__(self):
+        self.changed = Condition()
+        self.data = self.frame = None
+
+    def publish(self, data):
+        frame = b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
+        with self.changed:
+            self.data, self.frame = data, frame
+            self.changed.notify_all()
+
+    def next_frame(self, previous):
+        with self.changed:
+            self.changed.wait_for(lambda: self.frame is not previous, timeout=5)
+            return self.frame
+
+
+def file_version(path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns
+
+
+def board_observer(poller, stream):
+    paths = (sweep.SNAPSHOT, sweep.PROJECT_CACHE, sweep.SNAPSHOT.with_name(sweep.SCHEDULE_STATUS), STATE)
+    versions = samples = None
+    previous = None
+    next_render = 0
+
+    def observe():
+        nonlocal versions, samples, previous, next_render
+        current_files = tuple(file_version(path) for path in paths)
+        current_samples = (*poller.samples.values(), *poller.pages.values())
+        sampled = samples is None or any(old is not new for old, new in zip(samples, current_samples))
+        now = monotonic()
+        if not sampled and versions == current_files and now < next_render:
+            return
+
+        # Fast local projection. The periodic publisher does the slower readiness scan.
+        snap = read_json(sweep.SNAPSHOT, {"open": [], "closed": []})
+        state, _ = board_state(poller, snap)
+        state["readiness"] = read_json(STATE, {}).get("readiness", {})
+        data = build(snap, state, now_rows(snap, state))
+        generated = data.pop("generated")
+        status = poller.status()
+        health = (status["limitedUntil"], status["graphql"]["limitedUntil"],
+                  tuple((name, source["stale"]) for name, source in status["sources"].items()))
+        if sampled or previous != (data, health):
+            stream.publish({**data, "generated": generated, "githubStatus": status})
+        versions, samples, previous, next_render = current_files, current_samples, (data, health), now + 5
+
+    return observe
+
+
+def make_server(directory, bind, port, poller=None, stream=None):
     poller = poller or github_poller.Poller()
     address = ip_address(bind)
     if address.version != 4 or not (address.is_loopback or address in ip_network("100.64.0.0/10")):
@@ -494,10 +555,27 @@ def make_server(directory, bind, port, poller=None):
             self.end_headers()
             self.wfile.write(payload)
 
+        def send_events(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.connection.settimeout(10)
+            previous = None
+            try:
+                while True:
+                    frame = stream.next_frame(previous)
+                    self.wfile.write(b": keepalive\n\n" if frame is previous else frame)
+                    previous = frame
+            except (ConnectionError, TimeoutError):
+                pass
+
         def do_GET(self):
             path = urlsplit(self.path)
             source = path.path.strip("/")
             query = dict(parse_qsl(path.query))
+            if source == "events" and stream is not None:
+                return self.send_events()
             if source == "status":
                 return self.send_json(poller.status())
             if source == "run":
@@ -506,9 +584,11 @@ def make_server(directory, bind, port, poller=None):
                 except github_poller.Unavailable as e:
                     return self.send_json({"error": str(e)}, 503)
             if source == "data.json":
-                data = read_json(directory / "data.json", None)
+                data = stream.data if stream is not None else None
                 if data is None:
-                    data = {"issues": [], "githubFetchedAt": None}
+                    data = read_json(directory / "data.json", None)
+                if data is None:
+                    data = {"areas": [], "issues": [], "githubFetchedAt": None, "pipeline": {}}
                 return self.send_json({**data, "githubStatus": poller.status()})
             if source == "issues":
                 snap = read_json(sweep.SNAPSHOT, None)
@@ -561,8 +641,9 @@ def serve(directory, bind, port):
             raise ValueError("the configured address is absent from this Mac's Tailscale interface")
     poller = github_poller.Poller()
     stop = Event()
-    with make_server(directory, "127.0.0.1", port, poller) as loopback:
-        tailnet = make_server(directory, bind, port, poller) if bind != "127.0.0.1" else None
+    stream = BoardStream()
+    with make_server(directory, "127.0.0.1", port, poller, stream) as loopback:
+        tailnet = make_server(directory, bind, port, poller, stream) if bind != "127.0.0.1" else None
         if tailnet:
             Thread(target=tailnet.serve_forever, daemon=True).start()
         poller.schedule(stop, github_poller.RUN_INTERVAL, poller.poll_runs, budget=poller.rest)
@@ -571,6 +652,7 @@ def serve(directory, bind, port):
         poller.schedule(stop, 10, lambda: poller.set("heads", branch_heads()))
         poller.schedule(stop, PIPELINE_INTERVAL, lambda: poller.set("pipeline", pipeline(poller)), budget=poller.rest)
         poller.schedule(stop, 5, lambda: publish_board(poller, directory))
+        poller.schedule(stop, 0.25, board_observer(poller, stream))
         try:
             loopback.serve_forever()
         finally:

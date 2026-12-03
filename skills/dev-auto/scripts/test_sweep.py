@@ -55,6 +55,7 @@ def fixture_roadmap(source, **query):
     raise AssertionError((source, query))
 
 
+REAL_ROADMAP_READ = sweep.github_poller.read
 fixture_patch = patch.object(sweep.github_poller, "read", side_effect=fixture_roadmap)
 fixture_patch.start()
 
@@ -1239,6 +1240,16 @@ with patch.object(sweep, "write_through") as write, patch.object(sweep, "stale_s
     stale.assert_not_called()
     with check.assertRaisesRegex(sweep.OrcaError, "no changes to make"):
         sweep.command("gh", "project", "item-list")
+
+# A native dot-agents card is outside the HR Relay issue snapshot.
+with TemporaryDirectory() as tmp:
+    snap, meta = Path(tmp) / "issues.json", Path(tmp) / "project.json"
+    before = {"open": [], "closed": [], "fetched": 42}
+    snap.write_text(json.dumps(before))
+    meta.write_text(json.dumps({"fields": {"Agent": {"name": "Agent", "id": "agent"}}}))
+    with patch.object(sweep, "SNAPSHOT", snap), patch.object(sweep, "PROJECT_CACHE", meta):
+        sweep.write_through(project_edit)
+    check.assertEqual(json.loads(snap.read_text()), before)
 
 # The local roadmap survives an unavailable GitHub API and preserves the cached Area order.
 with TemporaryDirectory() as tmp:
@@ -3031,8 +3042,8 @@ with TemporaryDirectory() as tmp:
     assert agent["EnvironmentVariables"]["ORCA_CLI_COMMAND"] == "/cli/orca"
     assert agent["EnvironmentVariables"]["DEV_AUTO_ACCOUNTS"] == str(accounts)
 
-# Sweep the actual runtime phases with an eligible start. Every gh or ls-remote
-# call must belong to the fresh-ticket and exact-ref verifications for that start.
+# Sweep the actual runtime phases with an eligible start after close invalidates
+# the issue sample. Only the poller can publish the next fresh sample.
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()
     repo = root / "hr-relay"
@@ -3043,11 +3054,27 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                          "Coder: codex / gpt-6.2-sol / medium\nOwned paths: `src/area`")
     heads = {"hr-relay": {"development": sha}}
     network, shared = [], []
+    snapshot_path = root / "issues.json"
+    sample = {"open": [candidate], "closed": [], "fetched": 100}
+    snapshot_path.write_text(json.dumps(sample))
+
+    def issue_response(url, *, timeout):
+        check.assertTrue(url.endswith("/issues"), url)
+        snap = json.loads(snapshot_path.read_text())
+        return io.StringIO(json.dumps(sweep.github_poller.Sample(snap, snap["fetched"] or None).answer(100)))
 
     def consume(source, **query):
         shared.append(source)
-        return {"issues": {"open": [candidate], "closed": []}, "heads": heads,
+        if source == "issues":
+            return REAL_ROADMAP_READ(source, **query)
+        return {"heads": heads,
                 "runs": [{"event": "workflow_dispatch", "status": "in_progress"}]}[source]
+
+    real_close = sweep.close_tick
+
+    def close_then_invalidate(*args):
+        real_close(*args)
+        sweep.stale_snapshot()
 
     def run(argv, **kw):
         if argv[0] == "gh" or "ls-remote" in argv:
@@ -3071,19 +3098,22 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                 ("orchestration", "run-show"): {"run": {"id": options.run, "coordinator_handle": options.anchor}},
                 ("terminal", "list"): {"terminals": [{"handle": options.anchor}], "truncated": False}}[args[:2]]
 
-    for target, name, value in ((sweep, "SNAPSHOT", root / "issues.json"), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
+    for target, name, value in ((sweep, "SNAPSHOT", snapshot_path), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
                               (sweep, "runtime", orca), (sweep, "fleet_workers", Mock(return_value=[])),
                               (sweep, "supervisor", Mock(return_value=(["--from", options.anchor], options.run))),
-                              (sweep.github_poller, "read", consume), (sweep.subprocess, "run", run),
+                              (sweep.github_poller, "read", consume), (sweep.github_poller, "urlopen", issue_response),
+                              (sweep, "close_tick", close_then_invalidate), (sweep.subprocess, "run", run),
                               (pick, "HOLDS", root / "holds.json"),
                               (pick, "due", Mock(return_value=[])), (pick, "pick", Mock(return_value=(account, []))),
                               (pick.account_usage, "load_config", Mock(return_value={}))):
         stack.enter_context(patch.object(target, name, value))
     launch = stack.enter_context(patch.object(sweep, "launch"))
+    wait = stack.enter_context(patch.object(sweep.time, "sleep", side_effect=lambda _: snapshot_path.write_text(json.dumps(sample))))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     check.assertEqual(sweep.scheduled_sweep(options), 0, output.getvalue())
+    wait.assert_called_once()
     launch.assert_called_once()
-    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "runs"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "issues", "heads", "runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",

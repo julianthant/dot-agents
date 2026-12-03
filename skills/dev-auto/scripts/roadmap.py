@@ -355,7 +355,8 @@ def worker_detail(poller, source, query):
         if sample.data is None:
             sample = github_poller.Sample(None)
         else:
-            sample = github_poller.Sample([{k: row[k] for k in ("id", "body", "html_url")} for row in sample.data], sample.at)
+            fields = ("id", "body", "html_url", "author_association")
+            sample = github_poller.Sample([{k: row[k] for k in fields} for row in sample.data], sample.at)
     else:
         sample = poller.numbered_sample((source, repo, int(number)))
     return sample.answer(poller.clock())

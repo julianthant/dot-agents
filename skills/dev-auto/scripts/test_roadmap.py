@@ -520,7 +520,8 @@ class Roadmap(unittest.TestCase):
         issue_path = "/issue?repo=dot-agents&number=12"
         comments = "/comments?repo=dot-agents&number=12&page=2"
         endpoint = "repos/julianthant/dot-agents/issues/12/comments?per_page=100&page=2"
-        comment = {"id": 100, "body": "Review request: " + "a" * 40, "html_url": "https://example.com/100"}
+        comment = {"id": 100, "body": "Review request: " + "a" * 40,
+                   "html_url": "https://example.com/100", "author_association": "OWNER"}
         self.replies[endpoint] = R200.format(tag="comments", body=json.dumps([comment]))
         self.poller.set("agent-issues", [issue(12, "Reviewing")])
         closer = {"number": 21, "repository": {"nameWithOwner": "julianthant/dot-agents"}}

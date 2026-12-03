@@ -3423,7 +3423,7 @@ FULL_RUN_REPO = "julianthant/hr-relay"
 FULL_RUN_WORKFLOW = "full.yml"
 FULL_RUN_BRANCH = "development"
 FULL_RUN_SECONDS = 20 * 60
-FULL_RUN_BUSY_GRACE = 6 * 60 * 60
+FULL_RUN_RECENT_SECONDS = 6 * 60 * 60
 FULL_RUN_EVENTS = ("schedule", "workflow_dispatch")
 FULL_RUN_STAMP = SNAPSHOT.with_name("full-run.json")
 
@@ -3456,6 +3456,23 @@ def full_run_verdict(state, run):
     return None
 
 
+def recent_started_full_run(state, now):
+    cutoff = datetime.datetime.fromtimestamp(now - FULL_RUN_RECENT_SECONDS, datetime.timezone.utc)
+    for page in full_run_history(state, branch=FULL_RUN_BRANCH):
+        recent = [run for run in page if run["event"] in FULL_RUN_EVENTS
+                  and datetime.datetime.fromisoformat(run["created_at"]) >= cutoff]
+        for start in range(0, len(recent), 12):
+            batch = recent[start:start + 12]
+            with ThreadPoolExecutor(max_workers=len(batch)) as reads:
+                for run, decide in zip(batch, reads.map(partial(full_run_job, state, name="decide"), batch)):
+                    if any(step["name"] == "Start the full run" and step["conclusion"] == "success"
+                           for step in decide.get("steps") or []):
+                        return run
+        if page and datetime.datetime.fromisoformat(page[-1]["created_at"]) < cutoff:
+            return None
+    return None
+
+
 def full_run_skip(now):
     deadline = time.monotonic() + 30
 
@@ -3473,22 +3490,11 @@ def full_run_skip(now):
             if run["event"] in FULL_RUN_EVENTS and (verdict := full_run_verdict(state, run)):
                 return f"development {head} already {verdict} its full run {run['id']}"
 
-    if not (state("runs", status="queued") or state("runs", status="in_progress")):
-        return None
-
-    cutoff = datetime.datetime.fromtimestamp(now - FULL_RUN_BUSY_GRACE, datetime.timezone.utc)
-    for page in full_run_history(state, branch=FULL_RUN_BRANCH):
-        recent = [run for run in page if run["event"] in FULL_RUN_EVENTS
-                  and datetime.datetime.fromisoformat(run["created_at"]) >= cutoff]
-        for start in range(0, len(recent), 12):
-            batch = recent[start:start + 12]
-            with ThreadPoolExecutor(max_workers=len(batch)) as reads:
-                for run, decide in zip(batch, reads.map(partial(full_run_job, state, name="decide"), batch)):
-                    if any(step["name"] == "Start the full run" and step["conclusion"] == "success"
-                           for step in decide.get("steps") or []):
-                        return f"CI is busy and full run {run['id']} started in the last 6 hours"
-        if page and datetime.datetime.fromisoformat(page[-1]["created_at"]) < cutoff:
-            return None
+    if state("runs", status="queued") or state("runs", status="in_progress"):
+        if run := recent_started_full_run(state, now):
+            return f"CI is busy and full run {run['id']} started in the last 6 hours"
+    if state("heads")["hr-relay"][FULL_RUN_BRANCH] != head:
+        return "development moved during the admission check"
     return None
 
 

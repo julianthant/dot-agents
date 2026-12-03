@@ -3674,6 +3674,7 @@ with TemporaryDirectory() as tmp:
         ("runs", {"repo": "hr-relay", "workflow": "full.yml", "page": 1, "sha": "a" * 40}),
         ("runs", {"repo": "hr-relay", "status": "queued"}),
         ("runs", {"repo": "hr-relay", "status": "in_progress"}),
+        ("heads", {"repo": "hr-relay"}),
     ]
     dispatch = ("gh", "workflow", "run", "full.yml", "-R", "julianthant/hr-relay", "--ref", "development")
     assert "dispatched" in lines(10_000, [{"status": "completed", "event": "push"}])
@@ -3685,7 +3686,7 @@ with TemporaryDirectory() as tmp:
     assert "already queued or running" in lines(20_000, [{"status": "in_progress", "event": "schedule"}])
     assert sent == [listing]
 
-def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00:00Z", rerun=False):
+def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00:00Z", rerun=False, moved_to=None):
     old_head = "a" * 40
     now = 30_000
     recent = {"id": 41, "run_attempt": 1, "head_sha": old_head, "event": "workflow_dispatch",
@@ -3693,10 +3694,11 @@ def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00
     no_op = dict(recent, id=42, conclusion="success", created_at="1970-01-01T08:00:00Z")
     started = {"name": "Start the full run", "conclusion": "success"}
     latest = dict(recent, run_attempt=2, conclusion="cancelled") if rerun else recent
+    heads = iter((head, moved_to or head))
 
     def read(source, **query):
         if source == "heads":
-            return {"hr-relay": {"development": head}}
+            return {"hr-relay": {"development": next(heads)}}
         if source == "runs":
             if query.get("id"):
                 assert (query["id"], query["attempt"]) == (41, 1)
@@ -3730,6 +3732,9 @@ class FullRunAdmission(TestCase):
 
     def test_new_head_with_idle_ci_dispatches(self):
         check_full_run_admission("b" * 40, False, "dispatched")
+
+    def test_head_that_moves_during_admission_is_rechecked_next_sweep(self):
+        check_full_run_admission("b" * 40, False, "development moved during the admission check", moved_to="c" * 40)
 
     def test_new_head_with_busy_ci_and_recent_full_run_skips(self):
         check_full_run_admission("b" * 40, True, "started in the last 6 hours")

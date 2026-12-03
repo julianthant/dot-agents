@@ -512,6 +512,15 @@ class Roadmap(unittest.TestCase):
         self.assertFalse(response["stale"])
         self.assertEqual([(row["id"], row["head_branch"]) for row in response["data"]], [(7, "task/example")])
 
+    def test_wait_for_fresh_reads_a_pending_result_when_it_arrives(self):
+        responses = [
+            StringIO('{"data":null,"stale":false}'),
+            StringIO('{"data":[],"stale":false}'),
+        ]
+        with (patch.object(github_poller, "urlopen", side_effect=responses),
+              patch.object(github_poller.time, "sleep")):
+            self.assertEqual(github_poller.read("runs", wait_for_fresh=3, repo="hr-relay", status="queued"), [])
+
     def test_full_run_history_reads_the_requested_page_for_the_exact_head(self):
         sha = "a" * 40
         root = f"repos/{github_poller.OWNER}/hr-relay/actions"

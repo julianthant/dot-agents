@@ -512,6 +512,16 @@ class Roadmap(unittest.TestCase):
         self.assertFalse(response["stale"])
         self.assertEqual([(row["id"], row["head_branch"]) for row in response["data"]], [(7, "task/example")])
 
+    def test_full_run_history_reads_the_requested_page_for_the_exact_head(self):
+        sha = "a" * 40
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        path = f"{root}/workflows/full.yml/runs?per_page=100&page=2&head_sha={sha}"
+        self.replies[path] = R200.format(tag="older", body=json.dumps({"workflow_runs": [{"id": 9, "head_sha": sha}]}))
+        query = {"repo": "hr-relay", "workflow": "full.yml", "sha": sha, "page": "2"}
+        self.assertIsNone(self.poller.read("runs", query)["data"])
+        self.poller.poll_details()
+        self.assertEqual([run["id"] for run in self.poller.read("runs", query)["data"]], [9])
+
     def test_task_ci_uses_only_the_pushed_head_from_the_latest_poll(self):
         self.heads = "new refs/heads/task/lane/1\n"
         run = {"head_branch": "task/lane/1", "head_sha": "old", "event": "push", "path": ".github/workflows/development.yml",

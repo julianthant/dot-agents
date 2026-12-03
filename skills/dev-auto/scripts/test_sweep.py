@@ -3653,8 +3653,11 @@ with TemporaryDirectory() as tmp:
     def lines(now, runs):
         out = io.StringIO()
         def read(source, **query):
+            query.pop("wait_for_fresh", None)
             sent.append((source, query))
-            return runs
+            if source == "heads":
+                return {"hr-relay": {"development": "a" * 40}}
+            return runs if (source, query) == listing else []
 
         def write(*args):
             assert args == dispatch, args
@@ -3666,9 +3669,15 @@ with TemporaryDirectory() as tmp:
         return out.getvalue()
 
     listing = ("runs", {"repo": "hr-relay", "workflow": "full.yml", "branch": "development"})
+    admission = [
+        ("heads", {"repo": "hr-relay"}),
+        ("runs", {"repo": "hr-relay", "workflow": "full.yml", "page": 1, "sha": "a" * 40}),
+        ("runs", {"repo": "hr-relay", "status": "queued"}),
+        ("runs", {"repo": "hr-relay", "status": "in_progress"}),
+    ]
     dispatch = ("gh", "workflow", "run", "full.yml", "-R", "julianthant/hr-relay", "--ref", "development")
     assert "dispatched" in lines(10_000, [{"status": "completed", "event": "push"}])
-    assert sent == [listing, dispatch]
+    assert sent == [listing, *admission, dispatch]
     sent.clear()
     assert "within 20 minutes" in lines(10_000 + 1199, []) and sent == []
     assert "dispatched" in lines(10_000 + 1200, [])
@@ -3676,26 +3685,28 @@ with TemporaryDirectory() as tmp:
     assert "already queued or running" in lines(20_000, [{"status": "in_progress", "event": "schedule"}])
     assert sent == [listing]
 
-def check_full_run_admission(head, busy, expected):
+def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00:00Z", rerun=False):
     old_head = "a" * 40
     now = 30_000
     recent = {"id": 41, "run_attempt": 1, "head_sha": old_head, "event": "workflow_dispatch",
-              "status": "completed", "conclusion": "failure", "created_at": "1970-01-01T07:00:00Z"}
+              "status": "completed", "conclusion": "failure", "created_at": real_run_at}
     no_op = dict(recent, id=42, conclusion="success", created_at="1970-01-01T08:00:00Z")
     started = {"name": "Start the full run", "conclusion": "success"}
+    latest = dict(recent, run_attempt=2, conclusion="cancelled") if rerun else recent
 
     def read(source, **query):
         if source == "heads":
             return {"hr-relay": {"development": head}}
         if source == "runs":
+            if query.get("id"):
+                assert (query["id"], query["attempt"]) == (41, 1)
+                return recent
             if query.get("status"):
                 return ([{"head_branch": "task/other", "status": "queued"}]
                         if busy and query["status"] == "queued" else [])
-            return [run for run in (no_op, recent) if query.get("sha", old_head) == old_head]
-        assert source in ("jobs", "full-runs"), (source, query)
-        if source == "full-runs":
-            return [no_op, recent]
-        ran = str(query["id"]) == "41"
+            return [run for run in (no_op, latest) if query.get("sha", old_head) == old_head]
+        assert source == "jobs", (source, query)
+        ran = (query["id"], query["attempt"]) == (41, 1)
         return {"jobs": [
             {"name": "decide", "steps": [started if ran else dict(started, conclusion="skipped")]},
             {"name": "full", "conclusion": "failure" if ran else "skipped"},
@@ -3714,11 +3725,17 @@ class FullRunAdmission(TestCase):
     def test_same_head_already_failed_its_full_run(self):
         check_full_run_admission("a" * 40, False, "already failed its full run")
 
+    def test_cancelled_rerun_preserves_an_earlier_terminal_attempt(self):
+        check_full_run_admission("a" * 40, False, "already failed its full run", rerun=True)
+
     def test_new_head_with_idle_ci_dispatches(self):
         check_full_run_admission("b" * 40, False, "dispatched")
 
     def test_new_head_with_busy_ci_and_recent_full_run_skips(self):
         check_full_run_admission("b" * 40, True, "started in the last 6 hours")
+
+    def test_busy_ci_dispatches_after_six_hours_even_with_recent_noop(self):
+        check_full_run_admission("b" * 40, True, "dispatched", real_run_at="1970-01-01T02:00:00Z")
 
 # Run fill against a real detached checkout and an Orca receipt with a pasted, unrun Grok prompt.
 with TemporaryDirectory() as tmp, ExitStack() as stack:

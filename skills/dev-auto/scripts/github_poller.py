@@ -310,7 +310,12 @@ class Poller:
                 endpoint = f"{root}/runs/{run}/attempts/{attempt}/jobs?per_page=100"
                 sample = self.demand_sample(endpoint)
             elif source == "runs" and query.get("id", "").isdecimal():
-                sample = self.demand_sample(f"{root}/runs/{query['id']}")
+                endpoint = f"{root}/runs/{query['id']}"
+                if attempt := query.get("attempt"):
+                    if not attempt.isdecimal():
+                        raise ValueError("run attempt must be decimal")
+                    endpoint += f"/attempts/{attempt}"
+                sample = self.demand_sample(endpoint)
                 sample = Sample(run_summary(sample.data) if sample.data else None, sample.at)
             elif source == "runs":
                 sample = self.read_runs(repo, root, query)
@@ -320,11 +325,24 @@ class Poller:
 
     def read_runs(self, repo, root, query):
         sha, branch = query.get("sha"), query.get("branch")
+        if status := query.get("status"):
+            if status not in ("queued", "in_progress") or sha or branch or query.get("workflow") or query.get("event"):
+                raise ValueError("provide only a queued or in_progress status for repository-wide runs")
+            sample = self.demand_sample(f"{root}/runs?per_page=100&status={status}")
+            return Sample(runs(sample.data) if sample.data is not None else None, sample.at)
         if bool(sha) == bool(branch) or (sha and not SHA.fullmatch(sha)):
             raise ValueError("provide a full SHA or a branch")
         workflow, event = query.get("workflow"), query.get("event")
         if workflow and not re.fullmatch(r"[\w.-]+\.ya?ml", workflow):
             raise ValueError("invalid workflow name")
+        if page := query.get("page"):
+            if not workflow or not re.fullmatch(r"[1-9][0-9]{0,4}", page):
+                raise ValueError("provide a workflow and a positive run page")
+            args = {"per_page": 100, "page": page, "head_sha" if sha else "branch": sha or branch}
+            if event:
+                args["event"] = event
+            sample = self.demand_sample(f"{root}/workflows/{workflow}/runs?{urlencode(args)}")
+            return Sample(runs(sample.data) if sample.data is not None else None, sample.at)
         if repo == "dot-agents" and query.get("waiting") == "1":
             with self.lock:
                 self.agents_wait_at = self.clock()
@@ -395,7 +413,7 @@ def read(source, *, wait_for_fresh=0, **query):
                 raise ValueError("unexpected roadmap response")
         except (URLError, TimeoutError, OSError, ValueError) as e:
             raise Unavailable(f"roadmap server unavailable at {base} ({e})") from e
-        if not result["stale"]:
+        if not result["stale"] and (result["data"] is not None or not wait_for_fresh):
             return result["data"]
         remaining = deadline - time.monotonic()
         if remaining > 0:
@@ -403,5 +421,7 @@ def read(source, *, wait_for_fresh=0, **query):
             timeout = min(5, deadline - time.monotonic())
             if timeout > 0:
                 continue
+        if not result["stale"]:
+            return result["data"]
         age = result.get("ageSeconds")
         raise Unavailable(f"roadmap {source} data is stale" + (f" ({age:.0f}s old)" if age is not None else " (no fresh sample)"))

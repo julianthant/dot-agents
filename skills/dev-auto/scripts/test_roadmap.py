@@ -500,6 +500,18 @@ class Roadmap(unittest.TestCase):
         live = roadmap.render()["issues"][1]["now"]
         self.assertEqual((live["stage"], live["status"], live["who"]), (1, "Waiting for CI", []))
 
+    def test_active_runs_lookup_includes_other_branches(self):
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        run = {"id": 7, "head_branch": "task/example", "status": "queued"}
+        path = f"{root}/runs?per_page=100&status=queued"
+        self.replies[path] = R200.format(tag="active", body=json.dumps({"workflow_runs": [run]}))
+        query = {"repo": "hr-relay", "status": "queued"}
+        self.assertIsNone(self.poller.read("runs", query)["data"])
+        self.poller.poll_details()
+        response = self.poller.read("runs", query)
+        self.assertFalse(response["stale"])
+        self.assertEqual([(row["id"], row["head_branch"]) for row in response["data"]], [(7, "task/example")])
+
     def test_task_ci_uses_only_the_pushed_head_from_the_latest_poll(self):
         self.heads = "new refs/heads/task/lane/1\n"
         run = {"head_branch": "task/lane/1", "head_sha": "old", "event": "push", "path": ".github/workflows/development.yml",

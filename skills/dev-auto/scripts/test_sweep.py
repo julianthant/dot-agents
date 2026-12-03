@@ -3701,17 +3701,24 @@ def check_full_run_admission(head, busy, expected):
             {"name": "full", "conclusion": "failure" if ran else "skipped"},
         ]}
 
-    with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output, (
-        patch.object(sweep, "FULL_RUN_STAMP", Path(tmp) / "full-run.json")
-    ), patch.object(sweep, "command") as command, patch.object(sweep.github_poller, "read", side_effect=read):
+    with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output,
+          patch.object(sweep, "FULL_RUN_STAMP", Path(tmp) / "full-run.json"),
+          patch.object(sweep, "command", return_value="") as command,
+          patch.object(sweep.github_poller, "read", side_effect=read)):
         sweep.full_run_tick(now)
     check.assertEqual(command.call_count, int(expected == "dispatched"), output.getvalue())
     assert expected in output.getvalue(), output.getvalue()
 
 
-check_full_run_admission("a" * 40, False, "already failed its full run")
-check_full_run_admission("b" * 40, False, "dispatched")
-check_full_run_admission("b" * 40, True, "started in the last 6 hours")
+class FullRunAdmission(unittest.TestCase):
+    def test_same_head_already_failed_its_full_run(self):
+        check_full_run_admission("a" * 40, False, "already failed its full run")
+
+    def test_new_head_with_idle_ci_dispatches(self):
+        check_full_run_admission("b" * 40, False, "dispatched")
+
+    def test_new_head_with_busy_ci_and_recent_full_run_skips(self):
+        check_full_run_admission("b" * 40, True, "started in the last 6 hours")
 
 # Run fill against a real detached checkout and an Orca receipt with a pasted, unrun Grok prompt.
 with TemporaryDirectory() as tmp, ExitStack() as stack:

@@ -227,12 +227,10 @@ function NowWho({ i }: { i: Issue }) {
 }
 
 function NowStatus({ i }: { i: Issue }) {
-  const status = i.now?.status
-  const url = i.now?.statusUrl
   return <>
     {i.done ? <span aria-hidden className="mr-1.5 inline-block size-[7px] rounded-full bg-done" />
       : <Dot kind={i.now?.warning ? 'blk' : 'run'} />}
-    {url ? <a href={url} {...ext} className="underline underline-offset-2">{status}</a> : status}
+    {i.now?.status}
   </>
 }
 

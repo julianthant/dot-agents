@@ -257,21 +257,16 @@ def now_rows(snap, state, *, issue_repo="hr-relay"):
         review_dot = {"PUSH": "done", "FIX": "failed", "requested": "active"}.get(
             verdict, "skipped" if review_skipped else "pending")
         ready = ci == "done" and review_dot in ("done", "skipped") and current_pr and not current_pr.get("draft")
-        full_run = state["pipeline"].get("fullRun") or {}
-        held = ready and repo == "hr-relay" and full_run.get("conclusion") == "failure" and pr["n"] in state.get("source_prs", [])
-        merge_failed = ready and pr["checks"] == "failing"
-        merge_dot = "done" if merged else "failed" if held or merge_failed else "active" if ready else "pending"
+        merge_failed = not merged and ready and pr["checks"] == "failing"
+        merge_dot = "done" if merged else "active" if ready and not merge_failed else "pending"
 
-        status_url = None
         if merged:
             stage, status = 3, "Done"
         elif verdict == "FIX":
             stage, status = 0, "Fixing"
         elif ci == "done" and review_dot in ("done", "skipped"):
             stage = 3
-            if held:
-                status, status_url = "Held: development full run red", full_run["url"]
-            elif merge_failed:
+            if merge_failed:
                 status = "PR checks failing"
             elif ready:
                 status = "Ready to merge" if pr["checks"] == "green" else "Waiting for PR checks"
@@ -283,13 +278,13 @@ def now_rows(snap, state, *, issue_repo="hr-relay"):
             stage, status = 1, "CI failed" if ci == "failed" else "Waiting for CI"
         else:
             stage, status = 0, "Coding" if who else "Claimed"
-        if ticket["blockers"] and not who and not merged and not held and verdict != "FIX":
+        if ticket["blockers"] and not who and not merged and verdict != "FIX":
             parked = "Parked on " + ", ".join(f"#{blocker}" for blocker in ticket["blockers"])
             status = f"{parked} · {status}" if ci == "failed" or merge_failed else parked
         code = "done" if head and (verdict != "FIX" or merged) else "active"
         checkpoints = [code, ci, review_dot, merge_dot]
-        rows[number] = dict(stage=stage, checkpoints=checkpoints, status=status, statusUrl=status_url, step=step,
-                            who=who, warning="failed" in checkpoints, pr={**pr, "repo": repo} if pr else None)
+        rows[number] = dict(stage=stage, checkpoints=checkpoints, status=status, step=step, who=who,
+                            warning=bool(merge_failed) or "failed" in checkpoints, pr={**pr, "repo": repo} if pr else None)
     return rows
 
 
@@ -533,27 +528,13 @@ def review_at_head(poller, repo, number, sha):
         page += 1
 
 
-def changes_source(poller, pr):
-    path = f"repos/{REPO}/pulls/{pr['n']}/files?per_page=100"
-    for page in range(1, 31):  # GitHub exposes at most 3,000 PR files.
-        files = fresh_detail(poller, f"{path}&page={page}")
-        if files is None:
-            return False
-        if any(name.startswith("src/") for file in files
-               for name in (file["filename"], file.get("previous_filename", ""))):
-            return True
-        if len(files) < 100:
-            break
-    return False
-
-
 def checkpoint_evidence(poller, snap, state):
-    reviews, source_prs = {}, set()
+    reviews = {}
     for repo, issues in (("hr-relay", snap), ("dot-agents", {"open": state["agent_issues"]})):
         reviews[repo] = {}
         workflow, event = github_poller.task_workflow(repo)
         runs = state["task_runs"][repo]
-        for ticket, pr, branch, head in checkpoint_tickets(issues, state, repo):
+        for ticket, _, branch, head in checkpoint_tickets(issues, state, repo):
             if not head or not github_poller.SHA.fullmatch(head):
                 continue
             if branch not in runs or runs[branch]["head_sha"] != head:
@@ -568,11 +549,7 @@ def checkpoint_evidence(poller, snap, state):
             number = ticket["number"]
             if review := review_at_head(poller, repo, number, head):
                 reviews[repo][str(number)] = review
-            full_run = state["pipeline"].get("fullRun") or {}
-            if (repo == "hr-relay" and pr and pr.get("sha") == head and not pr.get("draft") and not pr.get("merged")
-                    and full_run.get("conclusion") == "failure" and changes_source(poller, pr)):
-                source_prs.add(pr["n"])
-    state.update(reviews=reviews, source_prs=sorted(source_prs))
+    state["reviews"] = reviews
 
 
 def board_state(poller, snap):

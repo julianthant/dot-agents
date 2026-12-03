@@ -306,7 +306,7 @@ class Roadmap(unittest.TestCase):
             "Handed off": "Handed off", "Merging": "Merging",
         })
 
-    def test_current_head_drives_draft_review_hold_and_merge(self):
+    def test_current_head_drives_draft_review_and_merge(self):
         sha, old = "a" * 40, "b" * 40
         ticket = issue(1422, "Reviewing")
         branch = "task/lane/regression"
@@ -333,19 +333,23 @@ class Roadmap(unittest.TestCase):
 
         state["reviews"]["hr-relay"]["1425"]["state"] = "PUSH"
         state["pipeline"]["fullRun"] = {"conclusion": "failure", "url": "https://github.com/example/actions/runs/12"}
-        state["source_prs"] = [pr["n"]]
         pr["draft"] = False
         ticket["projectItems"]["nodes"][0]["stage"] = {"name": "Needs you"}
-        self.assertEqual(live()["checkpoints"], ["done", "done", "done", "failed"])
-        self.assertEqual(live()["status"], "Held: development full run red")
-        self.assertEqual(live()["statusUrl"], state["pipeline"]["fullRun"]["url"])
+        self.assertEqual(live()["checkpoints"], ["done", "done", "done", "active"])
+        self.assertEqual(live()["status"], "Ready to merge")
+        self.assertFalse(live()["warning"])
+        pr["checks"] = "failing"
+        self.assertEqual(live()["checkpoints"], ["done", "done", "done", "pending"])
+        self.assertEqual(live()["status"], "PR checks failing")
+        self.assertTrue(live()["warning"])
+        pr["checks"] = "green"
         state["heads"]["hr-relay"][branch] = old
         self.assertEqual(live()["checkpoints"], ["done", "active", "pending", "pending"])
         state["heads"]["hr-relay"][branch] = sha
         pr["merged"] = True
         self.assertEqual((live()["checkpoints"], live()["status"]), (["done"] * 4, "Done"))
 
-    def test_board_poll_uses_trusted_head_comments_and_actual_pr_files(self):
+    def test_board_poll_uses_trusted_head_comments_without_reading_pr_files(self):
         sha = "a" * 40
         branch = "task/lane/1"
         self.heads = f"{sha} refs/heads/{branch}\n"
@@ -376,8 +380,11 @@ class Roadmap(unittest.TestCase):
             self.poller.poll_details()
             data = roadmap.publish_board(self.poller, None)
         row = data["issues"][0]["now"]
-        self.assertEqual(row["checkpoints"], ["done", "done", "done", "failed"])
-        self.assertEqual(row["statusUrl"], full["url"])
+        self.assertEqual(row["checkpoints"], ["done", "done", "done", "active"])
+        self.assertEqual(row["status"], "Ready to merge")
+        self.assertFalse(row["warning"])
+        self.assertEqual(data["pipeline"]["fullRun"], full)
+        self.assertNotIn(paths, [argv[-1] for argv in self.sent])
         self.assertEqual(roadmap.render()["issues"][0]["now"], row)
 
     def test_a_red_task_ci_stays_red_when_the_card_phase_changes(self):

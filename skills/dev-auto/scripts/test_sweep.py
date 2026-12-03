@@ -2762,10 +2762,14 @@ class WatchAcceptance(TestCase):
 
     def test_brief_roles_identify_workers_without_role_words_in_the_task_title(self):
         for marker, role in (("worker", "coder"), ("reviewer", "reviewer")):
-            with self.subTest(marker=marker):
-                self.assertEqual(sweep.task_role({
-                    "task_title": "#553: resume", "spec": f"Role: load the {marker} skill."
-                }), role)
+            for line in (f"Role: load the {marker} skill.", f"Role: ${marker}", f"/{marker}"):
+                with self.subTest(line=line):
+                    self.assertEqual(sweep.task_role({
+                        "task_title": "#553: resume", "spec": f"Resume the task.\n{line}\nContinue from the handoff."
+                    }), role)
+        for line in ("Use /worker", "/reviewer-help", "Role: $worker later"):
+            with self.subTest(line=line):
+                self.assertIsNone(sweep.task_role({"task_title": "#553: resume", "spec": line}))
 
     def test_followup_appearing_during_seat_selection_defers_restart(self):
         f = self.fleet

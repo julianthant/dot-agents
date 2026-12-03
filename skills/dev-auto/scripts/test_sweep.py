@@ -3676,6 +3676,43 @@ with TemporaryDirectory() as tmp:
     assert "already queued or running" in lines(20_000, [{"status": "in_progress", "event": "schedule"}])
     assert sent == [listing]
 
+def check_full_run_admission(head, busy, expected):
+    old_head = "a" * 40
+    now = 30_000
+    recent = {"id": 41, "run_attempt": 1, "head_sha": old_head, "event": "workflow_dispatch",
+              "status": "completed", "conclusion": "failure", "created_at": "1970-01-01T07:00:00Z"}
+    no_op = dict(recent, id=42, conclusion="success", created_at="1970-01-01T08:00:00Z")
+    started = {"name": "Start the full run", "conclusion": "success"}
+
+    def read(source, **query):
+        if source == "heads":
+            return {"hr-relay": {"development": head}}
+        if source == "runs":
+            if query.get("status"):
+                return ([{"head_branch": "task/other", "status": "queued"}]
+                        if busy and query["status"] == "queued" else [])
+            return [run for run in (no_op, recent) if query.get("sha", old_head) == old_head]
+        assert source in ("jobs", "full-runs"), (source, query)
+        if source == "full-runs":
+            return [no_op, recent]
+        ran = str(query["id"]) == "41"
+        return {"jobs": [
+            {"name": "decide", "steps": [started if ran else dict(started, conclusion="skipped")]},
+            {"name": "full", "conclusion": "failure" if ran else "skipped"},
+        ]}
+
+    with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output, (
+        patch.object(sweep, "FULL_RUN_STAMP", Path(tmp) / "full-run.json")
+    ), patch.object(sweep, "command") as command, patch.object(sweep.github_poller, "read", side_effect=read):
+        sweep.full_run_tick(now)
+    check.assertEqual(command.call_count, int(expected == "dispatched"), output.getvalue())
+    assert expected in output.getvalue(), output.getvalue()
+
+
+check_full_run_admission("a" * 40, False, "already failed its full run")
+check_full_run_admission("b" * 40, False, "dispatched")
+check_full_run_admission("b" * 40, True, "started in the last 6 hours")
+
 # Run fill against a real detached checkout and an Orca receipt with a pasted, unrun Grok prompt.
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()

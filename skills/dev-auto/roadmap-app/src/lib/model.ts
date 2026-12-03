@@ -11,8 +11,8 @@ export type DevPr = { n: number; t: string; head: string; auto: boolean; draft: 
 type Checkpoint = 'pending' | 'active' | 'done' | 'failed' | 'skipped'
 type NowState = {
   stage: 0 | 1 | 2 | 3; status: string; warning: boolean
-  checkpoints: [Checkpoint, Checkpoint, Checkpoint, Checkpoint]
-  step?: string | null; statusUrl?: string | null
+  checkpoints: [Checkpoint, Checkpoint, Checkpoint, 'pending' | 'active' | 'done']
+  step?: string | null
   who: { role: string; model: string | null; host: string }[]
   pr: (DevPr & { repo: 'hr-relay' | 'dot-agents' }) | null
 }

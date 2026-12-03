@@ -63,7 +63,7 @@ hr-relay a file is over its ceiling when the size guard lists it in
   the seam with no production change; then move-only changes with no assertion change; then
   interface cleanup.
 - **T2, reading budget.** A coder reads at most 4,000 lines of source. A ticket inside a larger
-  file names the line ranges it changes and the one internal module it extracts.
+  file names the symbols it changes and the one internal module it extracts.
 - **T3, no shared oversized file.** Two open tickets never own the same file over its size
   ceiling: give it to one ticket and let the others own what it extracts. The sweep refuses to
   start a ticket while a live ticket owns such a file with it. Ready tickets can run in parallel
@@ -76,17 +76,17 @@ List the over-ceiling files with `git show <ref>:tests/architecture/tooling/help
 and count a file's lines with `git grep -I -c '' <ref> -- <path>`. Check each
 deepening ticket against T1 to T4 before quizzing the user.
 
-For example, deepening a 3,000-line `run-queue.ts` around its projection module (lines 900-1,600),
+For example, deepening a 3,000-line `run-queue.ts` around its `projectRunQueue` function,
 behind the `RunQueue` interface the operator picked, is three tickets in a chain:
 
 1. `Run queue / Seam tests`: owns a new test file; tests the projection through `RunQueue` with
-   no production change; reads lines 900-1,600.
+   no production change.
 2. `Run queue / Extract projection`: owns `run-queue.ts` and the new `run-queue-projection.ts`;
-   moves lines 900-1,600 there with no assertion change; blocked by 1.
+   moves `projectRunQueue` there with no assertion change; blocked by 1.
 3. `Run queue / Interface`: owns `run-queue-projection.ts` and the callers outside `run-queue.ts`;
    callers use `RunQueue`; blocked by 2.
 
-Each ticket names its line ranges and the one module, reads under 4,000 lines and carries the
+Each ticket names its files and symbols, reads under 4,000 lines and carries the
 picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-queue.ts`, and
 `run-queue-projection.ts` stays under the ceiling (T3).
 
@@ -95,7 +95,22 @@ tier. Tickets that can run at the same time may share files at or below their si
 Give each over-ceiling file to one ticket (T3). Group tickets into waves based on their blockers
 and assign each wave Start and Target dates.
 
-### 5. Quiz the user
+### 5. Check move feasibility
+
+Before publishing any move, split or extraction ticket, perform the literal change described in
+the brief on a scratch branch from the current base. Follow the repository's verification rules
+to run its architecture tests and typecheck. Measure each capped part of the resulting interface
+(for example, hook inputs, captured values or parameters). Record the base SHA, check results
+and measured counts against their caps in the brief.
+
+Include any required guard edits in `Owned paths` or link to the repository's standing rule that
+grants those implied paths. If the move fails a guard that must stay intact or exceeds a cap,
+redesign and recheck it or drop it. Publish only after the check passes. Draft dependent tickets,
+including interface follow-ups, only after their prerequisite move passes.
+
+In briefs, cite symbols and repo-relative files. Omit line numbers.
+
+### 6. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each ticket, show:
 
@@ -112,8 +127,9 @@ Ask the user:
 - Should any tickets be merged or split further?
 
 Iterate until the user approves the breakdown.
+Repeat the feasibility check for any move, split or extraction changed during this iteration.
 
-### 6. Publish the GitHub issues
+### 7. Publish the GitHub issues
 
 Read the Project ID with `gh project view 5 --owner julianthant --format json` and the live field
 and Area option IDs with `gh project field-list 5 --owner julianthant --format json`. Use the

@@ -500,6 +500,71 @@ class Roadmap(unittest.TestCase):
         live = roadmap.render()["issues"][1]["now"]
         self.assertEqual((live["stage"], live["status"], live["who"]), (1, "Waiting for CI", []))
 
+    def test_active_runs_lookup_includes_other_branches(self):
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        run = {"id": 7, "head_branch": "task/example", "status": "queued"}
+        path = f"{root}/runs?per_page=100&status=queued"
+        self.replies[path] = R200.format(tag="active", body=json.dumps({"workflow_runs": [run]}))
+        query = {"repo": "hr-relay", "status": "queued"}
+        with self.assertRaisesRegex(ValueError, "provide only a queued or in_progress status"):
+            self.poller.read("runs", dict(query, status="completed"))
+        with self.assertRaisesRegex(ValueError, "provide only a queued or in_progress status"):
+            self.poller.read("runs", dict(query, page="2"))
+        self.assertIsNone(self.poller.read("runs", query)["data"])
+        self.poller.poll_details()
+        response = self.poller.read("runs", query)
+        self.assertFalse(response["stale"])
+        self.assertEqual([(row["id"], row["head_branch"]) for row in response["data"]], [(7, "task/example")])
+
+    def test_full_run_admission_resolves_across_sweep_intervals_from_a_cold_cache(self):
+        sha = "a" * 40
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        jobs_path = f"{root}/runs/17/attempts/1/jobs?per_page=100"
+        run = {"id": 17, "run_attempt": 1, "head_sha": sha, "status": "completed",
+               "event": "workflow_dispatch", "conclusion": "success"}
+        self.replies.update({
+            f"{root}/workflows/full.yml/runs?branch=development&per_page=100": R200.format(
+                tag="runs", body=json.dumps({"workflow_runs": [run]})),
+            jobs_path: R200.format(
+                tag="jobs", body=json.dumps({"jobs": [{"name": "full", "conclusion": "success"}]})),
+        })
+        with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller) as server:
+            url = f"http://127.0.0.1:{server.server_port}/full-run-admission"
+            serving = Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            try:
+                for expected_requests in (0, 1, 3):
+                    self.poller.set("heads", {"hr-relay": {"development": sha}})
+                    with urlopen(url, timeout=5) as response:
+                        result = json.load(response)
+                    self.assertFalse(result["stale"])
+                    self.assertEqual(len(self.sent), expected_requests)
+                    if expected_requests < 3:
+                        self.assertIsNone(result["data"])
+                        self.now += 180
+                        self.poller.poll_details()
+                self.assertIn("already passed its full run 17", result["data"]["reason"])
+                self.now += 15
+                self.poller.poll_details()
+                self.assertNotIn(jobs_path, self.poller.demand)
+                self.assertEqual(sum(call[-1] == jobs_path for call in self.sent), 1)
+            finally:
+                server.shutdown()
+                serving.join(5)
+
+    def test_run_lookup_by_id_and_attempt_reads_the_requested_attempt(self):
+        root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        path = f"{root}/runs/17/attempts/1"
+        self.replies[path] = R200.format(tag="first", body=json.dumps(
+            {"id": 17, "run_attempt": 1, "conclusion": "failure"}))
+        query = {"repo": "hr-relay", "id": "17", "attempt": "1"}
+        with self.assertRaisesRegex(ValueError, "run attempt must be decimal"):
+            self.poller.read("runs", dict(query, attempt="latest"))
+        self.assertIsNone(self.poller.read("runs", query)["data"])
+        self.poller.poll_details()
+        data = self.poller.read("runs", query)["data"]
+        self.assertEqual((data["id"], data["run_attempt"], data["conclusion"]), (17, 1, "failure"))
+
     def test_task_ci_uses_only_the_pushed_head_from_the_latest_poll(self):
         self.heads = "new refs/heads/task/lane/1\n"
         run = {"head_branch": "task/lane/1", "head_sha": "old", "event": "push", "path": ".github/workflows/development.yml",

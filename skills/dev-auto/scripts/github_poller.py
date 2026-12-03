@@ -15,6 +15,7 @@ from urllib.request import urlopen
 OWNER = "julianthant"
 REPOS = ("hr-relay", "dot-agents")
 STALE_SECONDS = 60
+SWEEP_LOOKUP_SECONDS = 300
 DETAILS_PER_PASS = 24
 RUN_INTERVAL = 5
 IDLE_AGENTS_INTERVAL = 30
@@ -189,7 +190,7 @@ class Poller:
         self.cache = {}
         self.demand = {}
         self.numbered = {}
-        self.full_jobs = {}  # (run id, attempt) -> the `full` job's conclusion, for roadmap fullRun
+        self.full_jobs = {}  # (run id, attempt) -> terminal verdict and start evidence
         self.lock = Lock()
         self.agents_wait_at = self.agents_attempt_at = float("-inf")
 
@@ -229,8 +230,8 @@ class Poller:
         now = self.clock()
         interval = 15 * self.rest.slowdown()
         with self.lock:
-            for endpoint, (_, last_read, _) in list(self.demand.items()):
-                if now - last_read > STALE_SECONDS:
+            for endpoint, (_, expires, _) in list(self.demand.items()):
+                if now > expires:
                     del self.demand[endpoint]
                     self.cache.pop(endpoint, None)
             ready = sorted((attempted, endpoint) for endpoint, (_, _, attempted) in self.demand.items()
@@ -238,8 +239,8 @@ class Poller:
         errors = []
         for _, endpoint in ready:
             with self.lock:
-                sample, last_read, _ = self.demand[endpoint]
-                self.demand[endpoint] = (sample, last_read, self.clock())
+                sample, expires, _ = self.demand[endpoint]
+                self.demand[endpoint] = (sample, expires, self.clock())
             try:
                 data = conditional(self.cache, endpoint, lambda value: value, self.rest.poll)
             except (Unavailable, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
@@ -248,20 +249,25 @@ class Poller:
                     break
                 continue
             with self.lock:
-                _, last_read, attempted = self.demand[endpoint]
-                self.demand[endpoint] = (Sample(data, self.clock()), last_read, attempted)
+                _, expires, attempted = self.demand[endpoint]
+                self.demand[endpoint] = (Sample(data, self.clock()), expires, attempted)
         if errors:
             raise Unavailable(f"{len(errors)} GitHub detail request(s) failed: {errors[0]}")
 
-    def demand_sample(self, endpoint):
+    def demand_sample(self, endpoint, *, keep_for=STALE_SECONDS):
         now = self.clock()
         with self.lock:
             if endpoint not in self.demand and len(self.demand) >= 100:
                 raise Unavailable("roadmap has too many pending GitHub lookups")
-            sample, _, attempted = self.demand.get(endpoint, (Sample(None, now), now, float("-inf")))
-            # Keep an unresolved lookup pending for at most a freshness window.
-            self.demand[endpoint] = (sample, now, attempted)
+            sample, expires, attempted = self.demand.get(endpoint, (Sample(None, now), now, float("-inf")))
+            self.demand[endpoint] = (sample, max(expires, now + keep_for), attempted)
             return sample
+
+    def retire_detail(self, endpoint):
+        with self.lock:
+            if entry := self.demand.get(endpoint):
+                sample, expires, attempted = entry
+                self.demand[endpoint] = (sample, min(expires, self.clock()), attempted)
 
     def numbered_sample(self, key):
         now = self.clock()
@@ -310,7 +316,12 @@ class Poller:
                 endpoint = f"{root}/runs/{run}/attempts/{attempt}/jobs?per_page=100"
                 sample = self.demand_sample(endpoint)
             elif source == "runs" and query.get("id", "").isdecimal():
-                sample = self.demand_sample(f"{root}/runs/{query['id']}")
+                endpoint = f"{root}/runs/{query['id']}"
+                if attempt := query.get("attempt"):
+                    if not attempt.isdecimal():
+                        raise ValueError("run attempt must be decimal")
+                    endpoint += f"/attempts/{attempt}"
+                sample = self.demand_sample(endpoint, keep_for=SWEEP_LOOKUP_SECONDS if attempt else STALE_SECONDS)
                 sample = Sample(run_summary(sample.data) if sample.data else None, sample.at)
             elif source == "runs":
                 sample = self.read_runs(repo, root, query)
@@ -320,6 +331,11 @@ class Poller:
 
     def read_runs(self, repo, root, query):
         sha, branch = query.get("sha"), query.get("branch")
+        if status := query.get("status"):
+            if status not in ("queued", "in_progress") or set(query) - {"repo", "status"}:
+                raise ValueError("provide only a queued or in_progress status for repository-wide runs")
+            sample = self.demand_sample(f"{root}/runs?per_page=100&status={status}", keep_for=SWEEP_LOOKUP_SECONDS)
+            return Sample(runs(sample.data) if sample.data is not None else None, sample.at)
         if bool(sha) == bool(branch) or (sha and not SHA.fullmatch(sha)):
             raise ValueError("provide a full SHA or a branch")
         workflow, event = query.get("workflow"), query.get("event")

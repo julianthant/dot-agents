@@ -3423,19 +3423,27 @@ FULL_RUN_REPO = "julianthant/hr-relay"
 FULL_RUN_WORKFLOW = "full.yml"
 FULL_RUN_BRANCH = "development"
 FULL_RUN_SECONDS = 20 * 60
+FULL_RUN_RECENT_SECONDS = 6 * 60 * 60
+FULL_RUN_EVENTS = ("schedule", "workflow_dispatch")
 FULL_RUN_STAMP = SNAPSHOT.with_name("full-run.json")
 
 
 def full_run_tick(now=None):
-    """Dispatch the development full run at most every 20 minutes; the workflow decides whether it is needed."""
+    """Dispatch the development full run at most every 20 minutes when eligible."""
     now = time.time() if now is None else now
     last = read_stamp().get("at", 0)
     if now - last < FULL_RUN_SECONDS:
         log("full-run", "skipped: dispatched within 20 minutes")
         return
-    runs = github_state("runs", repo="hr-relay", workflow=FULL_RUN_WORKFLOW, branch=FULL_RUN_BRANCH)
-    if any(r.get("status") in ("queued", "in_progress", "waiting", "requested", "pending") for r in runs):
-        log("full-run", "skipped: a full run is already queued or running")
+    try:
+        admission = github_state("full-run-admission")
+        reason = admission["reason"]
+        if not reason and github_state("heads").get("hr-relay", {}).get(FULL_RUN_BRANCH) != admission["head"]:
+            reason = "development moved during the admission check"
+    except OrcaError as error:
+        reason = str(error)
+    if reason:
+        log("full-run", f"skipped: {reason}")
         return
     out = command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH) or ""
     # gh prints the created run's URL when GitHub returns it; signal_tick watches only runs it recorded.

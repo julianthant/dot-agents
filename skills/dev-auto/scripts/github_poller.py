@@ -15,6 +15,7 @@ from urllib.request import urlopen
 OWNER = "julianthant"
 REPOS = ("hr-relay", "dot-agents")
 STALE_SECONDS = 60
+SWEEP_LOOKUP_SECONDS = 300
 DETAILS_PER_PASS = 24
 RUN_INTERVAL = 5
 IDLE_AGENTS_INTERVAL = 30
@@ -189,7 +190,7 @@ class Poller:
         self.cache = {}
         self.demand = {}
         self.numbered = {}
-        self.full_jobs = {}  # (run id, attempt) -> the `full` job's conclusion, for roadmap fullRun
+        self.full_jobs = {}  # (run id, attempt) -> terminal verdict and start evidence
         self.lock = Lock()
         self.agents_wait_at = self.agents_attempt_at = float("-inf")
 
@@ -229,8 +230,8 @@ class Poller:
         now = self.clock()
         interval = 15 * self.rest.slowdown()
         with self.lock:
-            for endpoint, (_, last_read, _) in list(self.demand.items()):
-                if now - last_read > STALE_SECONDS:
+            for endpoint, (_, expires, _) in list(self.demand.items()):
+                if now > expires:
                     del self.demand[endpoint]
                     self.cache.pop(endpoint, None)
             ready = sorted((attempted, endpoint) for endpoint, (_, _, attempted) in self.demand.items()
@@ -238,8 +239,8 @@ class Poller:
         errors = []
         for _, endpoint in ready:
             with self.lock:
-                sample, last_read, _ = self.demand[endpoint]
-                self.demand[endpoint] = (sample, last_read, self.clock())
+                sample, expires, _ = self.demand[endpoint]
+                self.demand[endpoint] = (sample, expires, self.clock())
             try:
                 data = conditional(self.cache, endpoint, lambda value: value, self.rest.poll)
             except (Unavailable, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
@@ -248,19 +249,18 @@ class Poller:
                     break
                 continue
             with self.lock:
-                _, last_read, attempted = self.demand[endpoint]
-                self.demand[endpoint] = (Sample(data, self.clock()), last_read, attempted)
+                _, expires, attempted = self.demand[endpoint]
+                self.demand[endpoint] = (Sample(data, self.clock()), expires, attempted)
         if errors:
             raise Unavailable(f"{len(errors)} GitHub detail request(s) failed: {errors[0]}")
 
-    def demand_sample(self, endpoint):
+    def demand_sample(self, endpoint, *, keep_for=STALE_SECONDS):
         now = self.clock()
         with self.lock:
             if endpoint not in self.demand and len(self.demand) >= 100:
                 raise Unavailable("roadmap has too many pending GitHub lookups")
-            sample, _, attempted = self.demand.get(endpoint, (Sample(None, now), now, float("-inf")))
-            # Keep an unresolved lookup pending for at most a freshness window.
-            self.demand[endpoint] = (sample, now, attempted)
+            sample, expires, attempted = self.demand.get(endpoint, (Sample(None, now), now, float("-inf")))
+            self.demand[endpoint] = (sample, max(expires, now + keep_for), attempted)
             return sample
 
     def numbered_sample(self, key):
@@ -315,7 +315,7 @@ class Poller:
                     if not attempt.isdecimal():
                         raise ValueError("run attempt must be decimal")
                     endpoint += f"/attempts/{attempt}"
-                sample = self.demand_sample(endpoint)
+                sample = self.demand_sample(endpoint, keep_for=SWEEP_LOOKUP_SECONDS if attempt else STALE_SECONDS)
                 sample = Sample(run_summary(sample.data) if sample.data else None, sample.at)
             elif source == "runs":
                 sample = self.read_runs(repo, root, query)
@@ -326,23 +326,15 @@ class Poller:
     def read_runs(self, repo, root, query):
         sha, branch = query.get("sha"), query.get("branch")
         if status := query.get("status"):
-            if status not in ("queued", "in_progress") or sha or branch or query.get("workflow") or query.get("event"):
+            if status not in ("queued", "in_progress") or set(query) - {"repo", "status"}:
                 raise ValueError("provide only a queued or in_progress status for repository-wide runs")
-            sample = self.demand_sample(f"{root}/runs?per_page=100&status={status}")
+            sample = self.demand_sample(f"{root}/runs?per_page=100&status={status}", keep_for=SWEEP_LOOKUP_SECONDS)
             return Sample(runs(sample.data) if sample.data is not None else None, sample.at)
         if bool(sha) == bool(branch) or (sha and not SHA.fullmatch(sha)):
             raise ValueError("provide a full SHA or a branch")
         workflow, event = query.get("workflow"), query.get("event")
         if workflow and not re.fullmatch(r"[\w.-]+\.ya?ml", workflow):
             raise ValueError("invalid workflow name")
-        if page := query.get("page"):
-            if not workflow or not re.fullmatch(r"[1-9][0-9]{0,4}", page):
-                raise ValueError("provide a workflow and a positive run page")
-            args = {"per_page": 100, "page": page, "head_sha" if sha else "branch": sha or branch}
-            if event:
-                args["event"] = event
-            sample = self.demand_sample(f"{root}/workflows/{workflow}/runs?{urlencode(args)}")
-            return Sample(runs(sample.data) if sample.data is not None else None, sample.at)
         if repo == "dot-agents" and query.get("waiting") == "1":
             with self.lock:
                 self.agents_wait_at = self.clock()
@@ -413,7 +405,7 @@ def read(source, *, wait_for_fresh=0, **query):
                 raise ValueError("unexpected roadmap response")
         except (URLError, TimeoutError, OSError, ValueError) as e:
             raise Unavailable(f"roadmap server unavailable at {base} ({e})") from e
-        if not result["stale"] and (result["data"] is not None or not wait_for_fresh):
+        if not result["stale"]:
             return result["data"]
         remaining = deadline - time.monotonic()
         if remaining > 0:
@@ -421,7 +413,5 @@ def read(source, *, wait_for_fresh=0, **query):
             timeout = min(5, deadline - time.monotonic())
             if timeout > 0:
                 continue
-        if not result["stale"]:
-            return result["data"]
         age = result.get("ageSeconds")
         raise Unavailable(f"roadmap {source} data is stale" + (f" ({age:.0f}s old)" if age is not None else " (no fresh sample)"))

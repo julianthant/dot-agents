@@ -3650,14 +3650,15 @@ with TemporaryDirectory() as tmp:
     stamp = Path(tmp) / "full-run.json"
     sent = []
 
-    def lines(now, runs):
+    def lines(now, reason=None):
         out = io.StringIO()
+
         def read(source, **query):
-            query.pop("wait_for_fresh", None)
             sent.append((source, query))
             if source == "heads":
                 return {"hr-relay": {"development": "a" * 40}}
-            return runs if (source, query) == listing else []
+            assert source == "full-run-admission", source
+            return {"head": "a" * 40, "reason": reason}
 
         def write(*args):
             assert args == dispatch, args
@@ -3668,23 +3669,17 @@ with TemporaryDirectory() as tmp:
             sweep.full_run_tick(now)
         return out.getvalue()
 
-    listing = ("runs", {"repo": "hr-relay", "workflow": "full.yml", "branch": "development"})
-    admission = [
-        ("heads", {"repo": "hr-relay"}),
-        ("runs", {"repo": "hr-relay", "workflow": "full.yml", "page": 1, "sha": "a" * 40}),
-        ("runs", {"repo": "hr-relay", "status": "queued"}),
-        ("runs", {"repo": "hr-relay", "status": "in_progress"}),
-        ("heads", {"repo": "hr-relay"}),
-    ]
+    admission = ("full-run-admission", {})
     dispatch = ("gh", "workflow", "run", "full.yml", "-R", "julianthant/hr-relay", "--ref", "development")
-    assert "dispatched" in lines(10_000, [{"status": "completed", "event": "push"}])
-    assert sent == [listing, *admission, dispatch]
+    assert "dispatched" in lines(10_000)
+    assert sent == [admission, ("heads", {}), dispatch]
     sent.clear()
-    assert "within 20 minutes" in lines(10_000 + 1199, []) and sent == []
-    assert "dispatched" in lines(10_000 + 1200, [])
+    assert "within 20 minutes" in lines(10_000 + 1199) and sent == []
+    assert "dispatched" in lines(10_000 + 1200)
     sent.clear()
-    assert "already queued or running" in lines(20_000, [{"status": "in_progress", "event": "schedule"}])
-    assert sent == [listing]
+    assert "already queued or running" in lines(20_000, "a full run is already queued or running")
+    assert sent == [admission]
+
 
 def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00:00Z", rerun=False, moved_to=None):
     old_head = "a" * 40
@@ -3694,30 +3689,42 @@ def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00
     no_op = dict(recent, id=42, conclusion="success", created_at="1970-01-01T08:00:00Z")
     started = {"name": "Start the full run", "conclusion": "success"}
     latest = dict(recent, run_attempt=2, conclusion="cancelled") if rerun else recent
-    heads = iter((head, moved_to or head))
-
-    def read(source, **query):
-        if source == "heads":
-            return {"hr-relay": {"development": next(heads)}}
-        if source == "runs":
-            if query.get("id"):
-                assert (query["id"], query["attempt"]) == (41, 1)
-                return recent
-            if query.get("status"):
-                return ([{"head_branch": "task/other", "status": "queued"}]
-                        if busy and query["status"] == "queued" else [])
-            return [run for run in (no_op, latest) if query.get("sha", old_head) == old_head]
-        assert source == "jobs", (source, query)
-        ran = (query["id"], query["attempt"]) == (41, 1)
-        return {"jobs": [
+    poller = sweep.github_poller.Poller(clock=lambda: now)
+    poller.set("heads", {"hr-relay": {"development": head}})
+    root = "repos/julianthant/hr-relay/actions"
+    responses = {
+        f"{root}/workflows/full.yml/runs?branch=development&per_page=100": {"workflow_runs": [no_op, latest]},
+        f"{root}/runs?per_page=100&status=queued": {
+            "workflow_runs": [{"head_branch": "task/other", "status": "queued"}] if busy else [],
+        },
+        f"{root}/runs?per_page=100&status=in_progress": {"workflow_runs": []},
+        f"{root}/runs/41/attempts/1": recent,
+    }
+    for run in (no_op, latest, recent):
+        ran = (run["id"], run["run_attempt"]) == (41, 1)
+        responses[f"{root}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"] = {"jobs": [
             {"name": "decide", "steps": [started if ran else dict(started, conclusion="skipped")]},
             {"name": "full", "conclusion": "failure" if ran else "skipped"},
         ]}
 
+    def read(source, **query):
+        if source == "heads":
+            return {"hr-relay": {"development": moved_to or head}}
+        assert source == "full-run-admission", (source, query)
+        return roadmap.full_run_admission(poller)["data"]
+
+    def poll(endpoint, etag):
+        return 200, None, json.dumps(responses[endpoint])
+
     with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output,
           patch.object(sweep, "FULL_RUN_STAMP", Path(tmp) / "full-run.json"),
           patch.object(sweep, "command", return_value="") as command,
-          patch.object(sweep.github_poller, "read", side_effect=read)):
+          patch.object(sweep.github_poller, "read", side_effect=read),
+          patch.object(poller.rest, "poll", side_effect=poll)):
+        for _ in range(10):
+            if roadmap.full_run_admission(poller)["data"] is not None:
+                break
+            poller.poll_details()
         sweep.full_run_tick(now)
     check.assertEqual(command.call_count, int(expected == "dispatched"), output.getvalue())
     assert expected in output.getvalue(), output.getvalue()

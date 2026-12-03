@@ -3428,76 +3428,6 @@ FULL_RUN_EVENTS = ("schedule", "workflow_dispatch")
 FULL_RUN_STAMP = SNAPSHOT.with_name("full-run.json")
 
 
-def full_run_history(state, **scope):
-    page = 1
-    while True:
-        runs = state("runs", workflow=FULL_RUN_WORKFLOW, page=page, **scope)
-        yield runs
-        if len(runs) < 100:
-            return
-        page += 1
-
-
-def full_run_job(state, run, name):
-    jobs = state("jobs", id=run["id"], attempt=run["run_attempt"])["jobs"]
-    return next((job for job in jobs if job["name"] == name), {})
-
-
-def full_run_verdict(state, run):
-    for attempt in range(run["run_attempt"], 0, -1):
-        previous = run if attempt == run["run_attempt"] else state("runs", id=run["id"], attempt=attempt)
-        if previous["status"] != "completed":
-            continue
-        conclusion = full_run_job(state, previous, "full").get("conclusion")
-        if conclusion == "success":
-            return "passed"
-        if conclusion == "failure" and previous["conclusion"] == "failure":
-            return "failed"
-    return None
-
-
-def recent_started_full_run(state, now):
-    cutoff = datetime.datetime.fromtimestamp(now - FULL_RUN_RECENT_SECONDS, datetime.timezone.utc)
-    for page in full_run_history(state, branch=FULL_RUN_BRANCH):
-        recent = [run for run in page if run["event"] in FULL_RUN_EVENTS
-                  and datetime.datetime.fromisoformat(run["created_at"]) >= cutoff]
-        for start in range(0, len(recent), 12):
-            batch = recent[start:start + 12]
-            with ThreadPoolExecutor(max_workers=len(batch)) as reads:
-                for run, decide in zip(batch, reads.map(partial(full_run_job, state, name="decide"), batch)):
-                    if any(step["name"] == "Start the full run" and step["conclusion"] == "success"
-                           for step in decide.get("steps") or []):
-                        return run
-        if page and datetime.datetime.fromisoformat(page[-1]["created_at"]) < cutoff:
-            return None
-    return None
-
-
-def full_run_skip(now):
-    deadline = time.monotonic() + 30
-
-    def state(source, **query):
-        return github_state(source, repo="hr-relay", wait_for_fresh=max(0, deadline - time.monotonic()), **query)
-
-    runs = state("runs", workflow=FULL_RUN_WORKFLOW, branch=FULL_RUN_BRANCH)
-    if any(r["status"] in ("queued", "in_progress", "waiting", "requested", "pending") for r in runs):
-        return "a full run is already queued or running"
-
-    head = state("heads")["hr-relay"][FULL_RUN_BRANCH]
-    for page in full_run_history(state, sha=head):
-        # Green admission-only runs follow the first real run of an unchanged head.
-        for run in reversed(page):
-            if run["event"] in FULL_RUN_EVENTS and (verdict := full_run_verdict(state, run)):
-                return f"development {head} already {verdict} its full run {run['id']}"
-
-    if state("runs", status="queued") or state("runs", status="in_progress"):
-        if run := recent_started_full_run(state, now):
-            return f"CI is busy and full run {run['id']} started in the last 6 hours"
-    if state("heads")["hr-relay"][FULL_RUN_BRANCH] != head:
-        return "development moved during the admission check"
-    return None
-
-
 def full_run_tick(now=None):
     """Dispatch the development full run at most every 20 minutes when eligible."""
     now = time.time() if now is None else now
@@ -3505,7 +3435,14 @@ def full_run_tick(now=None):
     if now - last < FULL_RUN_SECONDS:
         log("full-run", "skipped: dispatched within 20 minutes")
         return
-    if reason := full_run_skip(now):
+    try:
+        admission = github_state("full-run-admission")
+        reason = admission["reason"]
+        if not reason and github_state("heads").get("hr-relay", {}).get(FULL_RUN_BRANCH) != admission["head"]:
+            reason = "development moved during the admission check"
+    except OrcaError as error:
+        reason = str(error)
+    if reason:
         log("full-run", f"skipped: {reason}")
         return
     out = command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH) or ""

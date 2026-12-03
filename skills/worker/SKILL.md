@@ -229,12 +229,11 @@ the same interval as Land until `state` is `CLOSED` and `closedByPullRequest` ma
 number and full repository of your merged PR.
 Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
 
-1. From the assigned worktree, verify its registered path and task branch with
+1. Save your own progress scratch files outside the worktree before checking whether it is clean.
+   Leave any unknown files in place. From the assigned worktree, verify its registered path and task branch with
    `git worktree list --porcelain`. Use the merged PR's `headRefOid` for these three checks:
    - `git rev-parse HEAD` equals the merged PR's head SHA.
-   - `git status --porcelain --untracked-files=all --ignore-submodules=none` is empty. Save your
-     own progress scratch files outside the worktree first so an untracked progress file can
-     survive cleanup. Leave any unknown files in place.
+   - `git status --porcelain --untracked-files=all --ignore-submodules=none` is empty.
    - `git ls-remote --heads origin refs/heads/<task branch>` shows that same SHA or is empty
      because GitHub already deleted the branch.
 
@@ -262,24 +261,21 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
 
    On an uncertain deletion, confirm the ref is absent with the same `git ls-remote` query
    before continuing. Ask the orchestrator if it is still present or the result is unconfirmed.
-4. Send one `worker_done --outcome succeeded` with the SHA, PR URL, green run URL and merge commit.
-   Use your dispatched handle and IDs from the preamble. Send it before removing the worktree:
-   removing the checkout your pane runs in loses the report.
-5. Then, in the same turn, recheck the assigned branch, HEAD and clean tree, and remove the
-   worktree from outside it. Move to the repository's main checkout (the first entry of
-   `git worktree list --porcelain`) and remove the verified path:
+4. Finish from the repository's main checkout, the first entry of `git worktree list --porcelain`.
+   In one shell invocation from there, send one `worker_done --outcome succeeded` with the SHA,
+   PR URL, green run URL and merge commit. Use the dispatched handle and IDs from the preamble.
+   Gate cleanup on the successful report receipt. Recheck the assigned branch, HEAD and clean
+   tree and remove the verified path with `git worktree remove`:
 
    ```sh
-   cd "$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
-   git worktree remove <verified worktree path>
+   git -C <main checkout> worktree remove <verified worktree path>
    ```
 
    Check `git worktree list --porcelain` again. Once the checkout is gone and no worktree has the
    branch checked out, remove its local ref with
-   `git update-ref -d refs/heads/<task branch> <merged PR head SHA>`. If removal fails, tell the
-   orchestrator with the path and error:
-   `orca orchestration send --from <your handle> --type escalation --subject "worktree removal failed" --body <text>`.
-   Then stop.
+   `git -C <main checkout> update-ref -d refs/heads/<task branch> <merged PR head SHA>`.
+   If the Dispatch requires returning immediately after the report, or a recheck or removal fails,
+   leave the worktree for the sweep's close phase. Stop after the receipt and any permitted cleanup.
 
 ## Limits
 

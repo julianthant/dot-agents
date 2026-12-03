@@ -1288,6 +1288,20 @@ with patch.object(sweep, "runtime", side_effect=[{"worktrees": trees, "truncated
 check.assertEqual([(t.get("occupied", False), t["busy"]) for t in items],
                   [(True, True), (True, True), (True, False), (False, False)])
 check.assertIn("task/closed/lane", out.getvalue())
+
+for host in ("local", "Juzzark-WSL"):
+    counts, events = {}, []
+    trees = [{"id": name, "branch": f"refs/heads/task/demo/{name}"} for name in ("open", "closed", "merged", "unknown")]
+    terms = [{"worktreeId": tree["id"], "handle": tree["id"], "agentIdentity": "codex", "branch": tree["branch"]}
+             for tree in trees]
+    replies = {"worktree": {"worktrees": trees, "truncated": False},
+               "terminal": {"terminals": terms, "truncated": False}}
+    with (patch.object(sweep, "runtime", side_effect=lambda verb, *_: replies[verb]),
+          patch.object(pick.account_usage, "host_orca", side_effect=lambda _, verb, *args: replies[verb])):
+        sweep.inventory(Path("/fixture"), [], "hr-relay", lambda *event: events.append(event), host, counts,
+                        closed={"closed", "merged"})
+    check.assertEqual(counts[host], 2)
+    check.assertEqual([event[1]["branch"] for event in events], ["task/demo/open", "task/demo/unknown"])
 check.assertEqual([t["number"] for t, a, _ in plan if a], [484])
 
 # A task report needs the current remote branch SHA and its own successful task workflow.
@@ -1518,7 +1532,8 @@ for reason in ("no review request", "no reviewer route", "no live coder found fo
 
 
 def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, comment_lost=False,
-                  worker_revived=False, merged=True, contained=False, dirty=False, refused=False, ticks=1):
+                  worker_revived=False, merged=True, contained=False, dirty=False, refused=False, ticks=1,
+                  host="local", reclaimable=False, standalone=False, published=False):
     root = Path(tmp)
     path = str(root / "task-tree")
     branch = "task/dev-auto/example"
@@ -1533,7 +1548,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     holds = root / "holds.json"
     handles = {"term_coder", "term_reviewer"}
     holds.write_text(json.dumps({handle: {"host": "local"} for handle in (*handles, "term_other")}))
-    args = SimpleNamespace(repo_path=root, issue=41, holds=holds)
+    args = SimpleNamespace(repo_path=root, issue=None if standalone else 41, holds=holds, closed_worktrees={})
     card = dict(id="card", agent={"text": "coder"}, stage={"name": "Merging"},
                 project={"number": 5, "owner": {"login": "julianthant"}})
     pr = dict(merged=True, headRefName=branch, headRefOid=sha, isCrossRepository=False,
@@ -1550,12 +1565,14 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     if liveness == "exited" and not settled:
         workers[0]["dispatchStatus"] = "dispatched"
     workers[0]["projection"]["liveness"] = {"verdict": liveness}
+    if reclaimable:
+        workers[0]["terminalState"] = "reclaimable"
     workers[1]["terminalState"] = "released"
     events = []
-    tree = dict(id=worktree, path=path, branch=ref, isMainWorktree=False)
+    tree = dict(id=worktree, path=path, branch=ref, head=sha, isMainWorktree=False)
     present = True
     local_ref = sha
-    remote_present = False
+    remote_present = published
     claim_tip = claim_sha
     claim_pushes = 0
     comments = []
@@ -1575,7 +1592,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
                 return json.dumps([comments])
             if args[-1] == "states=CLOSED":
                 assert 'name:"dot-agents"' in args[4]
-                return issue_page([issue])
+                return issue_page([] if standalone else [issue])
+            if standalone:
+                assert 'headRefName:"task/dev-auto/example"' in args[-1]
+                return json.dumps({"data": {"repository": {"b0": {"nodes": [dict(pr, number=123)]}}}})
             assert args[-2:] == ("-F", "number=41"), args
             assert args[-3] == f"repo={issue_repo}"
             return json.dumps({"data": {"repository": {"issue": issue}}})
@@ -1631,6 +1651,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         if args[:2] == ("worktree", "list"):
             return {"truncated": False, "worktrees": [tree] if present else []}
         if args[:2] == ("orchestration", "worker-list"):
+            if host != "local" and "--on" not in args:
+                return {"workers": [], "page": {"hasMore": False, "nextCursor": None}}
             if not present:
                 return {"workers": [], "page": {"hasMore": False, "nextCursor": None}}
             if "--cursor" in args:
@@ -1643,7 +1665,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             worker = next(w for w in workers if w["dispatchId"] == args[3])
             terminal = worker["agentTerminalHandle"] or "term_coder"
             status = worker["dispatchStatus"]
-            return {"dispatch": {"id": args[3], "runId": "run", "taskId": worker["taskId"],
+            return {"dispatch": {"id": args[3], "runId": "run" if host == "local" else "run_remote", "taskId": worker["taskId"],
                                  "assigneeHandle": terminal, "status": status},
                     "projection": {"liveness": {"verdict": "live" if worker_revived else liveness}},
                     "worker": {"dispatchId": args[3], "worktreeId": worktree, "effects": [
@@ -1666,6 +1688,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             return {"removed": True}
         raise AssertionError(args)
 
+    def read_host(target, *args):
+        assert target == host != "local", args
+        return orca(*args)
+
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
             patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(sweep, "supervisor", return_value=([], "run")), \
@@ -1674,8 +1700,12 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             patch.object(sweep, "project_fields", return_value=("project", [("status", "progress"),
                          ("stage", "coding"), ("agent", None)] + ([('step', None)] if dirty else []), ("stage", "needs"))), \
             patch.object(sweep.github_poller, "read", return_value={"closed": []}), \
+            patch.object(pick.account_usage, "load_config", return_value={"hosts": {host: {}}} if host != "local" else {}), \
+            patch.object(pick.account_usage, "host_checkout", return_value=str(root)), \
+            patch.object(pick.account_usage, "host_orca", side_effect=read_host), \
+            patch.object(pick.account_usage, "remote_output", side_effect=lambda target, _, argv: cli(*argv)), \
             patch.object(sweep, "runtime", side_effect=orca), patch.object(sweep, "command", side_effect=cli), \
-            redirect_stdout(io.StringIO()):
+            redirect_stdout(io.StringIO()) as output:
         for _ in range(ticks):
             try:
                 sweep.close_tick(args, db)
@@ -1690,8 +1720,17 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
     destructive = [event for event in events if event[:2] in
                    (RELEASE, ("worktree", "rm"), ("orchestration", "worker-stop"))]
-    if liveness != "exited" or worker_revived:
+    if reclaimable:
+        assert worktree in args.closed_worktrees[host]
+        assert '"branch": "task/dev-auto/example"' in output.getvalue()
+        assert f'"host": "{host}"' in output.getvalue()
+    if (liveness != "exited" and not reclaimable) or worker_revived:
         assert not destructive and not edits and present and local_ref == sha and claim_tip == claim_sha and not comments
+        return
+    if standalone or published:
+        assert not present and local_ref == sha and claim_tip == claim_sha and not edits and not comments
+        assert worktree in args.closed_worktrees[host]
+        assert '"branch": "task/dev-auto/example"' in output.getvalue()
         return
     if not (merged or contained) or dirty or refused:
         assert present and local_ref == sha and claim_tip == claim_sha and not comments
@@ -2395,6 +2434,16 @@ class SweepCleanPassAcceptance(TestCase):
     def test_close_leaves_dirty_contained_branch_and_worker_untouched(self):
         with TemporaryDirectory() as tmp:
             close_fixture(tmp, merged=False, contained=True, dirty=True)
+
+    def test_close_removes_settled_worktrees_with_retained_agent_panes(self):
+        for host in ("local", "Juzzark-WSL"):
+            with self.subTest(host=host), TemporaryDirectory() as tmp:
+                close_fixture(tmp, host=host, settled=True, liveness="live", reclaimable=True)
+
+    def test_close_removes_published_worktrees_without_deleting_their_branches(self):
+        for scenario in (dict(standalone=True), dict(merged=False, published=True)):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as tmp:
+                close_fixture(tmp, settled=True, **scenario)
 
 
 class WatchAcceptance(TestCase):

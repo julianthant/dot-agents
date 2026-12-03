@@ -62,6 +62,7 @@ class WeeklyRetro(TestCase):
         self.assertEqual(start["route"], tuple(sweep.fleet_seat.LIM["chains"]["loop_worker"][0].split("/")))
         args = start["worker_args"]
         self.assertIn("retro skill", args[args.index("--spec") + 1])
+        self.assertEqual(self.spec(0).splitlines()[1:3], ["/retro", "Role: $retro"])
         self.assertTrue(args[args.index("--task-title") + 1].startswith("retro "))
         for later in (180, DAY, 7 * DAY - 1):
             self.tick(NOW + later)

@@ -13,6 +13,10 @@ from unittest.mock import Mock, patch
 
 import seat as pick
 
+assert pick.role_prompt("antigravity", "reviewer").splitlines() == [
+    "Role: load the reviewer skill.", "Role: $reviewer", "/reviewer",
+]
+
 pro, mx = pick.LIM["claude"]["pro"], pick.LIM["claude"]["max"]
 plus, lite = pick.LIM["codex"]["plus"], pick.LIM["codex"]["prolite"]
 S, O = "claude-sonnet-5-5", "claude-opus-5-5"
@@ -793,6 +797,16 @@ with TemporaryDirectory() as temp:
         for agent_route in ("claude/claude-sonnet-5-5/high", "cursor/grok-4.7-high/high"):
             for start_args in ([*coder[:-1], agent_route, "--claim", held["sha"]], [*reviewer[:-1], agent_route]):
                 assert pick.main(start_args) == 0
+        for start_args, prefix, goal, heading, ending in (
+            ([*coder, "--claim", held["sha"]], "/worker\n",
+             "/goal Implement julianthant/hr-relay#58.", "/worker", f"\n{line}\n"),
+            (reviewer, f"{own_goal}\n/reviewer\n", own_goal, "/reviewer", ""),
+            (reviewer, f"{own_goal}\n/reviewer\nRole: $reviewer\n", own_goal, "/reviewer\nRole: $reviewer", ""),
+        ):
+            spec_file.write_text(prefix + custom)
+            assert pick.main([*start_args, "--spec-file", str(spec_file)]) == 0
+            args = starts.pop()["worker_args"]
+            assert args[args.index("--spec") + 1] == f"{goal}\n{heading}\n{custom}{ending}"
     replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
     assert len(starts) == 15, starts
     assert [k["request"] for k in starts[:4]] == [

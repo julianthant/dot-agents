@@ -109,6 +109,7 @@ with TemporaryDirectory() as tmp:
     assert started["worker_args"][:4] == ["--from", "term_anchor", "--run", "run_fleet"]
     assert started["worker_args"][-2:] == ["--worktree", "path:" + str(h.root / "hr-relay")]
     assert "signal" in spec_of(started) and "111 attempt 1" in spec_of(started) and "julianthant/hr-relay" in spec_of(started)
+    assert spec_of(started).splitlines()[1:3] == ["/signal", "Role: $signal"]
     h.tick(10_000 + 3 * SWEEP)
     assert len(h.starts) == 1, "a second tick must not start another signal worker"
     h.tick(20_000, dispatched=URL.format(222))

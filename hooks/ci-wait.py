@@ -2,7 +2,7 @@
 """Route fleet shell-tool GitHub reads through the roadmap."""
 
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import sys
@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from orca_worker import is_worker
 
 WRITES = {
-    "pr": {"create", "merge", "edit", "ready", "close", "reopen", "review"},
+    "pr": {"create", "comment", "merge", "edit", "ready", "close", "reopen", "review"},
     "issue": {"create", "comment", "edit", "close", "reopen"},
     "project": {"item-add", "item-edit", "item-delete", "item-archive"},
     "auth": {"git-credential", "setup-git"},
@@ -26,6 +26,8 @@ COMMENTS = "/comments?repo=<repo>&number=<issue>&page=1"
 PR = "/prs?repo=<repo>&number=<pr>"
 CI_WAIT = "Use ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch> to wait for task CI."
 SEPARATORS = ";&|()\n`"
+FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field")
+GRAPHQL_TOKENS = re.compile(r'"""(?:\\.|(?!""").)*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*|[A-Za-z_]\w*|[{}()[\]@]', re.S)
 
 
 def gh_commands(command):
@@ -57,6 +59,8 @@ def repo_options(args):
 
 def api_request(args):
     method = ""
+    fields = {}
+    input_file = ""
     endpoints = []
     options = iter(args)
     for arg in options:
@@ -68,18 +72,75 @@ def api_request(args):
             method = arg[2:]
         elif flag in ("-X", "--method"):
             method = value if equals else next(options, "")
-        elif flag in ("-f", "-F", "-H", "-q", "-t", "--field", "--raw-field", "--header", "--jq",
-                      "--template", "--input", "--hostname", "--preview", "--cache"):
+        elif flag in FIELD_FLAGS or arg.startswith(("-f", "-F")):
+            if flag not in FIELD_FLAGS:
+                flag, value = arg[:2], arg[2:]
+            elif not equals:
+                value = next(options, "")
+            name, separator, value = value.partition("=")
+            if separator:
+                fields[name] = (value, flag in ("-F", "--field"))
+        elif flag == "--input":
+            input_file = value if equals else next(options, "")
+        elif flag in ("-H", "-q", "-t", "--header", "--jq", "--template", "--hostname", "--preview", "--cache"):
             if not equals:
                 next(options, None)
         elif not arg.startswith("-"):
             endpoints.append(arg)
-    path = urlsplit(endpoints[0]).path.strip("/") if endpoints else ""
-    return method.upper() if len(endpoints) == 1 else "", path
+    path = urlsplit(endpoints[0]).path.strip("/") if len(endpoints) == 1 else ""
+    return (method.upper() or ("POST" if fields or input_file else "GET")), path, fields, input_file
 
 
-def api_route(args):
-    method, path = api_request(args)
+def request_file(name, cwd):
+    path = Path(cwd) / Path(name).expanduser()
+    if name != "-" and path.is_file():
+        with path.open() as stream:
+            return stream.read(1_048_576)
+    return ""
+
+
+def graphql_mutation(fields, input_file, cwd):
+    try:
+        if input_file:
+            request = json.loads(request_file(input_file, cwd))
+            if not isinstance(request, dict):
+                return False
+            query, name = request.get("query"), request.get("operationName")
+        else:
+            query, typed = fields.get("query", ("", False))
+            if typed and query.startswith("@"):
+                query = request_file(query[1:], cwd)
+            name = fields.get("operationName", ("", False))[0]
+    except (OSError, ValueError):
+        return False
+    if not isinstance(query, str):
+        return False
+
+    operations = []
+    header = []
+    depth = 0
+    for token in GRAPHQL_TOKENS.findall(query):
+        if token.startswith(('"', "#")):
+            continue
+        if token == "{" and depth == 0:
+            kind, operation = (header + ["", ""])[:2]
+            if kind != "fragment":
+                operations.append((kind or "query", operation))
+            header.clear()
+        if token in ("{", "(", "["):
+            depth += 1
+        elif token in ("}", ")", "]"):
+            depth -= 1
+        elif depth == 0:
+            header.append(token)
+    selected = [kind for kind, operation in operations if not name or operation == name]
+    return selected == ["mutation"]
+
+
+def api_route(args, cwd):
+    method, path, fields, input_file = api_request(args)
+    if path == "graphql" and method == "POST" and graphql_mutation(fields, input_file, cwd):
+        return None
     if path and path != "graphql" and method in ("POST", "PATCH", "PUT", "DELETE"):
         return None
     if re.search(r"/actions/jobs/\d+/logs$", path):
@@ -101,13 +162,13 @@ def api_route(args):
     return "/status for the available GitHub data"
 
 
-def read_route(args):
+def read_route(args, cwd):
     args = repo_options(args)
     category, action = (args + ["", ""])[:2]
     if not category or category in ("--version", "--help", "-h", "help", "completion"):
         return None
     if category == "api":
-        return api_route(args[1:])
+        return api_route(args[1:], cwd)
     if action in WRITES.get(category, ()):
         return None
     if category == "run":
@@ -140,7 +201,8 @@ def main():
                     and any(arg in ("--watch", "--watch=true", "-w") for arg in words)):
                 reason = f"CI uses the roadmap. {CI_WAIT}"
                 break
-        route = next((route for args in commands if (route := read_route(args))), None)
+        cwd = event.get("cwd") or "."
+        route = next((route for args in commands if (route := read_route(args, cwd))), None)
         if route and is_worker():
             reason = f"Fleet GitHub reads use the roadmap. Request {route} from ROADMAP_URL."
     except ValueError:

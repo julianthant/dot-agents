@@ -50,8 +50,12 @@ class HookTest(unittest.TestCase):
             ("gh run list -w full.yml -b development", "/full-runs"),
             ("gh api repos/o/r/actions/runs/42/jobs | jq .", "/jobs?repo="),
             ("gh api repos/o/r/actions/jobs/42/logs", "/failed-job-log?repo="),
-            ("gh api repos/o/r/actions/runs -f per_page=50", "/runs?repo="),
+            ("gh api -X GET repos/o/r/actions/runs -f per_page=50", "/runs?repo="),
             ("gh api --method POST graphql -f 'query={viewer{login}}'", "/status"),
+            ("gh api graphql -f 'query=query mutation { viewer { login } }'", "/status"),
+            ("gh api graphql -f 'query=query Read { viewer { login } } mutation Edit { change { id } }'"
+             " -f operationName=Read", "/status"),
+            ("gh api graphql -f 'query=query Read { viewer { login } } # mutation Edit'", "/status"),
             ("gh api -XPOST -XGET repos/o/r/issues/2/comments", "/comments?repo="),
             ("gh pr edit 12 --body 'run view'\ncommand gh run view 123", "/runs?repo="),
             ("for id in 1 2; do gh run view \"$id\"; done", "/runs?repo="),
@@ -80,6 +84,25 @@ class HookTest(unittest.TestCase):
                 self.assertEqual(self.check(command), "")
         self.assertEqual(self.check("gh issue view 131", worker=False), "")
         self.assertIn("ci-wait", self.check("gh run watch 1", worker=False))
+
+    def test_implicit_post_pr_comment_and_graphql_mutations_pass(self):
+        with tempfile.TemporaryDirectory() as path:
+            document = Path(path) / "edit.graphql"
+            document.write_text("fragment Result on Item { id }\nmutation Edit { change { ...Result } }")
+            body = Path(path) / "body.json"
+            body.write_text(json.dumps({"query": "query Read { viewer { login } } "
+                                       "mutation Edit { change { id } }", "operationName": "Edit"}))
+            for command in (
+                "gh api repos/o/r/issues/3/comments -F body=@f",
+                "gh api repos/o/r/issues --raw-field=title=New",
+                "gh api repos/o/r/issues --input payload.json",
+                "gh pr comment 123 --body-file reply.md",
+                "gh api graphql -f 'query=mutation { change { id } }'",
+                f"gh api graphql -F query=@{document}",
+                f"gh api graphql --input {body}",
+            ):
+                with self.subTest(command=command):
+                    self.assertEqual(self.check(command), "")
 
 
 class RoadmapReadsTest(unittest.TestCase):

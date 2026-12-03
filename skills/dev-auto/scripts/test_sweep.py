@@ -1184,7 +1184,7 @@ for card in built["issues"]:
     check.assertEqual(card.pop("agentLabel"), {11: "Writing code", 10: "Waiting to start"}.get(card["n"]))
     live = card.pop("now")
     if card["n"] == 11:
-        check.assertEqual((live["stage"], live["pr"]["n"]), (3, 21))
+        check.assertEqual((live["stage"], live["pr"]["n"]), (1, 21))
     else:
         check.assertIsNone(live)
     if card["open"] and card["type"] == "Task":

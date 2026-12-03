@@ -111,10 +111,13 @@ def pull_requests(query=None):
         passing = {"SUCCESS", "NEUTRAL", "SKIPPED"}
         checks = ("failing" if any(outcome not in {*passing, None, "PENDING", "EXPECTED"} for outcome in outcomes.values())
                   else "green" if expected and all(outcomes.get(name) in passing for name in expected) else "running")
-        return dict(n=p["number"], t=p["title"], head=p["headRefName"], auto=p.get("autoMergeRequest") is not None,
-                    draft=p["isDraft"], checks=checks, updated=p["updatedAt"], sha=p["headRefOid"], merged=merged,
-                    issues=[i["number"] for i in p["closingIssuesReferences"]["nodes"]
-                            if i and i["repository"]["nameWithOwner"] == f"{github_poller.OWNER}/{repo}"])
+        result = dict(n=p["number"], t=p["title"], head=p["headRefName"], auto=p.get("autoMergeRequest") is not None,
+                      draft=p["isDraft"], checks=checks, updated=p["updatedAt"], sha=p["headRefOid"],
+                      issues=[i["number"] for i in p["closingIssuesReferences"]["nodes"]
+                              if i and i["repository"]["nameWithOwner"] == f"{github_poller.OWNER}/{repo}"])
+        if merged:
+            result["merged"] = True
+        return result
 
     data = (query or github_query)(PR_QUERY)
     relay, agents = data["relay"], data["agents"]
@@ -320,9 +323,10 @@ def build(snap, state, live):
     for r in agent_rows:
         if r["now"]["status"] == "Done":
             r.update(open=False, done=True)
+    pipeline = {key: value for key, value in state["pipeline"].items() if key != "mergedPrs"}
     return {"generated": stamp(), "githubFetchedAt": state.get("githubFetchedAt"), "areas": areas,
             "milestones": state.get("milestones", []), "issues": rows, "agentIssues": agent_rows,
-            "pipeline": state["pipeline"], "tick": last_sweep}
+            "pipeline": pipeline, "tick": last_sweep}
 
 
 def pipeline(poller):

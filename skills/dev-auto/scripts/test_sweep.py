@@ -3710,7 +3710,7 @@ def check_full_run_admission(head, busy, expected):
     assert expected in output.getvalue(), output.getvalue()
 
 
-class FullRunAdmission(unittest.TestCase):
+class FullRunAdmission(TestCase):
     def test_same_head_already_failed_its_full_run(self):
         check_full_run_admission("a" * 40, False, "already failed its full run")
 
@@ -3969,6 +3969,6 @@ class TicketRulesAcceptance(TestCase):
             check.assertEqual(len(starts), 2)
 
 suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
-                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance))
+                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance, FullRunAdmission))
 if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     sys.exit(1)

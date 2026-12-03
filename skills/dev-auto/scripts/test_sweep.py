@@ -1424,7 +1424,8 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
                 assert argv[argv.index("--from") + 1] == "supervisor"
                 assert argv[argv.index("--model") + 1] != "gpt-6.2-sol"
                 spec = argv[argv.index("--spec") + 1]
-                assert all(value in spec for value in ("reviewer skill", "julianthant/hr-relay#41", head[0],
+                assert {"Role: $reviewer", "/reviewer"} <= set(spec.splitlines())
+                assert all(value in spec for value in ("julianthant/hr-relay#41", head[0],
                                                        "origin/development", "Dispatch " + coder))
                 if lost:
                     raise sweep.OrcaError("lost reviewer receipt")

@@ -1177,7 +1177,7 @@ def launch(repo_path, t, host, args, holds_path, claim, reserved=()):
                 "with the report or its location to the coordinating Run. Report a failed outcome if you cannot finish.")
     else:
         spec = (f"/goal Implement {OWNER}/{issue_repo}#{number} ({t['title']}).\n"
-                "Role: load the worker skill.\n"
+                f"{fleet_seat.role_prompt(route[0], 'worker')}\n"
                 f"Work only on {t['branch']} in this worktree, within the issue's owned paths and coder route. "
                 "Keep the worktree-local Codex notice setting out of commits.")
         spec += f"\n{fleet_seat.claim_line(issue_repo, number, claim['sha'])}\n"
@@ -1675,7 +1675,7 @@ REVIEW_REQUEST = re.compile(r"Review request: ([0-9a-f]{40})")
 REVIEW_VERDICT = re.compile(r"REVIEW VERDICT: (PUSH|FIX) ([0-9a-f]{40})")
 
 
-def reviewer_spec(repo, ticket, sha, coder):
+def reviewer_spec(repo, ticket, sha, coder, agent="codex"):
     base = ticket["base"]
     if ticket["repo"] == "hr-relay" and not section(ticket["body"], "Branch"):
         # Signal bugs without a Branch declaration may open PRs directly into development.
@@ -1688,7 +1688,7 @@ def reviewer_spec(repo, ticket, sha, coder):
         if bases:
             base = "origin/" + bases.pop()
     return (f"/goal Review {sha} and return its verdict.\n"
-            "Role: load the reviewer skill.\n"
+            f"{fleet_seat.role_prompt(agent, 'reviewer')}\n"
             f"Review {repo}#{ticket['number']} at SHA {sha} against base {base}.\n"
             f"After posting the issue comment, send the same verdict directly to Dispatch {coder}. "
             "Then report it to the Run as worker_done.")
@@ -1861,7 +1861,7 @@ def worker_review_request(db, run, actor, ticket, tasks, inventory):
                                    tier=section(ticket["body"], "Tier"),
                                    worker_args=(*actor, "--worktree", "id:" + tree_id,
                                                 "--task-title", title + str(request_id),
-                                                "--spec", reviewer_spec(repo, ticket, sha, coder)))
+                                                "--spec", reviewer_spec(repo, ticket, sha, coder, route[0])))
     except StartNotApplied:
         with db:
             db.execute("DELETE FROM review_requests WHERE request=?", (request_id,))
@@ -3534,8 +3534,9 @@ def signal_run(opts, checkout, stamp, entry):
         return True
     route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
     url = f"https://github.com/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"
-    spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause. "
-            f"Load the signal skill and follow it for run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
+    spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause.\n"
+            f"{fleet_seat.role_prompt(route[0], 'signal')}\n"
+            f"Use run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
             "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
     actor, _ = supervisor(opts)
     entry["starting"] = True
@@ -3576,7 +3577,9 @@ def retro_tick(opts, checkout, now=None):
     except (Exception, SystemExit) as e:  # load_config exits on a bad account row; keep any failure inside this phase
         raise OrcaError(f"retro account config: {e}") from None
     previous = saved.get("issue")
-    spec = (f"/goal Post the retro proposals issue for the week ending {date}. Load the retro skill and follow it. "
+    spec = (f"/goal Post the retro proposals issue for the week ending {date}.\n"
+            f"{fleet_seat.role_prompt(route[0], 'retro')}\n"
+            "Follow the retro skill. "
             + (f"The previous retro issue is julianthant/dot-agents#{previous}. " if isinstance(previous, int)
                else "There is no previous retro issue. ")
             + f"Record the new issue's number in {RETRO_STAMP}. "

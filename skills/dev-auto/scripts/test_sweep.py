@@ -164,7 +164,7 @@ with TemporaryDirectory() as tmp, patch.object(pick, "STATE", Path(tmp)):
         if verb == ("orchestration", "task-create"):
             spec = option(args, "--spec")
             check.assertTrue(spec.startswith("/goal Implement julianthant/hr-relay#51"))
-            check.assertIn("Role: load the worker skill.", spec)
+            check.assertEqual(spec.splitlines()[1:3], ["/worker", "Role: $worker"])
             check.assertIn("Claim: julianthant/hr-relay refs/claims/51 claim-51", spec)
             request = option(args, "--retry-request")
             check.assertNotEqual(request, claim["request"])
@@ -934,7 +934,11 @@ assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr
 native_row = issue_row(508, "fleet / explicit target", "Branch: `task/fleet/explicit`. PR into main.")
 with patch.object(sweep, "github_state", return_value=[native_row]):
     native_ticket, = sweep.agent_tickets()
-assert "against base origin/main." in sweep.reviewer_spec("julianthant/dot-agents", native_ticket, "a" * 40, "coder")
+for agent, skill_lines in (("codex", ["Role: $reviewer", "/reviewer"]),
+                           ("claude", ["/reviewer", "Role: $reviewer"])):
+    spec = sweep.reviewer_spec("julianthant/dot-agents", native_ticket, "a" * 40, "coder", agent)
+    assert spec.splitlines()[:3] == [f"/goal Review {'a' * 40} and return its verdict.", *skill_lines]
+    assert "against base origin/main." in spec
 legacy_ticket, = sweep.tickets(rows=[issue_row(509, "tests / legacy target")])
 legacy_prs = [{"head": {"sha": sha * 40, "repo": {"full_name": repo}}, "base": {"ref": ref}}
               for sha, repo, ref in (("a", "julianthant/hr-relay", "development"),
@@ -3311,7 +3315,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert send_attempts[0][1], send_attempts
     assert len(specs) == 1
     assert specs[0].startswith("/goal Implement julianthant/dot-agents#57")
-    assert specs[0].splitlines()[1] == "Role: load the worker skill."
+    assert specs[0].splitlines()[1:3] == ["Role: $worker", "/worker"]
     assert specs[0].splitlines()[-1] == "Claim: julianthant/dot-agents refs/claims/57 claim-57"
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
     assert edits[-1][-1].removeprefix("body=").splitlines()[0] == (

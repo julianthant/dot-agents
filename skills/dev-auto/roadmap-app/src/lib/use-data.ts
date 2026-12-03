@@ -21,6 +21,7 @@ export function useRoadmapData(): Feed {
   useEffect(() => {
     let pending: AbortController | undefined
     let polling: number | undefined
+    let stream: EventSource
     const show = (data: Data) => {
       if (!Array.isArray(data?.issues)) throw new Error('Roadmap data has no issues list')
       const fetchedAt = Date.now()
@@ -49,7 +50,11 @@ export function useRoadmapData(): Feed {
     }
     const startPolling = () => {
       if (polling !== undefined) return
-      polling = window.setInterval(load, EVERY)
+      polling = window.setInterval(() => {
+        // A terminal HTTP error closes EventSource without scheduling its own retry.
+        if (stream.readyState === EventSource.CLOSED) connect()
+        void load()
+      }, EVERY)
       void load()
     }
     const stopPolling = () => {
@@ -57,16 +62,19 @@ export function useRoadmapData(): Feed {
       polling = undefined
       pending?.abort()
     }
-    const stream = new EventSource('/events')
-    stream.onmessage = (event: MessageEvent<string>) => {
-      try {
-        show(JSON.parse(event.data) as Data)
-        stopPolling()
-      } catch {
-        startPolling()
+    const connect = () => {
+      stream = new EventSource('/events')
+      stream.onmessage = (event: MessageEvent<string>) => {
+        try {
+          show(JSON.parse(event.data) as Data)
+          stopPolling()
+        } catch {
+          startPolling()
+        }
       }
+      stream.onerror = startPolling
     }
-    stream.onerror = startPolling
+    connect()
     return () => {
       stream.close()
       stopPolling()

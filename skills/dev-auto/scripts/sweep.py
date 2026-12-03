@@ -122,7 +122,6 @@ ISSUE_FIELDS = """number title body state stateReason updatedAt issueType {name}
     agent:fieldValueByName(name:"Agent"){... on ProjectV2ItemFieldTextValue{text}}
     stage:fieldValueByName(name:"Agent state"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     area:fieldValueByName(name:"Area"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-    lease:fieldValueByName(name:"Lease"){... on ProjectV2ItemFieldNumberValue{number}}
     step:fieldValueByName(name:"Step"){... on ProjectV2ItemFieldTextValue{text}}
   }}"""
 # Open issues keep creation order so an update mid-read cannot skip one; closed issues come newest first.
@@ -457,7 +456,6 @@ def tickets(fresh=False, *, rows=None):
             "score": sum(b["state"] == "OPEN" for b in nodes(i["blocking"])),
             "route": coder_route(body), "paths": [] if research else owned_paths(body), "branch": branch,
             "base": base, "research": research, "area": (card.get("area") or {}).get("name"),
-            **({"lease": (card["lease"] or {}).get("number")} if "lease" in card else {}),
             "repo": "dot-agents" if dot else "hr-relay",
         })
     return result
@@ -563,7 +561,7 @@ def post_overlap_note(number, rec):
     comments = command("gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments",
                        "--jq", f'.[] | select(.body | contains("{marker}")) | .id')
     if not comments.strip():
-        command("gh", "issue", "comment", str(number), "-R", repo, "--body", f"{note}\n\n{marker}")
+        command("gh", "api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={note}\n\n{marker}")
 
 
 def runtime(*args, pin_local=True):
@@ -812,7 +810,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 held = fleet_seat.read_claim(claim_git, n, native)
                 if not held or held.get("repo") != repo or held.get("issue") != n or not expired_provisional(held):
                     continue
-                body = command("gh", "issue", "view", str(n), "-R", f"{OWNER}/{repo}", "--json", "body", "--jq", ".body")
+                body = command("gh", "api", f"repos/{OWNER}/{repo}/issues/{n}", "--jq", '.body // ""')
                 if branch := re.search(r"\btask/[\w-]+/[\w-]+", section(body, "Branch")):
                     release_stale(dict(number=n, branch=branch[0], repo=repo), held, native, ())
             except (OrcaError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
@@ -1627,8 +1625,12 @@ def review_card(ticket, stage, agent, step=None):
         options = {o["name"]: o["id"] for o in fields["Agent state"]["options"]}
         return meta["id"], fields["Agent"]["id"], fields["Agent state"]["id"], options[stage], fields.get("Step")
     project, agent_field, stage_field, option, step_field = with_project(ids)
-    edits = [(agent_field, "--text", agent), (stage_field, "--single-select-option-id", option)]
-    if step and step_field:
+    edits = []
+    if agent != ticket.get("agent"):
+        edits.append((agent_field, "--text", agent))
+    if stage != ticket.get("stage"):
+        edits.append((stage_field, "--single-select-option-id", option))
+    if step and step_field and step != ticket.get("step"):
         edits.append((step_field["id"], "--text", step))
     edit = project_card_editor(ticket.get("issue_repo"))
     for field, flag, value in edits:
@@ -1665,9 +1667,10 @@ def reviewer_spec(repo, ticket, sha, coder):
     base = ticket["base"]
     if ticket["repo"] == "hr-relay" and not section(ticket["body"], "Branch"):
         # Signal bugs without a Branch declaration may open PRs directly into development.
-        prs = json.loads(command("gh", "pr", "list", "--repo", repo, "--head", ticket["branch"], "--state", "open",
-                                 "--json", "baseRefName,headRefOid,isCrossRepository"))
-        bases = {pr["baseRefName"] for pr in prs if pr["headRefOid"] == sha and not pr["isCrossRepository"]}
+        pages = json.loads(command("gh", "api", "--method", "GET", "--paginate", "--slurp", f"repos/{repo}/pulls",
+                                   "-f", "state=open", "-f", f"head={OWNER}:{ticket['branch']}"))
+        bases = {pr["base"]["ref"] for page in pages for pr in page
+                 if pr["head"]["sha"] == sha and (pr["head"]["repo"] or {}).get("full_name") == repo}
         if len(bases) > 1:
             raise UncertainReview(f"#{ticket['number']}: multiple PR bases for {sha}")
         if bases:
@@ -2001,7 +2004,7 @@ def note_swept_close(repo, number):
     marker = "Close finished by sweep"
     pages = json.loads(command("gh", "api", "--paginate", "--slurp", f"repos/{slug}/issues/{number}/comments"))
     if not any(comment["body"] == marker for page in pages for comment in page):
-        command("gh", "issue", "comment", number, "-R", slug, "--body", marker)
+        command("gh", "api", "-X", "POST", f"repos/{slug}/issues/{number}/comments", "-f", f"body={marker}")
 
 
 def release_close_workers(workers, workspace, run, paths, *, proofs=None):
@@ -2225,10 +2228,8 @@ NEAR_LIMIT = re.compile(r"^\s*⚠\s*(?:heads up, you have less than [0-5]% of yo
 # Codex's status line under its input box: "GPT-6.1-Sol xhigh · ~/repo".
 HANDOFF = ("Your account is at its usage handoff point ({why}). Finish the current step, run /handoff, then send "
            "worker_done --outcome failed with the handoff path. A fresh worker on another account continues from it.")
-LEASE_SECONDS = 30 * 60
 # A CI running worker's Step naming the open ticket it waits on; the roadmap shows it as waiting, not failed.
 BLOCKER = re.compile(r"Waiting on #[1-9]\d*(?:[.:]|$)")
-LEASE_NUDGE = "Your Project Lease expired. If you are still working, refresh it. If blocked, report it to the Run."
 
 
 def screen_limit(tail, launch):
@@ -2462,14 +2463,6 @@ def watch_pass(args, db, actions, errors, reads):
                 stage(ticket, "Needs you", step="Waiting for the operator to resolve this ticket before work resumes.")
             actions.append({"issue": ticket["number"], "dispatch": dispatch, "parked": reason})
 
-    def expired(ticket, state, *, after_nudge=False):
-        lease = ticket["lease"]
-        if lease is None:
-            lease = state.get("lease_seen", now)
-        if after_nudge:
-            lease = max(lease, state.get("lease_nudge", 0))
-        return now - max(lease, state.get("started_at", 0)) > LEASE_SECONDS
-
     def unverifiable_terminal_present(w, show):
         if watch_liveness(show) != "unverifiable":
             return None
@@ -2510,23 +2503,26 @@ def watch_pass(args, db, actions, errors, reads):
         require_task_owner(w, (attempt["status"],))
         return fresh
 
-    def lease_attention(w, show, ticket, terminal, state, reason):
-        if state.get("lease_attention") == reason:
+    def liveness_attention(w, show, ticket, terminal, state):
+        since = state.get("unverifiable_since")
+        if since is None:
+            state["unverifiable_since"] = int(now)
+            save(terminal, state)
             return
+        if now - since <= 30 * 60 or state.get("liveness_attention"):
+            return
+        reason = "worker liveness unverifiable"
         fresh = current_watch(w, show, ticket)
-        if reason == "worker liveness unverifiable":
-            if unverifiable_terminal_present(w, fresh) is not True:
-                return
-        elif watch_liveness(fresh) != "live":
+        if unverifiable_terminal_present(w, fresh) is not True:
             return
         dispatch = w["dispatchId"]
         request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/{reason}"))
         runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
                 "--subject", f"#{ticket['number']}: {reason}",
-                "--body", f"Dispatch {dispatch} needs attention after its Lease expired.",
+                "--body", f"Orca could not verify liveness for Dispatch {dispatch}.",
                 "--retry-request", request)
         stage(ticket, "Needs you", step="Waiting for the operator to check on the unresponsive worker.")
-        state["lease_attention"] = reason
+        state["liveness_attention"] = True
         save(terminal, state)
         actions.append({"issue": ticket["number"], "dispatch": dispatch, "reported": reason})
 
@@ -2950,7 +2946,7 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, state)
                 return
             grok_starting.discard(p["task"])
-        row = {"account": p["account"], "started_at": int(now)}
+        row = {"account": p["account"]}
         if not p.get("fresh_title"):
             row["note"] = {"to": new, "subject": f"#{number}: resume", "body": p["note"], "leased": True}
         role = p["role"]
@@ -3154,7 +3150,7 @@ def watch_pass(args, db, actions, errors, reads):
             if repo and state:
                 save(terminal, None)
             continue
-        if "lease" not in ticket or ticket.get("research"):
+        if not ticket.get("item") or ticket.get("research"):
             continue
         if not (ticket["stage"] in ACTIVE or ticket["stage"] in ("Merging", "Needs you")):
             continue
@@ -3204,8 +3200,7 @@ def watch_pass(args, db, actions, errors, reads):
             if not role:
                 park(ticket, dispatch, "cannot identify the Task worker role")
                 continue
-            if ticket["lease"] is None and "lease_seen" not in state:
-                state["lease_seen"] = int(now)
+            if unwatched:
                 save(terminal, state)
             if live:
                 if terminal not in holds and (rebuilt := card_hold(ticket, show, host, role)):
@@ -3219,6 +3214,9 @@ def watch_pass(args, db, actions, errors, reads):
             report = failure_of(show)
             reported = isinstance(report, dict) and report.get("provenance") == "worker_report"
             verdict = watch_liveness(show)
+            if verdict != "unverifiable" and state.pop("unverifiable_since", None) is not None:
+                state.pop("liveness_attention", None)
+                save(terminal, state)
             exited = verdict == "exited"
             pending = state.get("pending")
             if ticket["stage"] == "Needs you":
@@ -3226,7 +3224,7 @@ def watch_pass(args, db, actions, errors, reads):
             if pending and not pending.get("starting") and pending["crash"]:
                 # The attempt can recover while the picker waits for a seat.
                 state.pop("pending")
-                if not expired(ticket, state) or not (exited or unverifiable_terminal_present(w, show) is False):
+                if not (exited or unverifiable_terminal_present(w, show) is False):
                     state.pop("fresh_task", None)
                 save(terminal, state)
                 pending = None
@@ -3250,8 +3248,6 @@ def watch_pass(args, db, actions, errors, reads):
                     save(terminal, None)
                     continue
             if exited or verdict == "unverifiable":
-                if not expired(ticket, state):
-                    continue
                 present = unverifiable_terminal_present(w, show)
                 if exited or present is False:
                     restart(w, show, state, "its agent exited" if exited else "its terminal is missing",
@@ -3259,7 +3255,7 @@ def watch_pass(args, db, actions, errors, reads):
                     continue
                 if not live or not present:
                     if present:
-                        lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                        liveness_attention(w, show, ticket, terminal, state)
                     continue
             elif not live or verdict != "live":
                 continue
@@ -3275,7 +3271,7 @@ def watch_pass(args, db, actions, errors, reads):
                         actions.append({"issue": number, "dispatch": dispatch, "screen unavailable": str(error)})
             hit = screen_limit(tail, launch)
             if verdict == "unverifiable" and not hit:
-                lease_attention(w, show, ticket, terminal, state, "worker liveness unverifiable")
+                liveness_attention(w, show, ticket, terminal, state)
                 continue
             if pending and not hit:
                 stage(ticket, phase(ticket, state, role), step="The worker is responding again and continuing the work.", state=state)
@@ -3302,20 +3298,6 @@ def watch_pass(args, db, actions, errors, reads):
                     stage(ticket, "Handed off", step="The worker is preparing a handoff for a new session.")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})
-            else:
-                if not expired(ticket, state, after_nudge=True):
-                    continue
-                if state.get("lease_nudge"):
-                    lease_attention(w, show, ticket, terminal, state, "worker Lease expired after nudge")
-                    continue
-                if watch_liveness(current_watch(w, show, ticket)) != "live":
-                    continue
-                runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch, "--type", "question",
-                        "--subject", f"#{number}: still working?", "--body", LEASE_NUDGE,
-                        "--retry-request", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/lease-nudge")))
-                state["lease_nudge"] = int(now)
-                save(terminal, state)
-                actions.append({"issue": number, "dispatch": dispatch, "nudged": "Lease expired"})
         except (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
             errors.append({"dispatch": dispatch, "error": str(e)})
 

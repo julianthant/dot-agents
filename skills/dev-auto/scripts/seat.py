@@ -413,7 +413,7 @@ def comment_once(command, repo, issue, note, receipt):
     comments = command("gh", "api", "--paginate", f"repos/{repo}/issues/{issue}/comments",
                        "--jq", f'.[] | select(.body | contains("{marker}")) | .id')
     if not comments.strip():
-        command("gh", "issue", "comment", str(issue), "-R", repo, "--body", f"{note}\n\n{marker}")
+        command("gh", "api", "-X", "POST", f"repos/{repo}/issues/{issue}/comments", "-f", f"body={note}\n\n{marker}")
 
 
 def wait_for_seat(command, repo, issue, role, reasons, now, notify):
@@ -572,10 +572,10 @@ def read_claim(git, issue, remote="origin"):
 
 
 def list_open_issues(repo):
-    # shortcut: the newest 1000 open issues, enough while either repository has fewer open.
-    found = subprocess.run(["gh", "issue", "list", "-R", f"julianthant/{repo}", "--state", "open", "--limit", "1000",
-                            "--json", "number"], check=True, capture_output=True, text=True, timeout=90).stdout
-    return {i["number"] for i in json.loads(found)}
+    endpoint = f"repos/julianthant/{repo}/issues?state=open&per_page=100"
+    found = subprocess.run(["gh", "api", "--paginate", "--slurp", endpoint],
+                           check=True, capture_output=True, text=True, timeout=90).stdout
+    return {i["number"] for page in json.loads(found) for i in page if "pull_request" not in i}
 
 
 def claim(git, repo, issue, *, open_issues=None, **fields):
@@ -844,7 +844,7 @@ def main(argv=None):
         return 0 if ready and seat else 1
     if args.issue < 1:
         p.error("--issue needs a positive issue number")
-    from sweep import (OWNER, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, project_meta,
+    from sweep import (OWNER, PROJECT, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, github_state, project_meta,
                       recorded_coder_models, review_route, runtime, section, ui_advisor_route)
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
@@ -854,18 +854,11 @@ def main(argv=None):
     @cache
     def agent_card():
         meta = project_meta()
-        query = """query($owner:String!,$name:String!,$number:Int!) {
-          repository(owner:$owner,name:$name) { issue(number:$number) {
-            projectItems(first:100) { nodes { id project { id }
-              fieldValueByName(name:"Agent") { ... on ProjectV2ItemFieldTextValue { text } }
-            } }
-          } }
-        }"""
-        items = json.loads(command("gh", "api", "graphql", "-f", "query=" + query,
-                                   "-f", "owner=" + OWNER, "-f", "name=" + args.repo,
-                                   "-F", f"number={args.issue}"))["data"]["repository"]["issue"]["projectItems"]["nodes"]
-        item = next((i for i in items if i["project"]["id"] == meta["id"]), {})
-        return meta, item, (item.get("fieldValueByName") or {}).get("text")
+        rows = github_state("agent-issues") if args.repo == "dot-agents" else github_state("issues")["open"]
+        issue = next((i for i in rows if i["number"] == args.issue), None)
+        cards = issue["projectItems"]["nodes"] if issue else []
+        card = next((c for c in cards if c["project"]["number"] == PROJECT and c["project"]["owner"]["login"] == OWNER), {})
+        return meta, card, (card.get("agent") or {}).get("text")
 
     if args.command == "claim" or args.role == "coder":
         try:
@@ -963,7 +956,7 @@ def main(argv=None):
                 raise ValueError(f"Task {args.task}'s brief does not name {line}")
         body = ""
         if args.role != "research" and not args.retry_request:
-            body = command("gh", "issue", "view", str(args.issue), "-R", repo, "--json", "body", "--jq", ".body")
+            body = command("gh", "api", f"repos/{repo}/issues/{args.issue}", "--jq", ".body // \"\"")
         models = []
         allow_named = False
         if args.role in ("coder", "reviewer") and not args.retry_request:

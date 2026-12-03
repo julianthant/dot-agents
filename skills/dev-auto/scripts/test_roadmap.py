@@ -204,12 +204,12 @@ class Roadmap(unittest.TestCase):
         with patch.object(sweep.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
             COMMAND("gh", "project", "item-edit", "--project-id", "proj", "--id", item, "--field-id", field, *value)
 
-    def test_project_lease_is_available_on_the_roadmap_card(self):
+    def test_legacy_lease_is_ignored_by_the_roadmap_card(self):
         self.edit("f_lease", "--number", "1795389500")
         self.edit("f_lease", "--clear", item="item2")
         self.warm()
         rows = self.full()["issues"]
-        self.assertEqual({row["n"]: row["lease"] for row in rows}, {1: 1795389500, 2: None})
+        self.assertTrue(all("lease" not in row for row in rows))
 
     def test_ready_rows_match_fill_dry_run_and_held_rows_explain_why(self):
         self.warm()
@@ -284,12 +284,11 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(roadmap.render()["tick"], status)
         self.assertEqual(self.reads, [])
 
-    def live_card(self, *, phase="Coding", lease_age=0, agent="coder gpt-6.2-sol medium @seat", step=None):
+    def live_card(self, *, phase="Coding", agent="coder gpt-6.2-sol medium @seat", step=None):
         snap = json.loads(sweep.SNAPSHOT.read_text())
         item = snap["open"][0]["projectItems"]["nodes"][0]
         item.update(stage={"name": phase}, agent={"text": agent} if agent else None,
-                    step={"text": step} if step else None,
-                    lease={"number": time.time() - lease_age} if lease_age is not None else None)
+                    step={"text": step} if step else None)
         sweep.SNAPSHOT.write_text(json.dumps(snap))
 
     def test_project_step_reaches_the_worker_row_with_a_plain_state(self):
@@ -337,7 +336,7 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(agent["now"]["who"], [{"role": "coder", "model": "gpt-6.2-sol", "host": "host unknown"}])
         self.assertIsNone(data["issues"][0]["now"])
 
-    def test_roadmap_projects_live_workers_from_agent_stage_and_lease(self):
+    def test_roadmap_projects_live_workers_from_agent_and_stage(self):
         self.warm()
         self.live_card(phase="Reviewing", agent="coder gpt-6.2-sol medium @a · reviewer claude/claude-opus-5-5/medium @b")
         sweep.SNAPSHOT.with_name("starts.sqlite").write_text("stale SQLite data")
@@ -348,14 +347,6 @@ class Roadmap(unittest.TestCase):
             {"role": "coder", "model": "gpt-6.2-sol", "host": "seat a"},
             {"role": "reviewer", "model": "claude-opus-5-5", "host": "seat b"},
         ])
-
-    def test_expired_and_missing_leases_are_distinct(self):
-        self.warm()
-        for age, status, warning in ((sweep.LEASE_SECONDS + 1, "worker stopped checking in", True),
-                                     (None, "waiting for the worker to check in", False)):
-            self.live_card(lease_age=age)
-            live = roadmap.render()["issues"][0]["now"]
-            self.assertEqual((live["stage"], live["status"], live["warning"]), (0, status, warning))
 
     def block_ticket(self, *blockers):
         snap = json.loads(sweep.SNAPSHOT.read_text())
@@ -369,7 +360,7 @@ class Roadmap(unittest.TestCase):
         self.runs({"head_branch": "task/lane/1", "head_sha": "green", "event": "push",
                    "status": "completed", "conclusion": "success"})
         self.full()
-        self.live_card(phase="Merging", lease_age=sweep.LEASE_SECONDS + 1)
+        self.live_card(phase="Merging")
         live = roadmap.render()["issues"][0]["now"]
         self.assertEqual((live["stage"], live["status"], live["warning"]), (3, "parked on #653, #655", False))
 
@@ -380,7 +371,7 @@ class Roadmap(unittest.TestCase):
                    "path": ".github/workflows/development.yml",
                    "status": "completed", "conclusion": "failure"})
         self.full()
-        self.live_card(lease_age=sweep.LEASE_SECONDS + 1)
+        self.live_card(agent=None)
         live = roadmap.render()["issues"][0]["now"]
         self.assertEqual((live["stage"], live["status"], live["warning"]), (1, "parked on #653 · CI failed", True))
 
@@ -388,7 +379,7 @@ class Roadmap(unittest.TestCase):
         self.block_ticket({"number": 653, "state": "OPEN"})
         self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "checks": "failing", "issues": [1]}]}
         self.full()
-        self.live_card(lease_age=sweep.LEASE_SECONDS + 1)
+        self.live_card(agent=None)
         live = roadmap.render()["issues"][0]["now"]
         self.assertEqual((live["stage"], live["status"], live["warning"]),
                          (3, "parked on #653 · PR checks failing", True))
@@ -576,6 +567,77 @@ class Roadmap(unittest.TestCase):
                 serving.join(5)
         self.assertEqual(sum(argv[-1] == RUNS["hr-relay"] for argv in self.sent), 1)
 
+    def test_worker_reads_share_one_batched_pr_and_issue_refresh(self):
+        pr_path = "/prs?repo=dot-agents&number=21"
+        issue_path = "/issue?repo=dot-agents&number=12"
+        comments = "/comments?repo=dot-agents&number=12&page=2"
+        endpoint = "repos/julianthant/dot-agents/issues/12/comments?per_page=100&page=2"
+        comment = {"id": 100, "body": "Review request: " + "a" * 40,
+                   "html_url": "https://example.com/100", "author_association": "OWNER"}
+        self.replies[endpoint] = R200.format(tag="comments", body=json.dumps([comment]))
+        self.poller.set("agent-issues", [issue(12, "Reviewing")])
+        closer = {"number": 21, "repository": {"nameWithOwner": "julianthant/dot-agents"}}
+        observed = []
+
+        def query(text, *, allow_missing):
+            observed.append(text)
+            self.assertTrue(allow_missing)
+            self.assertIn("pullRequest(number:21)", text)
+            self.assertIn("isRequired(pullRequestNumber:21)", text)
+            self.assertIn("issue(number:12)", text)
+            checks = {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"name": "required", "state": "FAILURE", "required": True, "url": "https://example.com/1"},
+                {"name": "optional", "conclusion": "FAILURE", "required": False, "url": "https://example.com/2"},
+                {"name": "pending", "conclusion": None, "required": True, "url": None},
+            ]}
+            merged = len(observed) > 1
+            pr = {"state": "MERGED" if merged else "OPEN", "headRefOid": "a" * 40,
+                  "mergeStateStatus": "UNKNOWN" if merged else "BLOCKED",
+                  "autoMergeRequest": None if merged else {"enabledAt": SINCE},
+                  "mergeCommit": {"oid": "b" * 40} if merged else None,
+                  "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": checks}}}]}}
+            ticket = {"state": "CLOSED" if merged else "OPEN", "timelineItems": {"nodes": [{"closer": closer}]}}
+            return {"item0": {"row": pr}, "item1": {"row": ticket}, "item2": {"row": None}}
+
+        with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller) as server:
+            serving = Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            def get(path):
+                with urlopen(f"http://127.0.0.1:{server.server_port}{path}", timeout=5) as response:
+                    return json.load(response)
+            try:
+                for path in (pr_path, issue_path, "/prs?repo=hr-relay&number=999", comments):
+                    self.assertEqual(get(path), {"data": None, "ageSeconds": None, "stale": True})
+                self.assertEqual(get("/agent-issues?number=12")["data"]["number"], 12)
+                self.assertEqual(self.sent, [])
+                self.poller.poll_numbered(lambda keys: roadmap.numbered_details(query, keys))
+                self.poller.poll_details()
+                for _ in range(10):
+                    result = get(pr_path)
+                    self.assertFalse(result["stale"])
+                    self.assertEqual(result["data"]["headRefOid"], "a" * 40)
+                    self.assertEqual(result["data"]["state"], "OPEN")
+                    self.assertTrue(result["data"]["requiredChecksComplete"])
+                    self.assertEqual([(c["name"], c["outcome"]) for c in result["data"]["requiredChecks"]],
+                                     [("required", "FAILURE"), ("pending", None)])
+                self.assertEqual(get(issue_path)["data"], {"state": "OPEN", "closedByPullRequest": None})
+                self.assertEqual(get(comments)["data"], [comment])
+                self.assertEqual([argv[-1] for argv in self.sent], [endpoint])
+                self.assertEqual(len(observed), 1)
+                self.poller.poll_numbered(lambda keys: roadmap.numbered_details(query, keys))
+                self.assertEqual(get(pr_path)["data"]["mergeCommit"], {"oid": "b" * 40})
+                self.assertEqual(get(issue_path)["data"], {"state": "CLOSED", "closedByPullRequest": closer})
+                self.now += github_poller.STALE_SECONDS + 1
+                self.assertTrue(get(pr_path)["stale"])
+                self.assertTrue(get("/agent-issues?number=12")["stale"])
+                with self.assertRaises(HTTPError) as error:
+                    get("/prs?repo=other&number=21")
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+            finally:
+                server.shutdown()
+                serving.join(5)
+
     def test_older_run_is_refreshed_by_id_and_failed_jobs_are_shared(self):
         sha = "b" * 40
         run = {"id": 7, "head_sha": sha, "head_branch": "task/lane/7", "status": "in_progress"}
@@ -746,7 +808,7 @@ class Roadmap(unittest.TestCase):
         self.poller.schedule = lambda stop, interval, operation, budget=None: jobs.append(
             {"due": start, "interval": interval, "operation": operation, "budget": budget, "log": []})
         roadmap.schedule_graphql(self.poller, None)
-        prs, project, issues = jobs
+        prs, project, issues, numbered = jobs
         self.assertEqual((project["budget"], issues["budget"]), (None, None))
         with (patch.object(sweep.time, "time", side_effect=lambda: self.now),
               patch.object(roadmap, "pull_requests", REAL_PULL_REQUESTS)):
@@ -1018,12 +1080,11 @@ class Roadmap(unittest.TestCase):
                 self.assertEqual([query for source, query in calls if source == "jobs"],
                                  [] if conclusion == "success" else [{"repo": repo, "id": 2, "attempt": 2}])
 
-    def test_ci_wait_renews_issue_lease_while_waiting(self):
+    def test_ci_wait_accepts_issue_without_renewing_a_lease(self):
         spec = spec_from_loader("ci_wait", SourceFileLoader("ci_wait", str(Path(sweep.__file__).with_name("ci-wait"))))
         client = module_from_spec(spec)
         spec.loader.exec_module(client)
         now = 0
-        renewals = []
         sha = "a" * 40
 
         def read(source, **query):
@@ -1039,30 +1100,11 @@ class Roadmap(unittest.TestCase):
 
         with (patch.object(client, "read", side_effect=read), patch.object(client, "sleep", sleep),
               patch.object(client, "monotonic", lambda: now),
-              patch.object(client, "lease_writer", return_value=lambda: renewals.append(now), create=True) as lease,
+              patch.object(client, "lease_writer", side_effect=AssertionError("Project heartbeat"), create=True) as lease,
               patch.object(sys, "argv", ["ci-wait", sha, "--repo", "dot-agents", "--issue", "66"]),
               redirect_stdout(StringIO()), redirect_stderr(StringIO())):
             self.assertEqual(client.main(), 0)
-        lease.assert_called_once_with("dot-agents", 66)
-        self.assertEqual(renewals, [0, 600, 1200])
-
-    def test_lease_writer_looks_up_the_repository_card_once(self):
-        field = {"id": "f_lease", "dataType": "NUMBER"}
-        project = {"id": "project", "number": 5, "owner": {"login": "julianthant"}, "field": field}
-        items = {"totalCount": 2, "nodes": [{"id": "wrong", "project": dict(project, number=6)},
-                                           {"id": "card", "project": project}]}
-        reply = {"data": {"repository": {"issue": {"projectItems": items}}}}
-        with (patch.object(github_poller.subprocess, "run",
-                           return_value=subprocess.CompletedProcess([], 0, json.dumps(reply))) as gh,
-              patch.object(github_poller.time, "time", side_effect=[1795389500.5, 1795390100.5])):
-            renew = github_poller.lease_writer("dot-agents", 66)
-            renew()
-            renew()
-        lookup, first, second = [call.args[0] for call in gh.call_args_list]
-        self.assertEqual(lookup[-4:], ["-f", "repo=dot-agents", "-F", "issue=66"])
-        self.assertEqual(first, ["gh", "project", "item-edit", "--project-id", "project", "--id", "card",
-                                 "--field-id", "f_lease", "--number", "1795389500"])
-        self.assertEqual(second, [*first[:-1], "1795390100"])
+        lease.assert_not_called()
 
 
 if __name__ == "__main__":

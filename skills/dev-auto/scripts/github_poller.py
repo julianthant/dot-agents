@@ -23,44 +23,10 @@ GRAPHQL_HOURLY_LIMIT = 2400
 SHA = re.compile(r"[a-f0-9]{40}", re.I)
 RUN_FIELDS = ("id", "name", "path", "head_sha", "head_branch", "event", "status", "conclusion",
               "created_at", "updated_at", "html_url", "run_attempt")
-LEASE_PROJECT = 5
-LEASE_QUERY = """query($repo:String!,$issue:Int!) {
-  repository(owner:"julianthant",name:$repo) { issue(number:$issue) {
-    projectItems(first:20) { totalCount nodes { id project { id number owner {
-      ... on User { login } ... on Organization { login }
-    } field(name:"Lease") { ... on ProjectV2Field { id dataType } } } } }
-  } }
-}"""
 
 
 class Unavailable(RuntimeError):
     pass
-
-
-def lease_writer(repo, issue):
-    """Look up the exact repository's card once for a stream of heartbeats."""
-    reply = subprocess.run(["gh", "api", "graphql", "-f", "query=" + LEASE_QUERY,
-                            "-f", "repo=" + repo, "-F", f"issue={issue}"],
-                           capture_output=True, text=True, timeout=30, check=True)
-    try:
-        items = json.loads(reply.stdout)["data"]["repository"]["issue"]["projectItems"]
-        cards = [row for row in items["nodes"] if row["project"]["number"] == LEASE_PROJECT
-                 and row["project"]["owner"]["login"] == OWNER]
-        card, = cards
-        project = card["project"]
-        field = project["field"]
-        if items["totalCount"] != len(items["nodes"]) or field["dataType"] != "NUMBER":
-            raise ValueError("incomplete Project information")
-        edit = ["gh", "project", "item-edit", "--project-id", project["id"],
-                "--id", card["id"], "--field-id", field["id"]]
-    except (ValueError, KeyError, TypeError) as error:
-        raise Unavailable(f"{repo}#{issue}: cannot resolve its numeric Project {LEASE_PROJECT} Lease") from error
-
-    def renew():
-        subprocess.run([*edit, "--number", str(int(time.time()))], capture_output=True, text=True,
-                       timeout=30, check=True)
-
-    return renew
 
 
 def task_workflow(repo):
@@ -172,15 +138,15 @@ class Rest(Quota):
 
 class GraphQL(Quota):
     def __init__(self, **options):
-        # The current queries cost at most four points. Reserve extra for incomplete responses.
+        # Reserve extra for incomplete responses, whose cost GitHub may omit.
         super().__init__("graphql", GRAPHQL_HOURLY_LIMIT, 10, **options)
 
-    def query(self, query, *variables, required=False):
+    def query(self, query, *variables, required=False, allow_missing=False):
         fields, close, trailing = query.rpartition("}")
         query = fields + "rateLimit { cost }" + close + trailing
         # No lock spans the network call, so a slow optional read never holds a required one; self.lock guards accounting.
         code, _, body = self.request(["graphql", "-f", f"query={query}", *variables], required)
-        if code != 200 or body.get("errors"):
+        if code != 200 or any(not allow_missing or e.get("type") != "NOT_FOUND" for e in body.get("errors", ())):
             raise ValueError(f"GitHub GraphQL query failed (HTTP {code})")
         return body["data"]
 
@@ -222,6 +188,7 @@ class Poller:
         self.history = {repo: () for repo in REPOS}
         self.cache = {}
         self.demand = {}
+        self.numbered = {}
         self.full_jobs = {}  # (run id, attempt) -> the `full` job's conclusion, for roadmap fullRun
         self.lock = Lock()
         self.agents_wait_at = self.agents_attempt_at = float("-inf")
@@ -295,6 +262,28 @@ class Poller:
             # Keep an unresolved lookup pending for at most a freshness window.
             self.demand[endpoint] = (sample, now, attempted)
             return sample
+
+    def numbered_sample(self, key):
+        now = self.clock()
+        with self.lock:
+            if key not in self.numbered and len(self.numbered) >= 50:
+                raise Unavailable("roadmap has too many pending numbered lookups")
+            sample, _ = self.numbered.get(key, (Sample(None), now))
+            self.numbered[key] = sample, now
+            return sample
+
+    def poll_numbered(self, fetch):
+        now = self.clock()
+        with self.lock:
+            for key, (_, last_read) in list(self.numbered.items()):
+                if now - last_read > 2 * STALE_SECONDS:
+                    del self.numbered[key]
+            keys = list(self.numbered)
+        if keys:
+            rows = fetch(keys)
+            at = self.clock()
+            with self.lock:
+                self.numbered.update((key, (Sample(rows[key], at), self.numbered[key][1])) for key in keys)
 
     def status(self):
         now = self.clock()

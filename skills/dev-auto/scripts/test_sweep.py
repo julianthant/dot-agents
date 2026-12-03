@@ -149,13 +149,13 @@ with TemporaryDirectory() as tmp, patch.object(pick, "STATE", Path(tmp)):
     def cli(*args):
         if args[0] == "git":
             return "sha" if "rev-parse" in args else ticket["branch"]
+        if args[:4] == ("gh", "api", "-X", "POST"):
+            check.assertTrue(starts)
+            comments.append(args[-1].removeprefix("body="))
+            raise sweep.OrcaError("comment receipt lost")
         if args[:2] == ("gh", "api"):
             check.assertIn("/issues/51/comments", args[3])
             return "1\n" if comments else ""
-        if args[:3] == ("gh", "issue", "comment"):
-            check.assertTrue(starts)
-            comments.append(args[-1])
-            raise sweep.OrcaError("comment receipt lost")
         check.assertEqual(args[:3], ("gh", "project", "item-edit"))
         card.append(args[-1])
         return ""
@@ -603,7 +603,7 @@ for hand_issue, simultaneous in ((51, False), (52, False), (52, True)):
         def other_command(*argv):
             if argv[0] == "git" and "--show-current" in argv:
                 return ticket["branch"]
-            if argv[:3] == ("gh", "issue", "view"):
+            if argv[:2] == ("gh", "api") and "/issues/" in argv[2]:
                 return "Tier: backend"
             if argv[0] != "git":
                 writes.append(argv)
@@ -764,7 +764,7 @@ for state in ("stale", "fresh", "live", "remote live", "remote unavailable", "dr
         def command(*argv):
             if argv[-3:] == ("remote", "get-url", "origin"):
                 return f"https://github.com/julianthant/{repo}.git"
-            if argv[:3] == ("gh", "issue", "view"):
+            if argv[:2] == ("gh", "api") and "/issues/" in argv[2]:
                 return "Branch: task/fleet/claim-admission"
             return git(*argv)
 
@@ -936,10 +936,11 @@ with patch.object(sweep, "github_state", return_value=[native_row]):
     native_ticket, = sweep.agent_tickets()
 assert "against base origin/main." in sweep.reviewer_spec("julianthant/dot-agents", native_ticket, "a" * 40, "coder")
 legacy_ticket, = sweep.tickets(rows=[issue_row(509, "tests / legacy target")])
-legacy_prs = [dict(headRefOid="a" * 40, baseRefName="development", isCrossRepository=False),
-              dict(headRefOid="b" * 40, baseRefName="feature/tests", isCrossRepository=False),
-              dict(headRefOid="a" * 40, baseRefName="feature/tests", isCrossRepository=True)]
-with patch.object(sweep, "command", return_value=json.dumps(legacy_prs)):
+legacy_prs = [{"head": {"sha": sha * 40, "repo": {"full_name": repo}}, "base": {"ref": ref}}
+              for sha, repo, ref in (("a", "julianthant/hr-relay", "development"),
+                                     ("b", "julianthant/hr-relay", "feature/tests"),
+                                     ("a", "fork/hr-relay", "feature/tests"))]
+with patch.object(sweep, "command", return_value=json.dumps([legacy_prs])):
     assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr-relay", legacy_ticket, "a" * 40, "coder")
 
 research_body = ("Branch: none (read-only).\nReviewer: none (the orchestrator checks the report)\n"
@@ -1420,11 +1421,11 @@ def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequ
             return "https://github.com/julianthant/hr-relay.git"
         if "repos/julianthant/hr-relay/issues/41/comments?per_page=100" in argv:
             return json.dumps([comments])
+        if argv[:4] == ("gh", "api", "-X", "POST"):
+            notices.append(argv[-1].removeprefix("body="))
+            return ""
         if "repos/julianthant/hr-relay/issues/41/comments" in argv:
             return "125" if notices else ""
-        if argv[:3] == ("gh", "issue", "comment"):
-            notices.append(argv[-1])
-            return ""
         if argv[:3] == ("gh", "api", f"repos/julianthant/hr-relay/git/matching-refs/heads/{ticket['branch']}"):
             return head[0]
         if argv[:5] == ("gh", "api", "--paginate", "--slurp",
@@ -1562,6 +1563,12 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     def cli(*args, update_snapshot=True):
         nonlocal local_ref, remote_present, claim_tip, claim_pushes
         events.append(args)
+        if args[:4] == ("gh", "api", "-X", "POST"):
+            assert args[4:] == ("repos/julianthant/dot-agents/issues/41/comments", "-f", "body=Close finished by sweep")
+            comments.append({"body": args[-1].removeprefix("body=")})
+            if comment_lost:
+                raise sweep.OrcaError("comment reply lost")
+            return ""
         if args[:2] == ("gh", "api"):
             if args[2] == "--paginate":
                 assert args[3:] == ("--slurp", "repos/julianthant/dot-agents/issues/41/comments")
@@ -1572,12 +1579,6 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             assert args[-2:] == ("-F", "number=41"), args
             assert args[-3] == f"repo={issue_repo}"
             return json.dumps({"data": {"repository": {"issue": issue}}})
-        if args[:3] == ("gh", "issue", "comment"):
-            assert args[3:] == ("41", "-R", "julianthant/dot-agents", "--body", "Close finished by sweep")
-            comments.append({"body": args[-1]})
-            if comment_lost:
-                raise sweep.OrcaError("comment reply lost")
-            return ""
         if args[0] == "gh":
             assert args[1:3] == ("project", "item-edit")
             return REAL_COMMAND(*args, update_snapshot=update_snapshot)
@@ -1814,7 +1815,7 @@ class Fleet:
         self.next_start = ("ctx_restart", "term_restart")
         self.fresh_spec = None
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw",
-                           stage="Coding", lease=self.now)
+                           stage="Coding")
         self.title = "#553 coder"
         self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
                           request="00000553-0000-4000-8000-000000000000")
@@ -2041,11 +2042,11 @@ class Fleet:
                 } if self.follow_terminal else {}
 
     def git(self, *args):
+        if args[:4] == ("gh", "api", "-X", "POST"):
+            self.comments.append(args[-1].removeprefix("body="))
+            return ""
         if args[:2] == ("gh", "api"):
             return "1" if any(note.splitlines()[-1] in args[-1] for note in self.comments) else ""
-        if args[:3] == ("gh", "issue", "comment"):
-            self.comments.append(args[-1])
-            return ""
         if args[-3:] == ("remote", "get-url", "origin"):
             return "https://github.com/julianthant/hr-relay.git\n"
         assert args == ("git", "-C", str(self.tmp), "rev-parse", "--verify", "refs/heads/task/test/work"), args
@@ -2396,12 +2397,11 @@ class SweepCleanPassAcceptance(TestCase):
             close_fixture(tmp, merged=False, contained=True, dirty=True)
 
 
-class LeaseWatchAcceptance(TestCase):
+class WatchAcceptance(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.fleet = Fleet(temp.name, screen=CLAUDE_WORKING)
-        self.fleet.ticket["lease"] = self.fleet.now
         self.start = ("orchestration", "worker-start")
 
     def test_watch_skips_settled_closed_issue_before_worktree_lookup(self):
@@ -2522,7 +2522,6 @@ class LeaseWatchAcceptance(TestCase):
             with self.subTest(host=host), TemporaryDirectory() as tmp:
                 f = Fleet(tmp, screen=CLAUDE_WORKING)
                 f.host, f.omit_show_handle = host, True
-                f.ticket["lease"] = f.now
                 f.liveness, f.live_handles = "unverifiable", {"term_reacquired"}
                 before = f.orca
                 owner_reads = 0
@@ -2558,15 +2557,15 @@ class LeaseWatchAcceptance(TestCase):
         self.assertLess(calls.index(("orchestration", "worker-abandon")), calls.index(self.start))
         self.assertNotIn(("orchestration", "worker-stop"), calls)
 
-    def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
+    def test_quiet_live_worker_keeps_working_without_a_project_lease(self):
         f = self.fleet
         f.tick()
-        f.screen = ["different output, same expired Lease"]
+        f.screen = ["different output"]
         self.assertNotIn(self.start, f.tick(31))
-        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: still working?")])
+        self.assertIn(("terminal", "read"), [call[:2] for call in f.events])
+        self.assertFalse(f.sent())
         self.assertNotIn(self.start, f.tick(31))
-        self.assertEqual(f.cards[-1][0], "Needs you")
-        self.assertEqual(sum(subject.endswith("still working?") for _, subject in f.sent()), 0)
+        self.assertFalse(f.cards)
 
     def test_stopped_successor_at_same_head_is_parked_once(self):
         f = self.fleet
@@ -2581,8 +2580,7 @@ class LeaseWatchAcceptance(TestCase):
     def test_stopped_unreported_worker_is_restarted_from_coding(self):
         f = self.fleet
         f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
-        self.assertNotIn(self.start, f.tick(30))
-        self.assertIn(self.start, f.tick(1))
+        self.assertIn(self.start, f.tick())
         self.assertIn("A new coding session is continuing after the previous session stopped.", f.steps)
         self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
 
@@ -2590,17 +2588,18 @@ class LeaseWatchAcceptance(TestCase):
         f = self.fleet
         f.omit_show_handle = True
         f.liveness = "unverifiable"
+        self.assertNotIn(self.start, f.tick())
+        self.assertFalse(f.sent())
         self.assertNotIn(self.start, f.tick(31))
         self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")])
         self.assertEqual(f.cards[-1][0], "Needs you")
         f.tick()
         self.assertFalse(f.sent())
 
-    def test_retained_unverifiable_terminal_at_limit_restarts_after_lease_expiry(self):
+    def test_retained_unverifiable_terminal_with_confirmed_usage_limit_restarts(self):
         f = self.fleet
         f.liveness, f.screen = "unverifiable", CODEX_AT_LIMIT
-        self.assertNotIn(("terminal", "read"), f.tick(30))
-        calls = f.tick(1)
+        calls = f.tick()
         self.assertLess(calls.index(("terminal", "read")), calls.index(("orchestration", "worker-stop")))
         self.assertLess(calls.index(("orchestration", "worker-stop")), calls.index(self.start))
         self.assertNotIn(("orchestration", "worker-abandon"), calls)
@@ -2623,6 +2622,7 @@ class LeaseWatchAcceptance(TestCase):
     def test_unverifiable_screen_failure_is_visible_after_attention_was_recorded(self):
         f = self.fleet
         f.liveness = "unverifiable"
+        f.tick()
         f.tick(31)
         self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")])
         f.ticket["stage"] = "Coding"
@@ -2666,23 +2666,23 @@ class LeaseWatchAcceptance(TestCase):
         ])
 
     def test_recovered_pending_crash_uses_current_liveness(self):
-        for verdict, recipient, subject in (("live", "dispatch:ctx_coder", "still working?"),
-                                             ("unverifiable", "run:run", "worker liveness unverifiable")):
+        for verdict in ("live", "unverifiable"):
             with self.subTest(verdict=verdict), TemporaryDirectory() as tmp:
                 f = Fleet(tmp, screen=CLAUDE_WORKING)
-                f.ticket["lease"] = f.now
                 f.liveness, f.seats = "exited", []
                 self.assertNotIn(self.start, f.tick(31))
                 self.assertIn("waiting for seat", f.lines[0])
                 f.liveness, f.seats = verdict, ["x2"]
                 self.assertNotIn(self.start, f.tick())
-                self.assertEqual(f.sent(), [(recipient, "#553: " + subject)])
+                self.assertFalse(f.sent())
+                self.assertNotIn(self.start, f.tick(31))
+                self.assertEqual(f.sent(), [("run:run", "#553: worker liveness unverifiable")]
+                                 if verdict == "unverifiable" else [])
 
     def test_abandon_and_task_owner_must_both_confirm_the_fence(self):
         for stale_receipt in (False, True):
             with self.subTest(stale_receipt=stale_receipt), TemporaryDirectory() as tmp:
                 f = Fleet(tmp, screen=CLAUDE_WORKING)
-                f.ticket["lease"] = f.now
                 f.liveness, f.live_handles = "unverifiable", set()
                 prior = f.orca
                 fenced = False
@@ -2735,7 +2735,6 @@ class LeaseWatchAcceptance(TestCase):
                      "/goal Implement julianthant/hr-relay#553.\n" + pick.claim_line("dot-agents", 553, "a" * 40)):
             with self.subTest(spec=spec), TemporaryDirectory() as tmp:
                 f = Fleet(tmp, screen=CLAUDE_WORKING)
-                f.ticket["lease"] = f.now
                 f.spec = spec
                 f.status, f.state, f.liveness, f.failure = "failed", "failed", "exited", "agent process exited"
                 github = f.git
@@ -2804,28 +2803,10 @@ class LeaseWatchAcceptance(TestCase):
                 self.assertIs(sweep.grok_turn_observed("ctx_coder"), expected)
 
 
-# An expired lease on a live worker gets one nudge even if its screen changes.
-with TemporaryDirectory() as tmp:
-    f = Fleet(tmp, screen=CLAUDE_WORKING)
-    f.ticket["lease"] = f.now
-    f.tick(30)
-    assert f.sent() == []
-    f.screen = ["New output"]
-    assert ("orchestration", "worker-start") not in f.tick(1)
-    assert f.sent() == [("dispatch:ctx_coder", "#553: still working?")]
-    f.ticket["lease"] = f.now + 10 * 60
-    f.tick(40)
-    assert f.sent() == [] and f.cards == []
-    assert ("orchestration", "worker-start") not in f.tick(1)
-    assert f.cards[-1][0] == "Needs you"
-    f.tick(31)
-    assert not f.sent()
-
 # The Mac sees paired records and asks the worker on its execution host to hand off.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
     f.host = "Juzzark-WSL"
-    f.ticket["lease"] = f.now
     f.holds.write_text(json.dumps({"term_coder": {"account": "jzaw", "label": "jzaw", "host": f.host}}))
     checked_hosts = []
 
@@ -2875,18 +2856,15 @@ for subject, detail in (("", "No usage limit was reached."),
 for progressed in (False, True):
     with TemporaryDirectory() as tmp:
         f = Fleet(tmp, screen=CLAUDE_WORKING)
-        f.ticket["lease"] = f.now
         f.liveness, f.live_handles = "unverifiable", set()
-        assert ("orchestration", "worker-start") not in f.tick(30)
-        assert ("orchestration", "worker-start") in f.tick(1)
+        assert ("orchestration", "worker-start") in f.tick()
         assert "newest handoff" in f.notes[0] and ".work/progress-553.md" in f.notes[0]
         f.next_start = ("ctx_restart2", "term_restart2")
         f.liveness, f.live_handles = "unverifiable", set()
         if progressed:
             f.head = "b" * 40
         start = ("orchestration", "worker-start")
-        assert start not in f.tick(30)  # The replacement has its own lease grace period.
-        assert (start in f.tick(1)) == progressed
+        assert (start in f.tick()) == progressed
         assert len(f.comments) == (0 if progressed else 1)
         if not progressed:
             assert f.cards[-1][0] == "Needs you"
@@ -2897,7 +2875,7 @@ for progressed in (False, True):
 # A handoff can settle successfully. Orca cannot retry its completed Task.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
-    f.ticket.update(lease=f.now, stage="Handed off")
+    f.ticket["stage"] = "Handed off"
     f.status, f.state, f.liveness = "completed", "succeeded", "exited"
     assert ("orchestration", "worker-start") in f.tick()
     assert f.fresh_spec.startswith("/goal Implement julianthant/hr-relay#553")
@@ -2908,7 +2886,6 @@ with TemporaryDirectory() as tmp:
 # A safe retry refusal gives the predecessor a fresh Task on the next pass.
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CLAUDE_WORKING)
-    f.ticket.update(lease=f.now)
     f.status, f.state, f.liveness = "failed", "failed", "exited"
     f.start_error = sweep.StartNotApplied("Task is not startable with this retry")
     with check.assertRaises(sweep.OrcaError):
@@ -2920,8 +2897,8 @@ with TemporaryDirectory() as tmp:
 for status in ("dispatched", "failed"):
     with TemporaryDirectory() as tmp:
         f = Fleet(tmp, screen=CLAUDE_WORKING)
-        f.ticket["lease"] = f.now
         f.status, f.liveness = status, "unverifiable"
+        assert ("orchestration", "worker-start") not in f.tick()
         assert ("orchestration", "worker-start") not in f.tick(31)
         assert f.cards[-1][0] == "Needs you" and len(f.sent()) == 1 and f.sent()[0][0] == "run:run"
         f.tick(31)
@@ -3281,7 +3258,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert specs[0].splitlines()[1] == "Role: load the worker skill."
     assert specs[0].splitlines()[-1] == "Claim: julianthant/dot-agents refs/claims/57 claim-57"
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
-    assert edits[-1][-1].splitlines()[0] == (
+    assert edits[-1][-1].removeprefix("body=").splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")
 
 # Fill recovers a remote worker before its Dispatch is visible to dispatch-show.
@@ -3883,6 +3860,6 @@ class TicketRulesAcceptance(TestCase):
             check.assertEqual(len(starts), 2)
 
 suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
-                  for case in (SweepCleanPassAcceptance, LeaseWatchAcceptance, TicketRulesAcceptance))
+                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance))
 if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     sys.exit(1)

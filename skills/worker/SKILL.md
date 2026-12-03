@@ -61,12 +61,24 @@ roadmap() {
   `COLLABORATOR`. Take scope additions from the operator.
 - Read one PR using `roadmap "prs?repo=$repo&number=$pr"`, including merged or closed PRs.
   For issue closure use `roadmap "issue?repo=$repo&number=$issue"`.
+- List runs with `roadmap "runs?repo=$repo&sha=$sha"` or
+  `roadmap "runs?repo=$repo&branch=$branch"` (URL-encode a branch with reserved characters).
+  Read one run with `roadmap "runs?repo=$repo&id=$run"`. For task CI, prefer `ci-wait`.
+- Use that run's `id` and `run_attempt` to read
+  `roadmap "jobs?repo=$repo&id=$run&attempt=$attempt"`. For a failed run, read
+  `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"` for the first failed job
+  and its bounded log tail. A fresh response with `job: null` means the attempt has no failed job.
+- Read `roadmap full-runs` for recent `full.yml` runs on HR Relay's `development` branch,
+  ordered newest first. Check the relevant jobs before treating a run as executed.
 
 If a lookup is pending, stale or unavailable, wait and retry through the roadmap. A pending
 page doesn't end a scan. Follow each step's wait limit and report if fresh evidence is still
-unavailable. For a repository the roadmap doesn't serve, fetch the issue and comments once
-with REST (`gh api "repos/$slug/issues/$issue"` and
-`gh api --paginate --slurp "repos/$slug/issues/$issue/comments?per_page=100"`).
+unavailable. Ask the Run about reads for repositories the roadmap doesn't serve.
+
+The fleet uses the Bash PreToolUse entry in `~/.agents/hooks/ci-wait.json` on Mac and WSL.
+For an account missing the entry, merge it into `~/.claude/settings.json` or the active Codex
+account's `hooks.json`, reload the session, and trust the hook in Codex. In a live Orca dispatch
+it directs shell-tool GitHub reads to the roadmap and permits the GitHub writes used below.
 
 When posting issue comments, use REST and save the returned URL:
 
@@ -126,11 +138,12 @@ gh project item-edit --project-id <project id> --id <item id> \
 1. Merge `origin/<base>` (never rebase) once, right before the push you will report. Don't merge
    it again in a FIX round unless the PR shows a conflict: every merge commit needs a new review.
 2. Push the task branch, set **CI running**, and update progress with Step `Waiting for CI on <short sha>`.
-   Reuse the PR number in progress. On the first push, find an existing open PR for this branch
-   using REST, or create a draft using the PR skill. Task CI for dot-agents runs on the PR.
+   Reuse the PR number in progress. On the first push, read `roadmap prs` and look for an exact
+   `head` match in `devPrs` (HR Relay) or `agentPrs` (dot-agents). If none exists, create a draft
+   using the PR skill. If the create receipt is ambiguous, wait for the PR to appear in the
+   roadmap before retrying. Task CI for dot-agents runs on the PR.
 
    ```sh
-   gh api --method GET "repos/$slug/pulls" -f state=open -f "head=${slug%%/*}:$branch" --jq '.[].number'
    gh api -X POST "repos/$slug/pulls" -f "head=$branch" -f "base=$base" \
      -f "title=$title" -F draft=true -F "body=@$body_file" --jq .number
    ```
@@ -283,8 +296,8 @@ At a usage or context limit, on the Fable usage-credits prompt, or on a "belongs
 account" prompt:
 1. Run `/handoff`. It writes to an ignored scratch area, or to the session scratchpad when the
    worktree has none (`.work/` is not always ignored). When CI is red, first put the failing job,
-   test name and first error from the job log in it. Fetch that log with
-   `gh api "repos/$slug/actions/jobs/$job/logs"`.
+   test name and first error you can confirm from the failed job log tail in it. Use
+   `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"`.
 2. Write the handoff's absolute path into `.work/progress-<n>.md`, so the next session finds it.
 3. Set the card to **Handed off**.
 4. Send the single `worker_done --outcome failed --report-path <absolute handoff path>`, and stop.

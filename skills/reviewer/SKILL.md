@@ -36,6 +36,12 @@ in the worker skill for the repository, issue lookup and each comments page. Use
 find the `Review request: <sha>` comment and earlier verdicts. Open a file at `<sha>` only to check
 a line the diff touches.
 
+Use `runs?repo=<repo>&sha=<sha>` for the reviewed head, or `runs?repo=<repo>&branch=<branch>`
+for branch history. Use `jobs?repo=<repo>&id=<run>&attempt=<attempt>` for job status and
+`failed-job-log?repo=<repo>&id=<run>&attempt=<attempt>` for the first failed job's log tail.
+Use `full-runs` for recent HR Relay development `full.yml` runs. Read these with the worker
+skill's `roadmap` helper and wait for fresh data.
+
 ## Check
 
 Use the spec lens: does this SHA deliver the issue?

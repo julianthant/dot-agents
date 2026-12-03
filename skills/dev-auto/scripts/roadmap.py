@@ -431,6 +431,15 @@ def numbered_details(query, keys):
     return rows
 
 
+def full_run_sample(poller):
+    root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+    sample = poller.demand_sample(f"{root}/workflows/{sweep.FULL_RUN_WORKFLOW}/runs?"
+                                  f"branch={sweep.FULL_RUN_BRANCH}&per_page=100")
+    rows = sorted(github_poller.runs(sample.data), key=github_poller.run_order,
+                  reverse=True) if sample.data is not None else None
+    return github_poller.Sample(rows, sample.at)
+
+
 def executed_full_run(poller):
     """The newest development full run whose `full` job ran, with that job's conclusion.
 
@@ -439,9 +448,7 @@ def executed_full_run(poller):
     root = f"repos/{github_poller.OWNER}/hr-relay/actions"
     pending = 0
     try:
-        listing = poller.demand_sample(f"{root}/workflows/{sweep.FULL_RUN_WORKFLOW}/runs?"
-                                       f"branch={sweep.FULL_RUN_BRANCH}&per_page=100").data
-        for run in sorted(github_poller.runs(listing) if listing else (), key=github_poller.run_order, reverse=True):
+        for run in full_run_sample(poller).data or ():
             if run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed":
                 continue
             key = run["id"], run["run_attempt"]
@@ -460,6 +467,39 @@ def executed_full_run(poller):
     except github_poller.Unavailable:
         return None
     return None
+
+
+class RoadmapRest(github_poller.Rest):
+    def poll(self, endpoint, etag=None):
+        status, tag, body = super().poll(endpoint, etag)
+        if status == 200 and endpoint.endswith("/logs"):
+            # The detail cache expects JSON. Keep only the diagnostic tail of GitHub's plain text.
+            body = json.dumps(body[-24_000:].splitlines()[-80:])
+        return status, tag, body
+
+
+def failed_job_log(poller, query):
+    repo, run, attempt = query.get("repo"), query.get("id", ""), query.get("attempt", "")
+    if repo not in github_poller.REPOS or not all(re.fullmatch(r"[1-9][0-9]{0,19}", n) for n in (run, attempt)):
+        raise ValueError("expected a fleet repo, run id and attempt")
+    root = f"repos/{github_poller.OWNER}/{repo}/actions"
+    path = f"{root}/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+    page = 1
+    while True:
+        sample = poller.demand_sample(path if page == 1 else f"{path}&page={page}")
+        if sample.data is None or sample.answer(poller.clock())["stale"]:
+            return github_poller.Sample(None)
+        jobs = sample.data["jobs"]
+        failed = next((job for job in jobs if job["conclusion"] in ("failure", "timed_out", "startup_failure")), None)
+        if failed is not None:
+            tail = poller.demand_sample(f"{root}/jobs/{failed['id']}/logs")
+            if tail.data is None or tail.answer(poller.clock())["stale"]:
+                return github_poller.Sample(None)
+            job = {field: failed.get(field) for field in ("id", "name", "conclusion", "html_url")}
+            return github_poller.Sample({"job": job, "tail": tail.data}, min(sample.at, tail.at))
+        if not jobs or page * 100 >= sample.data["total_count"]:
+            return github_poller.Sample({"job": None, "tail": []}, sample.at)
+        page += 1
 
 
 def fresh_detail(poller, path):
@@ -627,7 +667,7 @@ def board_observer(poller, stream):
 
 
 def make_server(directory, bind, port, poller=None, stream=None):
-    poller = poller or github_poller.Poller()
+    poller = poller or github_poller.Poller(rest=RoadmapRest())
     address = ip_address(bind)
     if address.version != 4 or not (address.is_loopback or address in ip_network("100.64.0.0/10")):
         raise ValueError("bind to loopback or the Mac's Tailscale IPv4 address")
@@ -718,6 +758,17 @@ def make_server(directory, bind, port, poller=None, stream=None):
                     return self.send_json({"error": str(e)}, 400)
                 except github_poller.Unavailable as e:
                     return self.send_json({"error": str(e)}, 503)
+            if source in ("full-runs", "failed-job-log"):
+                try:
+                    if source == "full-runs":
+                        sample = full_run_sample(poller)
+                    else:
+                        sample = failed_job_log(poller, query)
+                    return self.send_json(sample.answer(poller.clock()))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                except github_poller.Unavailable as e:
+                    return self.send_json({"error": str(e)}, 503)
             if source in ("runs", "jobs", "prs", "heads", "issues", "project", "agent-issues"):
                 try:
                     self.send_json(poller.read(source, query))
@@ -744,7 +795,7 @@ def serve(directory, bind, port):
         addresses = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=5).split()
         if bind not in addresses:
             raise ValueError("the configured address is absent from this Mac's Tailscale interface")
-    poller = github_poller.Poller()
+    poller = github_poller.Poller(rest=RoadmapRest())
     stop = Event()
     stream = BoardStream()
     with make_server(directory, "127.0.0.1", port, poller, stream) as loopback:

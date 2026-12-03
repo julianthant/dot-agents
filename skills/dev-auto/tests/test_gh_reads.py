@@ -104,6 +104,26 @@ class HookTest(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertEqual(self.check(command), "")
 
+    def test_heredoc_content_does_not_hide_shell_reads(self):
+        for command in (
+            "cat <<'DOC'\nThe user's note.\nDOC\ngh run view 123",
+            "gh run view 123 && cat <<'DOC'\nThe user's note.\nDOC",
+            "cat <<'FIRST' <<-\\SECOND\nA user's note.\nFIRST\n\tAnother's note.\n\tSECOND\ngh run view 123",
+            "cat <<DOC\nThe user's note $(gh run view 123)\nDOC",
+            "echo '<<DOC'\ngh run view 123\nDOC",
+            "echo <<< 'A user’s note'\ngh run view 123",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("/runs?repo=", self.check(command))
+
+    def test_heredoc_literal_text_does_not_block_writes(self):
+        for delimiter in ("'DOC'", '"DOC"', "\\DOC", "D'OC'"):
+            with self.subTest(delimiter=delimiter):
+                self.assertEqual(self.check(f"gh issue comment 131 --body-file - <<{delimiter}\n"
+                                            "The user's example follows.\n"
+                                            "gh run view 123\n"
+                                            "$(gh issue view 131)\nDOC"), "")
+
 
 class RoadmapReadsTest(unittest.TestCase):
     def test_full_runs_and_failed_log_share_the_roadmap_poller(self):

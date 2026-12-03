@@ -804,6 +804,18 @@ class Roadmap(unittest.TestCase):
         self.assertFalse(result["stale"])
         self.assertEqual(result["data"][0]["tail"], lines[96:104] + lines[316:])
 
+    def test_failed_job_log_caps_early_context_and_keeps_a_clipped_marker(self):
+        path = "repos/julianthant/hr-relay/actions/jobs/42/logs"
+        early = [f"FAIL check {i}" for i in range(250)]
+        last = "Error: " + "x" * 24_000
+        self.replies[path] = R200.format(tag="log", body="\n".join(early + [last, "Done"]))
+        rest = roadmap.RoadmapRest(clock=lambda: self.now, run=self.gh_api)
+
+        status, _, body = rest.poll(path)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), early[-200:] + [last, "Done"])
+
     def test_failed_job_logs_flag_truncation_without_requesting_the_extra_tail(self):
         root = "repos/julianthant/hr-relay/actions"
         path = f"{root}/runs/7/attempts/1/jobs?per_page=100"

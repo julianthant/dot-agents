@@ -464,12 +464,29 @@ def executed_full_run(poller):
     return None
 
 
+FAILURE_MARKER = re.compile(
+    r"\b(?:FAIL|AssertionError|expected|exceeds)\b|Error:|×|✗|above the development ceiling|##\[error\]",
+    re.IGNORECASE,
+)
+
+
 class RoadmapRest(github_poller.Rest):
     def poll(self, endpoint, etag=None):
         status, tag, body = super().poll(endpoint, etag)
         if status == 200 and endpoint.endswith("/logs"):
-            # The detail cache expects JSON. Keep only the diagnostic tail of GitHub's plain text.
-            body = json.dumps(body[-24_000:].splitlines()[-80:])
+            lines = body.splitlines()
+            tail = body[-24_000:].splitlines()[-80:]
+            tail_start = len(lines) - len(tail)
+            # The character cutoff can hide a marker at the start of the first tail line.
+            if tail and not FAILURE_MARKER.search(tail[0]) and FAILURE_MARKER.search(lines[tail_start]):
+                tail[0] = lines[tail_start]
+            context = set()
+            for i in reversed(range(min(len(lines), tail_start + 3))):
+                if FAILURE_MARKER.search(lines[i]):
+                    context.update(range(max(0, i - 3), min(tail_start, i + 4)))
+                    if len(context) >= 200:
+                        break
+            body = json.dumps([lines[i] for i in sorted(context)[-200:]] + tail)
         return status, tag, body
 
 

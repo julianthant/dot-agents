@@ -746,7 +746,7 @@ with TemporaryDirectory() as temp:
     starts = []
     with (patch.object(pick, "checkout_git", return_value=git),
           patch.object(pick, "start", side_effect=lambda *a, **k: starts.append(k) or {
-              "label": "seat", "route": ("codex", "gpt-6.2-sol", "high"), "dispatch": "d", "terminal": "t"}),
+              "label": "seat", "route": a[4], "dispatch": "d", "terminal": "t"}),
           patch("sweep.runtime", return_value=tasks), patch("sweep.command", return_value="Tier: backend"),
           patch.object(pick.account_usage, "load_config", return_value={}),
           patch.object(pick, "STATE", root), redirect_stdout(io.StringIO())):
@@ -785,19 +785,22 @@ with TemporaryDirectory() as temp:
         with patch("sys.stdin", io.StringIO(custom)):
             assert pick.main([*reviewer, "--spec-file", "-"]) == 0
         # A file's own /goal and Role lines stay; only a missing one is added.
-        own_goal, role = "/goal Land julianthant/hr-relay#58 by its ruling.", "Role: load the worker skill."
+        own_goal, role = "/goal Land julianthant/hr-relay#58 by its ruling.", "Role: Custom worker instructions."
         for head in (f"{own_goal}\n{role}\n", f"{own_goal}\n\n{role}\n", f"{role}\n{own_goal}\n",
                      f"{own_goal}\n", f"{role}\n"):
             spec_file.write_text(head + custom)
             assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
+        for agent_route in ("claude/claude-sonnet-5-5/high", "cursor/grok-4.7-high/high"):
+            for start_args in ([*coder[:-1], agent_route, "--claim", held["sha"]], [*reviewer[:-1], agent_route]):
+                assert pick.main(start_args) == 0
     replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
-    assert len(starts) == 11, starts
+    assert len(starts) == 15, starts
     assert [k["request"] for k in starts[:4]] == [
         held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
     assert [k["replaces"] for k in starts[2:4]] == ["done-dispatch"] * 2
     for launch in starts[2:4]:
         brief = launch["worker_args"][launch["worker_args"].index("--spec") + 1]
-        assert brief.splitlines()[:2] == ["/goal Implement julianthant/hr-relay#58.", "Role: load the worker skill."]
+        assert brief.splitlines()[:3] == ["/goal Implement julianthant/hr-relay#58.", "Role: $worker", "/worker"]
         assert pick.last_spec_line(brief) == line
     for launch, goal, skill, ending in (
         (starts[4], "/goal Implement julianthant/hr-relay#58.", "worker", f"\n{line}\n"),
@@ -805,10 +808,18 @@ with TemporaryDirectory() as temp:
     ):
         args = launch["worker_args"]
         assert "--spec-file" not in args
-        assert args[args.index("--spec") + 1] == f"{goal}\nRole: load the {skill} skill.\n{custom}{ending}"
-    for launch, goal in zip(starts[6:], (*[own_goal] * 4, "/goal Implement julianthant/hr-relay#58.")):
+        assert args[args.index("--spec") + 1] == f"{goal}\nRole: ${skill}\n/{skill}\n{custom}{ending}"
+    for launch, goal, heading in zip(starts[6:11], (*[own_goal] * 4, "/goal Implement julianthant/hr-relay#58."),
+                                     (*[role] * 3, "Role: $worker\n/worker", role)):
         args = launch["worker_args"]
-        assert args[args.index("--spec") + 1] == f"{goal}\n{role}\n{custom}\n{line}\n"
+        assert args[args.index("--spec") + 1] == f"{goal}\n{heading}\n{custom}\n{line}\n"
+    for launch, skill, slash_first in zip(starts[11:], ("worker", "reviewer") * 2, (True, True, False, False)):
+        args = launch["worker_args"]
+        goal, first, second, *_ = args[args.index("--spec") + 1].splitlines()
+        assert goal == ("/goal Implement julianthant/hr-relay#58." if skill == "worker"
+                        else "/goal Review julianthant/hr-relay#58 and return the verdict.")
+        slash, dollar = f"/{skill}", f"Role: ${skill}"
+        assert (first, second) == ((slash, dollar) if slash_first else (dollar, slash))
     # A checkout of another repository cannot claim for this one.
     with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
         pick.checkout_git(root / "relay", "dot-agents")

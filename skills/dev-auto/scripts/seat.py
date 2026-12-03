@@ -806,6 +806,16 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
 LIM = tomllib.loads(LIMITS.read_text())
 
 
+def role_prompt(agent, skill):
+    # Orca can reuse a Task's spec when a start falls back to another provider.
+    slash, dollar = f"/{skill}", f"Role: ${skill}"
+    if agent == "claude":
+        return f"{slash}\n{dollar}"
+    if agent in ("codex", "cursor"):
+        return f"{dollar}\n{slash}"
+    return f"Role: load the {skill} skill.\n{dollar}\n{slash}"
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     cmds = p.add_subparsers(dest="command", required=True)
@@ -903,10 +913,11 @@ def main(argv=None):
                 del worker_args[at:at + 2]
                 spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
             if args.role == "coder":
-                goal, role = f"/goal Implement {repo}#{args.issue}.", "Role: load the worker skill."
+                goal, skill = f"/goal Implement {repo}#{args.issue}.", "worker"
                 spec = spec.rstrip("\n") + f"\n\n{line}\n"
             else:
-                goal, role = f"/goal Review {repo}#{args.issue} and return the verdict.", "Role: load the reviewer skill."
+                goal, skill = f"/goal Review {repo}#{args.issue} and return the verdict.", "reviewer"
+            role = role_prompt(route[0], skill)
             # A spec file's own leading lines win, in either order.
             for _ in range(2):
                 head, _, rest = spec.partition("\n")

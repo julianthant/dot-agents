@@ -66,8 +66,9 @@ roadmap() {
   Read one run with `roadmap "runs?repo=$repo&id=$run"`. For task CI, prefer `ci-wait`.
 - Use that run's `id` and `run_attempt` to read
   `roadmap "jobs?repo=$repo&id=$run&attempt=$attempt"`. For a failed run, read
-  `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"` for the first failed job
-  and its bounded log tail. A fresh response with `job: null` means the attempt has no failed job.
+  `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"` for the list of every failed job
+  and its bounded log tail. Each entry has `job` and `tail` fields. A fresh empty list means the
+  attempt has no failed jobs.
 - Read `roadmap full-runs` for recent `full.yml` runs on HR Relay's `development` branch,
   ordered newest first. Check the relevant jobs before treating a run as executed.
 
@@ -295,8 +296,8 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
 At a usage or context limit, on the Fable usage-credits prompt, or on a "belongs to another
 account" prompt:
 1. Run `/handoff`. It writes to an ignored scratch area, or to the session scratchpad when the
-   worktree has none (`.work/` is not always ignored). When CI is red, first put the failing job,
-   test name and first error you can confirm from the failed job log tail in it. Use
+   worktree has none (`.work/` is not always ignored). When CI is red, first put the failing jobs,
+   test names and first errors you can confirm from the failed job log tails in it. Use
    `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"`.
 2. Write the handoff's absolute path into `.work/progress-<n>.md`, so the next session finds it.
 3. Set the card to **Handed off**.

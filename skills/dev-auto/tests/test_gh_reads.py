@@ -111,6 +111,7 @@ class RoadmapReadsTest(unittest.TestCase):
         full = f"{root}/workflows/full.yml/runs?branch=development&per_page=100"
         jobs = f"{root}/runs/12/attempts/2/jobs?per_page=100"
         log = f"{root}/jobs/24/logs"
+        later_log = f"{root}/jobs/25/logs"
         replies = {
             full: json.dumps({"workflow_runs": [{"id": 10, "run_attempt": 1, "created_at": "earlier"},
                                                 {"id": 12, "run_attempt": 2, "created_at": "recent"}]}),
@@ -118,6 +119,7 @@ class RoadmapReadsTest(unittest.TestCase):
                 {"id": 24, "name": "failed check", "conclusion": "failure"},
                 {"id": 25, "name": "later failure", "conclusion": "failure"}]}),
             log: "\n".join([f"log line {i}" for i in range(100)] + ["##[error]Check failed"]),
+            later_log: "x" * 24_000 + "\n##[error]Later check failed",
         }
         requested = []
 
@@ -147,12 +149,17 @@ class RoadmapReadsTest(unittest.TestCase):
                 poller.poll_details()
                 result = read(log_route)
                 self.assertFalse(result["stale"])
-                self.assertEqual(result["data"]["job"]["id"], 24)
-                tail = result["data"]["tail"]
+                self.assertEqual([entry["job"]["id"] for entry in result["data"]], [24, 25])
+                tail = result["data"][0]["tail"]
                 self.assertEqual(len(tail), 80)
                 self.assertEqual(tail[-1], "##[error]Check failed")
+                later_tail = result["data"][1]["tail"]
+                self.assertLessEqual(len("\n".join(later_tail)), 24_000)
+                self.assertEqual(later_tail[-1], "##[error]Later check failed")
+                self.assertEqual(read(log_route), result)
                 self.assertEqual(requested.count(log), 1)
-                self.assertNotIn(f"{root}/jobs/25/logs", requested)
+                self.assertEqual(requested.count(later_log), 1)
+                self.assertNotIn(f"{root}/jobs/22/logs", requested)
                 self.assertEqual(poller.status()["callsLastHour"], len(requested))
                 with self.assertRaises(HTTPError) as error:
                     read("failed-job-log?repo=other&id=12&attempt=2")

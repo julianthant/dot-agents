@@ -38,7 +38,8 @@ a line the diff touches.
 
 Use `runs?repo=<repo>&sha=<sha>` for the reviewed head, or `runs?repo=<repo>&branch=<branch>`
 for branch history. Use `jobs?repo=<repo>&id=<run>&attempt=<attempt>` for job status and
-`failed-job-log?repo=<repo>&id=<run>&attempt=<attempt>` for the first failed job's log tail.
+`failed-job-log?repo=<repo>&id=<run>&attempt=<attempt>` for the list of failed jobs and their
+bounded log tails in `{job, tail}` entries. A fresh empty list means the attempt has no failed jobs.
 Use `full-runs` for recent HR Relay development `full.yml` runs. Read these with the worker
 skill's `roadmap` helper and wait for fresh data.
 

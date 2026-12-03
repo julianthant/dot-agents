@@ -164,9 +164,10 @@ Do NOT close or modify any parent issue.
 Outcome: the end-to-end behaviour this ticket makes work, from the user's perspective, not a layer-by-layer implementation list.
 Stop when: the point at which the worker is done (for example: checks pass and the work is committed).
 Owned paths: the repo-relative paths this worker may change.
+Always allowed (no question): lowering or removing a source-size ceiling entry to the measured size; one docs/guard-inventory.json row for a new architecture test; naming a new test file after the tracked module stem the layout guard requires; the doc entry that describes the changed behavior; import-only edits in files that import a moved name. List each in the PR body.
 Branch: `task/<feature>/<lane>`
 Checks: the commands that prove the outcome.
-Do not touch: paths, systems and decisions outside this ticket.
+Do not touch: paths, systems and decisions outside this ticket. It never overrides the Always allowed line.
 Acceptance:
 - [ ] Criterion 1
 - [ ] Criterion 2

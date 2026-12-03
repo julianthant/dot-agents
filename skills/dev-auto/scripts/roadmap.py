@@ -464,6 +464,7 @@ def executed_full_run(poller):
     return None
 
 
+ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FAILURE_MARKER = re.compile(
     r"\b(?:FAIL|AssertionError|expected|exceeds)\b|Error:|×|✗|above the development ceiling|##\[error\]",
     re.IGNORECASE,
@@ -477,12 +478,12 @@ class RoadmapRest(github_poller.Rest):
             lines = body.splitlines()
             tail = body[-24_000:].splitlines()[-80:]
             tail_start = len(lines) - len(tail)
-            # The character cutoff can hide a marker at the start of the first tail line.
-            if tail and not FAILURE_MARKER.search(tail[0]) and FAILURE_MARKER.search(lines[tail_start]):
-                tail[0] = lines[tail_start]
             context = set()
             for i in reversed(range(min(len(lines), tail_start + 3))):
-                if FAILURE_MARKER.search(lines[i]):
+                if FAILURE_MARKER.search(ANSI_CSI.sub("", lines[i])):
+                    # An earlier marker can make the clipped line part of its context.
+                    if i <= tail_start <= i + 3:
+                        tail[0] = lines[tail_start]
                     context.update(range(max(0, i - 3), min(tail_start, i + 4)))
                     if len(context) >= 200:
                         break

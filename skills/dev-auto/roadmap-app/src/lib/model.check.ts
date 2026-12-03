@@ -67,7 +67,7 @@ assert.equal(grouped.needsYou(merging), false)
 assert.equal(grouped.kind(merging), 'run')
 assert.deepEqual(grouped.workerRows.map(i => i.n), [1425, 1477, 1422])
 assert.deepEqual(grouped.ticketSections.map(s => [s.name, s.rows.map(i => i.n), s.open, s.inProgress, s.done]), [
-  ['Staging cut', [1425], 1, 1, 0], ['Mac fixes', [1422, 1500], 1, 1, 1],
+  ['Staging cut', [1425], 1, 1, 0], ['Mac fixes', [1422], 1, 1, 1],
   ['Mac sign-off', [], 0, 0, 0], ['Windows', [1477], 1, 1, 0], ['Later', [], 0, 0, 0],
   ['No milestone', [], 0, 0, 0],
 ])

@@ -1241,16 +1241,6 @@ with patch.object(sweep, "write_through") as write, patch.object(sweep, "stale_s
     with check.assertRaisesRegex(sweep.OrcaError, "no changes to make"):
         sweep.command("gh", "project", "item-list")
 
-# A native dot-agents card is outside the HR Relay issue snapshot.
-with TemporaryDirectory() as tmp:
-    snap, meta = Path(tmp) / "issues.json", Path(tmp) / "project.json"
-    before = {"open": [], "closed": [], "fetched": 42}
-    snap.write_text(json.dumps(before))
-    meta.write_text(json.dumps({"fields": {"Agent": {"name": "Agent", "id": "agent"}}}))
-    with patch.object(sweep, "SNAPSHOT", snap), patch.object(sweep, "PROJECT_CACHE", meta):
-        sweep.write_through(project_edit)
-    check.assertEqual(json.loads(snap.read_text()), before)
-
 # A poller that keeps returning stale data exhausts the wait without serving it.
 clock, timeouts = [0], []
 
@@ -1535,6 +1525,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     claim_ref, claim_sha = "refs/claims/41", "b" * 40
     origin = "https://github.com/julianthant/dot-agents.git"
     issue_repo = "dot-agents"
+    snapshot_path = root / "issues.json"
+    snapshot_path.write_text('{"open": [], "closed": [], "fetched": 42}')
     claim_remote = f"https://github.com/julianthant/{issue_repo}.git"
     worktree = "repo::" + path
     holds = root / "holds.json"
@@ -1567,7 +1559,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     claim_pushes = 0
     comments = []
 
-    def cli(*args):
+    def cli(*args, update_snapshot=True):
         nonlocal local_ref, remote_present, claim_tip, claim_pushes
         events.append(args)
         if args[:2] == ("gh", "api"):
@@ -1588,7 +1580,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             return ""
         if args[0] == "gh":
             assert args[1:3] == ("project", "item-edit")
-            return ""
+            return REAL_COMMAND(*args, update_snapshot=update_snapshot)
         if args[3:5] == ("remote", "get-url"):
             return origin + "\n"
         if args[3:5] == ("worktree", "list"):
@@ -1676,8 +1668,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
             patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(sweep, "supervisor", return_value=([], "run")), \
+            patch.object(sweep, "SNAPSHOT", snapshot_path), \
+            patch.object(sweep.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
             patch.object(sweep, "project_fields", return_value=("project", [("status", "progress"),
-                         ("stage", "coding"), ("agent", None)], ("stage", "needs"))), \
+                         ("stage", "coding"), ("agent", None)] + ([('step', None)] if dirty else []), ("stage", "needs"))), \
             patch.object(sweep.github_poller, "read", return_value={"closed": []}), \
             patch.object(sweep, "runtime", side_effect=orca), patch.object(sweep, "command", side_effect=cli), \
             redirect_stdout(io.StringIO()):
@@ -1690,6 +1684,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         retired = {"closing", "close_notice", "close_request", "reviews"}
         assert not retired.intersection(row[0] for row in db.execute("SELECT name FROM sqlite_master"))
 
+    # Native dot-agents cleanup edits are outside the HR Relay issue snapshot.
+    check.assertEqual(json.loads(snapshot_path.read_text())["fetched"], 42)
     edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
     destructive = [event for event in events if event[:2] in
                    (RELEASE, ("worktree", "rm"), ("orchestration", "worker-stop"))]
@@ -1698,7 +1694,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         return
     if not (merged or contained) or dirty or refused:
         assert present and local_ref == sha and claim_tip == claim_sha and not comments
-        assert edits == [("stage", "--single-select-option-id", "needs")]
+        expected = [("stage", "--single-select-option-id", "needs")]
+        if dirty:
+            expected.append(("step", "--text", "Waiting for the operator to resolve a cleanup problem."))
+        assert edits == expected
         if not merged:
             assert not destructive
             assert bool([event for event in events if event[3] == "merge-base"]) != dirty

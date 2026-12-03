@@ -1251,6 +1251,20 @@ with TemporaryDirectory() as tmp:
         sweep.write_through(project_edit)
     check.assertEqual(json.loads(snap.read_text()), before)
 
+# A poller that keeps returning stale data exhausts the wait without serving it.
+clock, timeouts = [0], []
+
+def stale_response(url, *, timeout):
+    timeouts.append(timeout)
+    return io.StringIO('{"data": {}, "stale": true, "ageSeconds": null}')
+
+with patch.object(sweep.github_poller, "urlopen", stale_response), \
+        patch.object(sweep.time, "monotonic", side_effect=lambda: clock[0]), \
+        patch.object(sweep.time, "sleep", side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)):
+    with check.assertRaisesRegex(sweep.github_poller.Unavailable, "stale"):
+        REAL_ROADMAP_READ("issues", wait_for_fresh=3)
+check.assertEqual((clock, timeouts), ([3], [3, 1]))
+
 # The local roadmap survives an unavailable GitHub API and preserves the cached Area order.
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -3113,7 +3127,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     check.assertEqual(sweep.scheduled_sweep(options), 0, output.getvalue())
     wait.assert_called_once()
     launch.assert_called_once()
-    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "issues", "heads", "runs"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",

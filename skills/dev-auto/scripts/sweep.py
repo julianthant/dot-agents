@@ -282,8 +282,8 @@ def github_state(source, **query):
     return data
 
 
-def snapshot():
-    return github_state("issues")
+def snapshot(**query):
+    return github_state("issues", **query)
 
 
 def refresh_snapshot(query=None):
@@ -383,26 +383,28 @@ CARD_KEYS = {"Status": "status", "Agent": "agent", "Agent state": "stage", "Area
 def write_through(args):
     """Copy a successful card edit into the snapshot, so the roadmap shows it without reading GitHub."""
     a = dict(zip(args, args[1:]))
-    try:
-        field = next(f for f in json.loads(PROJECT_CACHE.read_text())["fields"].values() if f["id"] == a["--field-id"])
-        key = CARD_KEYS[field["name"]]
-        if "--clear" in args:
-            value = None
-        elif "--text" in a:
-            value = {"text": a["--text"]}
-        elif "--number" in a:
-            value = {"number": float(a["--number"])}
-        else:
-            value = {"name": next(o["name"] for o in field["options"] if o["id"] == a["--single-select-option-id"])}
-    except (OSError, ValueError, KeyError, StopIteration):
-        return stale_snapshot()
 
     def change(old):
         cards = [c for i in old.get("open", []) + old.get("closed", []) for c in i["projectItems"]["nodes"]
                  if c["id"] == a["--id"]]
+        if not cards:  # Native dot-agents cards are polled separately.
+            return old
+        try:
+            field = next(f for f in json.loads(PROJECT_CACHE.read_text())["fields"].values() if f["id"] == a["--field-id"])
+            key = CARD_KEYS[field["name"]]
+            if "--clear" in args:
+                value = None
+            elif "--text" in a:
+                value = {"text": a["--text"]}
+            elif "--number" in a:
+                value = {"number": float(a["--number"])}
+            else:
+                value = {"name": next(o["name"] for o in field["options"] if o["id"] == a["--single-select-option-id"])}
+        except (OSError, ValueError, KeyError, StopIteration):
+            return {**old, "fetched": 0}
         for c in cards:
             c[key] = value
-        return old if cards else {**old, "fetched": 0}
+        return old
     edit_snapshot(change)
 
 
@@ -715,6 +717,8 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 t["claimed"] = True
         return items
 
+    if issues is None and getattr(args, "scheduled", False):
+        issues = tickets(rows=snapshot(wait_for_fresh=60)["open"])
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()

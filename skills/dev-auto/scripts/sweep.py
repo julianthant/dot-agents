@@ -2168,7 +2168,8 @@ def close_tick(args, db):
     candidates = list(close_cards(repo_name, args.issue))
     _, run = supervisor(args)
     failures = []
-    for host in ("local", *fleet_seat.account_usage.load_config().get("hosts", {})):
+    hosts = fleet_seat.account_usage.load_config().get("hosts", {})
+    for host in ("local", *(name for name, config in hosts.items() if "target_tickets" in config)):
         try:
             path = repo if host == "local" else Path(fleet_seat.account_usage.host_checkout(host, repo_name))
             close_host(args, db, run, host, path, repo_name, candidates)

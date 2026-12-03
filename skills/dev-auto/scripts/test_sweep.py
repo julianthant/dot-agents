@@ -1700,7 +1700,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             patch.object(sweep, "project_fields", return_value=("project", [("status", "progress"),
                          ("stage", "coding"), ("agent", None)] + ([('step', None)] if dirty else []), ("stage", "needs"))), \
             patch.object(sweep.github_poller, "read", return_value={"closed": []}), \
-            patch.object(pick.account_usage, "load_config", return_value={"hosts": {host: {}}} if host != "local" else {}), \
+            patch.object(pick.account_usage, "load_config", return_value={"hosts": {"account-only": {}} |
+                         ({host: {"target_tickets": 0}} if host != "local" else {})}), \
             patch.object(pick.account_usage, "host_checkout", return_value=str(root)), \
             patch.object(pick.account_usage, "host_orca", side_effect=read_host), \
             patch.object(pick.account_usage, "remote_output", side_effect=lambda target, _, argv: cli(*argv)), \

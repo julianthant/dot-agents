@@ -3258,7 +3258,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert specs[0].splitlines()[1] == "Role: load the worker skill."
     assert specs[0].splitlines()[-1] == "Claim: julianthant/dot-agents refs/claims/57 claim-57"
     assert edits[0][-1] == "coder claude/claude-opus-5-5/medium @example"
-    assert edits[-1][-1].splitlines()[0] == (
+    assert edits[-1][-1].removeprefix("body=").splitlines()[0] == (
         "Route: claude/claude-opus-5-5/medium (fallback from codex/gpt-6.2-sol/high: capacity full)")
 
 # Fill recovers a remote worker before its Dispatch is visible to dispatch-show.

@@ -768,18 +768,41 @@ class Roadmap(unittest.TestCase):
 
         query = {"repo": "hr-relay", "id": "7", "attempt": "2"}
         green_query = dict(query, attempt="1")
-        self.assertIsNone(roadmap.failed_job_log(self.poller, query).data)
-        self.assertIsNone(roadmap.failed_job_log(self.poller, green_query).data)
+        self.assertIsNone(roadmap.failed_job_log(self.poller, query)["data"])
+        self.assertIsNone(roadmap.failed_job_log(self.poller, green_query)["data"])
         self.poller.poll_details()
-        self.assertEqual(roadmap.failed_job_log(self.poller, green_query).answer(self.now),
+        self.assertEqual(roadmap.failed_job_log(self.poller, green_query),
                          {"data": [], "ageSeconds": 0, "stale": False})
-        self.assertIsNone(roadmap.failed_job_log(self.poller, query).data)
+        self.assertIsNone(roadmap.failed_job_log(self.poller, query)["data"])
         self.poller.poll_details()
-        self.assertIsNone(roadmap.failed_job_log(self.poller, query).data)
+        self.assertIsNone(roadmap.failed_job_log(self.poller, query)["data"])
         self.now += 5
         self.poller.poll_details()
-        self.assertEqual(roadmap.failed_job_log(self.poller, query).answer(self.now),
+        self.assertEqual(roadmap.failed_job_log(self.poller, query),
                          {"data": expected, "ageSeconds": 5, "stale": False})
+
+    def test_failed_job_logs_flag_truncation_without_requesting_the_extra_tail(self):
+        root = "repos/julianthant/hr-relay/actions"
+        path = f"{root}/runs/7/attempts/1/jobs?per_page=100"
+        green = [{"id": i, "conclusion": "success"} for i in range(1, 81)]
+        failed = [{"id": i, "conclusion": "failure"} for i in range(81, 102)]
+        self.replies[path] = R200.format(
+            tag="jobs", body=json.dumps({"total_count": 101, "jobs": green + failed[:20]}))
+        self.replies[f"{path}&page=2"] = R200.format(
+            tag="jobs", body=json.dumps({"total_count": 101, "jobs": failed[20:]}))
+        for job in failed[:20]:
+            self.replies[f"{root}/jobs/{job['id']}/logs"] = R200.format(tag="log", body='["failed"]')
+
+        query = {"repo": "hr-relay", "id": "7", "attempt": "1"}
+        self.assertIsNone(roadmap.failed_job_log(self.poller, query)["data"])
+        self.poller.poll_details()
+        self.assertIsNone(roadmap.failed_job_log(self.poller, query)["data"])
+        self.poller.poll_details()
+        result = roadmap.failed_job_log(self.poller, query)
+        self.assertEqual([entry["job"]["id"] for entry in result["data"]], list(range(81, 101)))
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["stale"])
+        self.assertNotIn(f"{root}/jobs/101/logs", self.poller.demand)
 
     def test_twenty_due_job_lookups_are_refreshed_in_one_pass(self):
         now = time.time()

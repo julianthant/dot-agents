@@ -66,9 +66,10 @@ roadmap() {
   Read one run with `roadmap "runs?repo=$repo&id=$run"`. For task CI, prefer `ci-wait`.
 - Use that run's `id` and `run_attempt` to read
   `roadmap "jobs?repo=$repo&id=$run&attempt=$attempt"`. For a failed run, read
-  `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"` for the list of every failed job
-  and its bounded log tail. Each entry has `job` and `tail` fields. A fresh empty list means the
-  attempt has no failed jobs.
+  `roadmap "failed-job-log?repo=$repo&id=$run&attempt=$attempt"` for up to 20 failed jobs and
+  their bounded log tails. Each entry has `job` and `tail` fields. A fresh empty list means the
+  attempt has no failed jobs. Inspect the fresh response envelope for `truncated: true` if you
+  need to check whether more jobs failed. The `roadmap` helper prints only the `data` list.
 - Read `roadmap full-runs` for recent `full.yml` runs on HR Relay's `development` branch,
   ordered newest first. Check the relevant jobs before treating a run as executed.
 

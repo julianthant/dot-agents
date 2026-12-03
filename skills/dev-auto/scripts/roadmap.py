@@ -482,16 +482,21 @@ def failed_job_log(poller, query):
     results = []
     oldest = poller.clock()
     pending = False
+    failures = 0
+    limit = 20
     page = 1
     while True:
         sample = poller.demand_sample(path if page == 1 else f"{path}&page={page}")
         if sample.data is None or sample.answer(poller.clock())["stale"]:
-            return github_poller.Sample(None)
+            return github_poller.Sample(None).answer(poller.clock())
         oldest = min(oldest, sample.at)
         jobs = sample.data["jobs"]
         for failed in jobs:
             if failed["conclusion"] not in ("failure", "timed_out", "startup_failure"):
                 continue
+            failures += 1
+            if failures > limit:
+                break
             tail = poller.demand_sample(f"{root}/jobs/{failed['id']}/logs")
             if tail.data is None or tail.answer(poller.clock())["stale"]:
                 pending = True
@@ -499,9 +504,15 @@ def failed_job_log(poller, query):
             job = {field: failed.get(field) for field in ("id", "name", "conclusion", "html_url")}
             results.append({"job": job, "tail": tail.data})
             oldest = min(oldest, tail.at)
-        if not jobs or page * 100 >= sample.data["total_count"]:
-            return github_poller.Sample(None) if pending else github_poller.Sample(results, oldest)
+        if failures > limit or not jobs or page * 100 >= sample.data["total_count"]:
+            break
         page += 1
+    if pending:
+        return github_poller.Sample(None).answer(poller.clock())
+    answer = github_poller.Sample(results, oldest).answer(poller.clock())
+    if failures > limit:
+        answer["truncated"] = True
+    return answer
 
 
 def fresh_detail(poller, path):
@@ -745,10 +756,8 @@ def make_server(directory, bind, port, poller=None, stream=None):
             if source in ("full-runs", "failed-job-log"):
                 try:
                     if source == "full-runs":
-                        sample = full_run_sample(poller)
-                    else:
-                        sample = failed_job_log(poller, query)
-                    return self.send_json(sample.answer(poller.clock()))
+                        return self.send_json(full_run_sample(poller).answer(poller.clock()))
+                    return self.send_json(failed_job_log(poller, query))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 except github_poller.Unavailable as e:

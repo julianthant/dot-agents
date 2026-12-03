@@ -55,6 +55,7 @@ def fixture_roadmap(source, **query):
     raise AssertionError((source, query))
 
 
+REAL_ROADMAP_READ = sweep.github_poller.read
 fixture_patch = patch.object(sweep.github_poller, "read", side_effect=fixture_roadmap)
 fixture_patch.start()
 
@@ -1240,6 +1241,20 @@ with patch.object(sweep, "write_through") as write, patch.object(sweep, "stale_s
     with check.assertRaisesRegex(sweep.OrcaError, "no changes to make"):
         sweep.command("gh", "project", "item-list")
 
+# A poller that keeps returning stale data exhausts the wait without serving it.
+clock, timeouts = [0], []
+
+def stale_response(url, *, timeout):
+    timeouts.append(timeout)
+    return io.StringIO('{"data": {}, "stale": true, "ageSeconds": null}')
+
+with patch.object(sweep.github_poller, "urlopen", stale_response), \
+        patch.object(sweep.time, "monotonic", side_effect=lambda: clock[0]), \
+        patch.object(sweep.time, "sleep", side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)):
+    with check.assertRaisesRegex(sweep.github_poller.Unavailable, "stale"):
+        REAL_ROADMAP_READ("issues", wait_for_fresh=3)
+check.assertEqual((clock, timeouts), ([3], [3, 1]))
+
 # The local roadmap survives an unavailable GitHub API and preserves the cached Area order.
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -1510,6 +1525,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     claim_ref, claim_sha = "refs/claims/41", "b" * 40
     origin = "https://github.com/julianthant/dot-agents.git"
     issue_repo = "dot-agents"
+    snapshot_path = root / "issues.json"
+    snapshot_path.write_text('{"open": [], "closed": [], "fetched": 42}')
     claim_remote = f"https://github.com/julianthant/{issue_repo}.git"
     worktree = "repo::" + path
     holds = root / "holds.json"
@@ -1542,7 +1559,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     claim_pushes = 0
     comments = []
 
-    def cli(*args):
+    def cli(*args, update_snapshot=True):
         nonlocal local_ref, remote_present, claim_tip, claim_pushes
         events.append(args)
         if args[:2] == ("gh", "api"):
@@ -1563,7 +1580,7 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             return ""
         if args[0] == "gh":
             assert args[1:3] == ("project", "item-edit")
-            return ""
+            return REAL_COMMAND(*args, update_snapshot=update_snapshot)
         if args[3:5] == ("remote", "get-url"):
             return origin + "\n"
         if args[3:5] == ("worktree", "list"):
@@ -1651,8 +1668,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     with sqlite3.connect(":memory:") as db, patch.object(pick, "HOLDS", holds), \
             patch.object(pick, "claim_remote", REAL_CLAIM_REMOTE), patch.object(pick, "release_claim", REAL_RELEASE_CLAIM), \
             patch.object(sweep, "supervisor", return_value=([], "run")), \
+            patch.object(sweep, "SNAPSHOT", snapshot_path), \
+            patch.object(sweep.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
             patch.object(sweep, "project_fields", return_value=("project", [("status", "progress"),
-                         ("stage", "coding"), ("agent", None)], ("stage", "needs"))), \
+                         ("stage", "coding"), ("agent", None)] + ([('step', None)] if dirty else []), ("stage", "needs"))), \
             patch.object(sweep.github_poller, "read", return_value={"closed": []}), \
             patch.object(sweep, "runtime", side_effect=orca), patch.object(sweep, "command", side_effect=cli), \
             redirect_stdout(io.StringIO()):
@@ -1665,6 +1684,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         retired = {"closing", "close_notice", "close_request", "reviews"}
         assert not retired.intersection(row[0] for row in db.execute("SELECT name FROM sqlite_master"))
 
+    # Native dot-agents cleanup edits are outside the HR Relay issue snapshot.
+    check.assertEqual(json.loads(snapshot_path.read_text())["fetched"], 42)
     edits = [event[-3:] for event in events if event[:3] == ("gh", "project", "item-edit")]
     destructive = [event for event in events if event[:2] in
                    (RELEASE, ("worktree", "rm"), ("orchestration", "worker-stop"))]
@@ -1673,7 +1694,10 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
         return
     if not (merged or contained) or dirty or refused:
         assert present and local_ref == sha and claim_tip == claim_sha and not comments
-        assert edits == [("stage", "--single-select-option-id", "needs")]
+        expected = [("stage", "--single-select-option-id", "needs")]
+        if dirty:
+            expected.append(("step", "--text", "Waiting for the operator to resolve a cleanup problem."))
+        assert edits == expected
         if not merged:
             assert not destructive
             assert bool([event for event in events if event[3] == "merge-base"]) != dirty
@@ -3031,8 +3055,8 @@ with TemporaryDirectory() as tmp:
     assert agent["EnvironmentVariables"]["ORCA_CLI_COMMAND"] == "/cli/orca"
     assert agent["EnvironmentVariables"]["DEV_AUTO_ACCOUNTS"] == str(accounts)
 
-# Sweep the actual runtime phases with an eligible start. Every gh or ls-remote
-# call must belong to the fresh-ticket and exact-ref verifications for that start.
+# Sweep the actual runtime phases with an eligible start after close invalidates
+# the issue sample. Only the poller can publish the next fresh sample.
 with TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()
     repo = root / "hr-relay"
@@ -3043,11 +3067,27 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                          "Coder: codex / gpt-6.2-sol / medium\nOwned paths: `src/area`")
     heads = {"hr-relay": {"development": sha}}
     network, shared = [], []
+    snapshot_path = root / "issues.json"
+    sample = {"open": [candidate], "closed": [], "fetched": 100}
+    snapshot_path.write_text(json.dumps(sample))
+
+    def issue_response(url, *, timeout):
+        check.assertTrue(url.endswith("/issues"), url)
+        snap = json.loads(snapshot_path.read_text())
+        return io.StringIO(json.dumps(sweep.github_poller.Sample(snap, snap["fetched"] or None).answer(100)))
 
     def consume(source, **query):
         shared.append(source)
-        return {"issues": {"open": [candidate], "closed": []}, "heads": heads,
+        if source == "issues":
+            return REAL_ROADMAP_READ(source, **query)
+        return {"heads": heads,
                 "runs": [{"event": "workflow_dispatch", "status": "in_progress"}]}[source]
+
+    real_close = sweep.close_tick
+
+    def close_then_invalidate(*args):
+        real_close(*args)
+        sweep.stale_snapshot()
 
     def run(argv, **kw):
         if argv[0] == "gh" or "ls-remote" in argv:
@@ -3071,17 +3111,20 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                 ("orchestration", "run-show"): {"run": {"id": options.run, "coordinator_handle": options.anchor}},
                 ("terminal", "list"): {"terminals": [{"handle": options.anchor}], "truncated": False}}[args[:2]]
 
-    for target, name, value in ((sweep, "SNAPSHOT", root / "issues.json"), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
+    for target, name, value in ((sweep, "SNAPSHOT", snapshot_path), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
                               (sweep, "runtime", orca), (sweep, "fleet_workers", Mock(return_value=[])),
                               (sweep, "supervisor", Mock(return_value=(["--from", options.anchor], options.run))),
-                              (sweep.github_poller, "read", consume), (sweep.subprocess, "run", run),
+                              (sweep.github_poller, "read", consume), (sweep.github_poller, "urlopen", issue_response),
+                              (sweep, "close_tick", close_then_invalidate), (sweep.subprocess, "run", run),
                               (pick, "HOLDS", root / "holds.json"),
                               (pick, "due", Mock(return_value=[])), (pick, "pick", Mock(return_value=(account, []))),
                               (pick.account_usage, "load_config", Mock(return_value={}))):
         stack.enter_context(patch.object(target, name, value))
     launch = stack.enter_context(patch.object(sweep, "launch"))
+    wait = stack.enter_context(patch.object(sweep.time, "sleep", side_effect=lambda _: snapshot_path.write_text(json.dumps(sample))))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     check.assertEqual(sweep.scheduled_sweep(options), 0, output.getvalue())
+    wait.assert_called_once()
     launch.assert_called_once()
     check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "runs"])
     check.assertEqual(network, [

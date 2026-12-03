@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 import datetime
-from functools import cached_property
+from functools import cached_property, partial
 import hashlib
 import inspect
 import sqlite3
@@ -156,14 +156,16 @@ SCHEDULED_RUN = ContextVar("scheduled_run", default=None)
 RUN_SENDER_MUTATIONS = {"send", "task-create", "task-update", "worker-start"}
 
 
-def command(*args):
+def command(*args, update_snapshot=True):
     result = subprocess.run(args, capture_output=True, text=True, timeout=900 if "worker-start" in args else 90)
     if args[:3] == ("gh", "project", "item-edit"):
         if not result.returncode or (result.stderr or result.stdout).strip() in (
                 "error: no changes to make", "no changes to make"):
-            write_through(args)
+            if update_snapshot:
+                write_through(args)
             return result.stdout
-        stale_snapshot()
+        if update_snapshot:
+            stale_snapshot()
         PROJECT_CACHE.unlink(missing_ok=True)  # a failed edit may mean renamed ids: refetch them next time
     if result.returncode:
         if len(args) > 2 and args[1] == "orchestration" and args[2] in RUN_SENDER_MUTATIONS:
@@ -404,6 +406,11 @@ def write_through(args):
             c[key] = value
         return old if cards else {**old, "fetched": 0}
     edit_snapshot(change)
+
+
+def project_card_editor(issue_repo):
+    # Native dot-agents cards come from agent-issues, outside the HR Relay snapshot.
+    return partial(command, update_snapshot=False) if issue_repo == "dot-agents" else command
 
 
 def tickets(fresh=False, *, rows=None):
@@ -715,6 +722,8 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
                 t["claimed"] = True
         return items
 
+    if issues is None and getattr(args, "scheduled", False):
+        issues = tickets(rows=github_state("issues", wait_for_fresh=60)["open"])
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()
@@ -1621,9 +1630,10 @@ def review_card(ticket, stage, agent, step=None):
     edits = [(agent_field, "--text", agent), (stage_field, "--single-select-option-id", option)]
     if step and step_field:
         edits.append((step_field["id"], "--text", step))
+    edit = project_card_editor(ticket.get("issue_repo"))
     for field, flag, value in edits:
-        command("gh", "project", "item-edit", "--project-id", project, "--id", ticket["item"],
-                "--field-id", field, flag, value)
+        edit("gh", "project", "item-edit", "--project-id", project, "--id", ticket["item"],
+             "--field-id", field, flag, value)
 
 
 def recorded_coder_models(db, repo, issue):
@@ -2150,7 +2160,8 @@ def close_tick(args, db):
         workers = roster.get(workspace, [])
         if tree and (not workers or not all(map(exited_close_worker, workers))):
             continue
-        edit = ("gh", "project", "item-edit", "--project-id", project, "--id", item, "--field-id")
+        edit = partial(project_card_editor(issue_repo), "gh", "project", "item-edit", "--project-id", project,
+                       "--id", item, "--field-id")
         try:
             if len(matching) > 1 or (saved and workspace != saved[0]):
                 raise OrcaError("no unique ticket worktree in this Run")
@@ -2191,19 +2202,19 @@ def close_tick(args, db):
             remove_closed_tree(repo, workspace, tree, branch, sha)
             release_close_claim(repo, issue_repo, number, claim_sha)
             note_swept_close(issue_repo, number)
-            command(*edit, agent, "--clear")
-            command(*edit, stage, "--clear")
+            edit(agent, "--clear")
+            edit(stage, "--clear")
             if step_fields:
-                command(*edit, step_fields[0][0], "--text", "Finished cleaning up after the ticket closed.")
+                edit(step_fields[0][0], "--text", "Finished cleaning up after the ticket closed.")
             with db:
                 db.execute("DELETE FROM sweep_cleanup WHERE run=? AND repo=? AND issue=?", key)
             log("closed", {"issue": number, "branch": branch, "head": sha})
         except (OrcaError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
             log("Needs you", {"issue": number, "reason": str(e)})
             if ticket["stage"] != "Needs you":
-                command(*edit, stage, "--single-select-option-id", needs_you)
+                edit(stage, "--single-select-option-id", needs_you)
             if step_fields:
-                command(*edit, step_fields[0][0], "--text", "Waiting for the operator to resolve a cleanup problem.")
+                edit(step_fields[0][0], "--text", "Waiting for the operator to resolve a cleanup problem.")
             failures.append(number)
     if failures:
         raise OrcaError("cleanup incomplete for " + ", ".join(f"#{n}" for n in failures))

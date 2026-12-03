@@ -393,17 +393,26 @@ def read_run(path):
     return {"run": run}
 
 
-def read(source, **query):
+def read(source, *, wait_for_fresh=0, **query):
     base = os.environ.get("ROADMAP_URL", "http://127.0.0.1:8790").rstrip("/")
     url = f"{base}/{source}" + ("?" + urlencode(query) if query else "")
-    try:
-        with urlopen(url, timeout=5) as response:
-            result = json.load(response)
-        if not isinstance(result, dict) or not isinstance(result.get("stale"), bool) or "data" not in result:
-            raise ValueError("unexpected roadmap response")
-    except (URLError, TimeoutError, OSError, ValueError) as e:
-        raise Unavailable(f"roadmap server unavailable at {base} ({e})") from e
-    if result["stale"]:
+    deadline = time.monotonic() + wait_for_fresh
+    timeout = min(5, wait_for_fresh) if wait_for_fresh else 5
+    while True:
+        try:
+            with urlopen(url, timeout=timeout) as response:
+                result = json.load(response)
+            if not isinstance(result, dict) or not isinstance(result.get("stale"), bool) or "data" not in result:
+                raise ValueError("unexpected roadmap response")
+        except (URLError, TimeoutError, OSError, ValueError) as e:
+            raise Unavailable(f"roadmap server unavailable at {base} ({e})") from e
+        if not result["stale"]:
+            return result["data"]
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(2, remaining))
+            timeout = min(5, deadline - time.monotonic())
+            if timeout > 0:
+                continue
         age = result.get("ageSeconds")
         raise Unavailable(f"roadmap {source} data is stale" + (f" ({age:.0f}s old)" if age is not None else " (no fresh sample)"))
-    return result["data"]

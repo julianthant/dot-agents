@@ -38,6 +38,7 @@ jobs:
       - run: python3 test_signal.py
       - run: python3 test_retro.py
       - run: python3 test_roadmap.py
+      - run: python3 -m unittest discover -s ../tests
 
   roadmap-app:
     runs-on: ubuntu-latest

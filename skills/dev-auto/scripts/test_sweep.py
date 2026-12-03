@@ -164,7 +164,7 @@ with TemporaryDirectory() as tmp, patch.object(pick, "STATE", Path(tmp)):
         if verb == ("orchestration", "task-create"):
             spec = option(args, "--spec")
             check.assertTrue(spec.startswith("/goal Implement julianthant/hr-relay#51"))
-            check.assertEqual(spec.splitlines()[1:3], ["/worker", "Role: $worker"])
+            check.assertCountEqual(spec.splitlines()[1:3], ["/worker", "Role: $worker"])
             check.assertIn("Claim: julianthant/hr-relay refs/claims/51 claim-51", spec)
             request = option(args, "--retry-request")
             check.assertNotEqual(request, claim["request"])

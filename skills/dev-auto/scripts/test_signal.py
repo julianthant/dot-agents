@@ -24,6 +24,8 @@ def harness(tmp):
 
     def read(source, **query):
         assert "id" not in query, "run detail must not come from the roadmap's on-demand cache"
+        if source == "heads":
+            return {"hr-relay": {"development": "a" * 40}}
         return []
 
     def command(*args):

@@ -48,24 +48,28 @@ const reviewed = I(1425, { ms: 'Staging cut', agent: 'Coding', now: {
   stage: 3, checkpoints: ['done', 'done', 'done', 'active'],
   status: 'Ready to merge', warning: false, who: [], pr: null,
 } })
-const held = I(1477, { ms: 'Windows fixes', agent: 'Needs you', now: {
-  stage: 3, checkpoints: ['done', 'done', 'done', 'failed'],
-  status: 'Held: development full run red', statusUrl: 'https://github.com/example/actions/runs/12',
-  warning: true, who: [], pr: null,
+const merging = I(1477, { ms: 'Windows fixes', agent: 'Needs you', now: {
+  stage: 3, checkpoints: ['done', 'done', 'done', 'active'],
+  status: 'Ready to merge', warning: false, who: [], pr: null,
 } })
 const finished = I(1500, { ms: 'Mac fixes', open: false, done: true, now: {
   stage: 3, checkpoints: ['done', 'done', 'done', 'done'],
   status: 'Done', warning: false, who: [], pr: null,
 } })
-const live = (issues: Issue[]) => build({ areas: [], milestones: ['Later', 'Windows fixes', 'Mac fixes'], pipeline: {}, issues })
-const grouped = live([draft, held, reviewed, finished])
+const live = (issues: Issue[]) => build({
+  areas: [], milestones: ['Later', 'Windows fixes', 'Mac fixes'], issues,
+  pipeline: { fullRun: { conclusion: 'failure', status: 'completed', createdAt: '', url: 'https://github.com/example/actions/runs/12' } },
+})
+const grouped = live([draft, merging, reviewed, finished])
 assert.equal(grouped.stageOf(draft), 2)
 assert.equal(grouped.stageOf(reviewed), 3)
-assert.equal(grouped.needsYou(held), false)
+assert.equal(grouped.needsYou(merging), false)
+assert.equal(grouped.kind(merging), 'run')
+assert.deepEqual(grouped.workerRows.map(i => i.n), [1425, 1477, 1422])
 assert.deepEqual(grouped.ticketSections.map(s => [s.name, s.rows.map(i => i.n), s.open, s.inProgress, s.done]), [
   ['Staging cut', [1425], 1, 1, 0], ['Mac fixes', [1422, 1500], 1, 1, 1],
   ['Mac sign-off', [], 0, 0, 0], ['Windows', [1477], 1, 1, 0], ['Later', [], 0, 0, 0],
   ['No milestone', [], 0, 0, 0],
 ])
-assert.deepEqual(live([{ ...draft, ms: 'Later' }, held, reviewed]).ticketSections[4].rows.map(i => i.n), [1422])
+assert.deepEqual(live([{ ...draft, ms: 'Later' }, merging, reviewed]).ticketSections[4].rows.map(i => i.n), [1422])
 console.log('model ok')

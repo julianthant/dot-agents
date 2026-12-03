@@ -31,9 +31,10 @@ active, retry once, then report the blocker before reviewing.
 
 ## Read
 
-Only two inputs: the issue with its comments (`gh issue view <n> --repo <owner/repo> --json body,comments`,
-where the `Review request: <sha>` comment and earlier verdicts are) and
-`git diff origin/<base>...<sha>`. Open a file at `<sha>` only to check a line the diff touches.
+Read the issue with its comments, then `git diff origin/<base>...<sha>`. Follow **Roadmap reads**
+in the worker skill for the repository, issue lookup and each comments page. Use fresh data and
+find the `Review request: <sha>` comment and earlier verdicts. Open a file at `<sha>` only to check
+a line the diff touches.
 
 ## Check
 
@@ -42,8 +43,9 @@ Use the spec lens: does this SHA deliver the issue?
 2. Scope: changes stay inside the issue's owned paths and outside its `Do not touch` list.
 3. Tests: new behaviour has tests that fail without the change. No weakened assertions, skipped
    tests or longer timeouts.
-4. CI: the task run is green at that exact SHA (`gh run list --commit <sha>`). Name any skipped
-   check that matters and the check that would prove it.
+4. CI: verify green for the exact SHA with `~/.agents/skills/dev-auto/scripts/ci-wait <sha>`.
+   It reads task CI from the roadmap. Name any skipped check that matters and the check that
+   would prove it.
 5. Evidence the issue asks for (measurements, screenshots, a live proof) is present and
    believable. Missing evidence is blocking. When task CI cannot perform a live check (native
    Windows, headed Electron, live dry run, copy proof or a footprint bench), it blocks only if
@@ -66,7 +68,7 @@ and what would fix it; mark non-blocking ones as such.
   give FIX for the ambiguity alone.
 
 Then, in this order:
-1. Post it as an issue comment: `gh issue comment <n> --repo <owner/repo> --body-file <verdict file>`.
+1. Post it using the REST comment command in the worker skill's **Roadmap reads** section.
    The coder counts FIX rounds from these comments, so the comment goes first.
 2. Send it to the Run as your `worker_done`, with the `--from`, `--task-id` and `--dispatch-id`
    values from your task preamble. Omit `--to` and stop after the receipt:

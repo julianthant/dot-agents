@@ -84,8 +84,7 @@ def row(n):
         blockers=[b["number"] for b in n["blockedBy"]["nodes"] if b["state"] == "OPEN"],
         deps=[b["number"] for b in n["blockedBy"]["nodes"]],
         who=(it.get("agent") or {}).get("text"), updated=n["updatedAt"],
-        status=v("status"), agent=v("stage"), agentLabel=AGENT_LABELS.get(v("stage")), area=v("area"),
-        **({"lease": (it["lease"] or {}).get("number")} if "lease" in it else {}))
+        status=v("status"), agent=v("stage"), agentLabel=AGENT_LABELS.get(v("stage")), area=v("area"))
 
 
 def pull_requests(query=None):
@@ -196,7 +195,6 @@ def now_rows(snap, state, *, issue_repo=None):
     pipeline = state["pipeline"]
     pr_groups = {"hr-relay": pipeline.get("devPrs", []), "dot-agents": pipeline.get("agentPrs", [])}
     rows = {}
-    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     for t in tickets:
         if not (t["item"] if issue_repo == "dot-agents" else t["kind"] in ("Task", "Bug")):
             continue
@@ -211,23 +209,17 @@ def now_rows(snap, state, *, issue_repo=None):
         if not (pr or who or head or phase not in (None, "Queued")):
             continue
 
-        lease = t.get("lease")
-        expired = lease is not None and now - lease > sweep.LEASE_SECONDS
-        warning = expired and bool(who)
+        warning = False
         operator_action = phase == "Needs you"
         if operator_action:
             status = AGENT_LABELS[phase]
         elif phase == "Handed off":
             status = "handed off"
-        elif warning:
-            status = "worker stopped checking in"
-        elif who and lease is not None:
-            status = "working"
         elif who:
-            status = "waiting for the worker to check in"
+            status = "working"
         else:
             status = "no worker"
-        quiet = status in ("working", "waiting for the worker to check in", "no worker")
+        quiet = status in ("working", "no worker")
 
         run = state.get("task_runs", {}).get(repo, {}).get(branch)
         run = run if head and run and run["head_sha"] == head else None
@@ -263,7 +255,7 @@ def now_rows(snap, state, *, issue_repo=None):
         else:
             stage = 2 if phase == "Reviewing" else 0
         if (t["blockers"] and not (operator_action or waiting_on_ticket or phase == "Fixing")
-                and (phase in ("Merging", "Handed off") or not who or expired)):
+                and (phase in ("Merging", "Handed off") or not who)):
             status = "parked on " + ", ".join(f"#{blocker}" for blocker in t["blockers"])
             warning = ci_failed or pr_failed
             if ci_failed:
@@ -349,6 +341,61 @@ def poll_issues(poller):
     # The optional closed-issue rebuild runs only after the required reads have published.
     if rebuilt := sweep.rebuild_closed(query_page):
         poller.samples["issues"] = github_poller.Sample(rebuilt, rebuilt["fetched"])
+
+
+def worker_detail(poller, source, query):
+    repo, number = query.get("repo"), query.get("number", "")
+    if repo not in github_poller.REPOS or not re.fullmatch(r"[1-9][0-9]{0,8}", number):
+        raise ValueError("expected a fleet repo and a positive issue or PR number")
+    if source == "comments":
+        page = query.get("page", "1")
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
+            raise ValueError("expected a positive comment page")
+        sample = poller.demand_sample(f"repos/{github_poller.OWNER}/{repo}/issues/{number}/comments?per_page=100&page={page}")
+        if sample.data is None:
+            sample = github_poller.Sample(None)
+        else:
+            sample = github_poller.Sample([{k: row[k] for k in ("id", "body", "html_url")} for row in sample.data], sample.at)
+    else:
+        sample = poller.numbered_sample((source, repo, int(number)))
+    return sample.answer(poller.clock())
+
+
+def numbered_details(query, keys):
+    issue = """state timelineItems(last:1,itemTypes:[CLOSED_EVENT]) { nodes {
+      ... on ClosedEvent { closer { ... on PullRequest { number repository { nameWithOwner } } } }
+    }}"""
+    prs = """state headRefOid mergeStateStatus mergeCommit { oid } autoMergeRequest { enabledAt }
+      commits(last:1) { nodes { commit { statusCheckRollup { contexts(first:100) {
+        pageInfo { hasNextPage }
+        nodes {
+          ... on CheckRun { name conclusion url:detailsUrl required:isRequired(pullRequestNumber:%d) }
+          ... on StatusContext { name:context state url:targetUrl required:isRequired(pullRequestNumber:%d) }
+        }
+      } } } } }"""
+    fields = []
+    for i, (source, repo, number) in enumerate(keys):
+        field = f"issue(number:{number}) {{ {issue} }}" if source == "issue" else (
+            f"pullRequest(number:{number}) {{ {prs % (number, number)} }}")
+        fields.append(f'item{i}:repository(owner:"{github_poller.OWNER}",name:"{repo}") {{ row:{field} }}')
+    data = query("query { " + " ".join(fields) + " }", allow_missing=True)
+    rows = {}
+    for i, key in enumerate(keys):
+        row = (data[f"item{i}"] or {}).get("row")
+        if row is None:
+            rows[key] = None
+        elif key[0] == "issue":
+            events = row["timelineItems"]["nodes"]
+            closer = events[-1]["closer"] if events and row["state"] == "CLOSED" else None
+            rows[key] = {"state": row["state"], "closedByPullRequest": closer or None}
+        else:
+            commits = row.pop("commits")["nodes"]
+            rollup = commits[-1]["commit"]["statusCheckRollup"] if commits else None
+            contexts = rollup["contexts"] if rollup else {"nodes": [], "pageInfo": {"hasNextPage": False}}
+            rows[key] = {**row, "requiredChecksComplete": not contexts["pageInfo"]["hasNextPage"],
+                         "requiredChecks": [{"name": c["name"], "outcome": c.get("conclusion", c.get("state")),
+                                             "url": c["url"]} for c in contexts["nodes"] if c and c.get("required")]}
+    return rows
 
 
 def executed_full_run(poller):
@@ -471,6 +518,20 @@ def make_server(directory, bind, port, poller=None):
                             return self.send_json({"error": "invalid issue number"}, 400)
                         data = next((row for row in snap["open"] + snap["closed"] if row["number"] == int(number)), None)
                     return self.send_json(github_poller.Sample(data, snap.get("fetched") or None).answer(poller.clock()))
+            if source == "agent-issues" and "number" in query:
+                number = query["number"]
+                if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
+                    return self.send_json({"error": "invalid issue number"}, 400)
+                sample = poller.samples[source]
+                data = next((row for row in sample.data or () if row["number"] == int(number)), None)
+                return self.send_json(github_poller.Sample(data, sample.at).answer(poller.clock()))
+            if source in ("issue", "comments") or (source == "prs" and "number" in query):
+                try:
+                    return self.send_json(worker_detail(poller, source, query))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                except github_poller.Unavailable as e:
+                    return self.send_json({"error": str(e)}, 503)
             if source in ("runs", "jobs", "prs", "heads", "issues", "project", "agent-issues"):
                 try:
                     self.send_json(poller.read(source, query))
@@ -488,6 +549,8 @@ def schedule_graphql(poller, stop):
     poller.schedule(stop, PRS_INTERVAL, lambda: poller.set("prs", pull_requests(poller.graphql.query)), budget=poller.graphql)
     poller.schedule(stop, PROJECT_INTERVAL, lambda: poll_project(poller))
     poller.schedule(stop, ISSUES_INTERVAL, lambda: poll_issues(poller))
+    poller.schedule(stop, 30, lambda: poller.poll_numbered(partial(numbered_details, poller.graphql.query)),
+                    budget=poller.graphql)
 
 
 def serve(directory, bind, port):

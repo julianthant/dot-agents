@@ -5,7 +5,8 @@ It uses the existing Orca Run and its coordinator. If the coordinator is absent,
 a plain shell anchor holds the Run until the orchestrator binds it again.
 
 - **Start.** Read ticket readiness and occupied worktrees, claim a ready ticket,
-  and start its coder through `seat.py`. A lost launch receipt is reconciled
+  and start its coder through `seat.py`. The claim's open-issue check and the start's
+  issue lookup use GitHub REST. A lost launch receipt is reconciled
   against the same claim and request. Fleet spec story 18 allows ready tickets
   to run in parallel up to each host's target and available account capacity.
   The Project Area groups tickets on the roadmap.
@@ -21,8 +22,9 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   Orca manages the launch and delivers the wrapped brief. The worker or reviewer skill sets and
   confirms the session goal from the brief before starting the task. A session without a goal
   tool continues without one.
-- **Watch.** Use Project Lease and execution-host evidence to restart a dead worker
-  in its worktree or nudge a live worker once. A confirmed usage limit restarts
+- **Watch.** Use Orca liveness and the execution host's terminal inventory to restart a dead
+  worker in its worktree. Ask for operator attention when a retained terminal's liveness
+  cannot be verified. A confirmed usage limit restarts
   the worker on another available account without using the same-commit restart
   allowance. A second stop at the same commit without a confirmed limit waits
   for operator action. A worker can resume from its handoff and progress file.
@@ -41,9 +43,11 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   holds the last start.
 
 The sweep retains one SQLite database, `starts.sqlite`, for pending review
-starts, coder models observed at green review requests, lease restart receipts
+starts, coder models observed at green review requests, restart receipts
 and partial cleanup. The roadmap shows workers from Project Agent, Agent state,
-Lease and Step. It displays `Needs you` as `Waiting for the operator` and keeps the
+and Step. Workers update Agent state and Step when their values change. Workers and reviewers
+read fresh issue, PR, comments and CI data through the roadmap. The roadmap displays
+`Needs you` as `Waiting for the operator` and keeps the
 Project option names for sweep decisions. Fixing a ticket's own CI failure shows
 at Code. A coder's `Waiting on: issue:<n>` progress note becomes `Waiting on #<n>`
 in Step and keeps the row waiting at Task CI. The scheduler keeps its existing

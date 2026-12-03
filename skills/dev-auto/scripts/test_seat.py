@@ -457,10 +457,8 @@ for status in ("failed", "dispatched"):
         requests = []
 
         def restart_orca(args, **kwargs):
-            if args[:3] == ("gh", "issue", "view"):
+            if args[:3] == ("gh", "api", "repos/julianthant/hr-relay/issues/56"):
                 return subprocess.CompletedProcess(args, 0, "Tier: backend")
-            if args[:3] == ("gh", "api", "graphql"):
-                return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
             request = args[1:3]
             if request == ("account", "list"):
                 result = {"codex": {"activeAccountId": "fixture"}}
@@ -544,18 +542,17 @@ for recorded in (False, True):
     with TemporaryDirectory() as temp:
         root = Path(temp)
         body = "Coder: claude / claude-opus-5-5 / medium\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
-        item = {"id": "card", "project": {"id": "project"},
-                "fieldValueByName": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
+        item = {"id": "card", "project": {"number": 5, "owner": {"login": "julianthant"}},
+                "agent": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
+        snapshot = {"open": [{"number": 57, "projectItems": {"nodes": [item]}}]}
         with sqlite3.connect(root / "starts.sqlite") as db:
             if recorded:
                 sweep.remember_coder_models(db, "julianthant/hr-relay", 57, "claude-opus-5-5")
         expected = ("codex", "gpt-6.2-astra", "medium") if recorded else ("claude", "claude-opus-5-5", "medium")
         edits = []
         def gh(*args):
-            if args[:3] == ("gh", "issue", "view"):
+            if args[:3] == ("gh", "api", "repos/julianthant/hr-relay/issues/57"):
                 return body
-            if args[:3] == ("gh", "api", "graphql"):
-                return json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [item]}}}}})
             edits.append(args)
             return ""
 
@@ -572,7 +569,8 @@ for recorded in (False, True):
 
         with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
               patch.object(pick, "live_handles", return_value=set()), patch("sweep.runtime", side_effect=launch),
-              patch("sweep.command", side_effect=gh), patch("sweep.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
+              patch("sweep.command", side_effect=gh), patch("sweep.github_state", return_value=snapshot),
+              patch("sweep.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
               patch.object(pick.account_usage, "load_config", return_value={}),
               patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
               patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
@@ -608,6 +606,14 @@ def claim_origin(root, *names, repo="hr-relay"):
     for name in names:
         git("clone", "--quiet", f"julianthant/{repo}.git", name)
     return [pick.repo_git(root / name) for name in names]
+
+
+with patch.object(pick.subprocess, "run", return_value=subprocess.CompletedProcess(
+        [], 0, json.dumps([[{"number": 5, "pull_request": {}}, {"number": 6}], [{"number": 205}]]))) as rest:
+    assert pick.list_open_issues("dot-agents") == {6, 205}
+    rest.assert_called_once_with(["gh", "api", "--paginate", "--slurp",
+                                  "repos/julianthant/dot-agents/issues?state=open&per_page=100"],
+                                 check=True, capture_output=True, text=True, timeout=90)
 
 
 OPEN = lambda repo: set(range(1, 100))

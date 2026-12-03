@@ -30,15 +30,47 @@ the Run. Mail it with no `--to` for a question, a park or a stop.
    `git ls-remote https://github.com/julianthant/<repo>.git refs/claims/<n>`; if its first field
    is not that SHA, send `worker_done --outcome failed` with subject `claim mismatch` and stop:
    another starter holds the ticket.
-2. Read the issue from the roadmap's `GET /issues?number=<n>` and check that `stale` is false; for
-   a repository the roadmap doesn't serve, use `gh issue view <n> --repo <owner/repo>`. Note its
-   `Owned paths`, `Branch`, `Checks`, `Gate`, `Skills` and `Reviewer` lines.
+2. Read the issue and its comments (see Roadmap reads). Note its `Owned paths`, `Branch`,
+   `Checks`, `Gate`, `Skills` and `Reviewer` lines, including scope additions in comments.
 3. Read the repository's AGENTS.md, the nearest module instructions and the skills the issue names.
 4. If `.work/progress-<n>.md` exists, a session before you stopped: continue from its next step,
    SHA, FIX round and phase instead of starting over, and read the handoff whose absolute path it
    records. Read the card's `Agent state`; if it differs from the recorded phase, set it to that
    phase.
-5. On a fresh start only (no progress file), set the card to **Coding** (see Card).
+5. On a fresh start only (no progress file), set the card to **Coding** if needed (see Card).
+
+## Roadmap reads
+
+Use the short repo name (`hr-relay` or `dot-agents`) for `repo`, the full owner/repo for
+`slug`, and the ticket's issue number for `issue`. On WSL set `ROADMAP_URL` to the Mac roadmap's
+tailnet URL. Use only successful, fresh results:
+
+```sh
+roadmap() {
+  curl -fsS --max-time 5 "${ROADMAP_URL:-http://127.0.0.1:8790}/$1" |
+    jq -ce 'select(.stale == false and .data != null) | .data'
+}
+```
+
+- For HR Relay read `roadmap "issues?number=$issue"`. For dot-agents read
+  `roadmap "agent-issues?number=$issue"`. Both include the issue body and Project card.
+- Read comments from `roadmap "comments?repo=$repo&number=$issue&page=$page"`, starting at page 1.
+  Read in order until a page contains fewer than 100 comments. Use the complete list for
+  verdict matching, FIX round counts and duplicate comment checks.
+- Read one PR using `roadmap "prs?repo=$repo&number=$pr"`, including merged or closed PRs.
+  For issue closure use `roadmap "issue?repo=$repo&number=$issue"`.
+
+If a lookup is pending, stale or unavailable, wait and retry through the roadmap. A pending
+page doesn't end a scan. Follow each step's wait limit and report if fresh evidence is still
+unavailable. For a repository the roadmap doesn't serve, fetch the issue and comments once
+with REST (`gh api "repos/$slug/issues/$issue"` and
+`gh api --paginate --slurp "repos/$slug/issues/$issue/comments?per_page=100"`).
+
+When posting issue comments, use REST and save the returned URL:
+
+```sh
+gh api -X POST "repos/$slug/issues/$issue/comments" -F "body=@$comment_file" --jq .html_url
+```
 
 ## Progress
 
@@ -47,14 +79,11 @@ is next, the current SHA, the FIX round, the phase (the card's state) and the PR
 it before your first edit, so a session that dies early still leaves a trail. `.work/` is scratch
 that some repositories don't ignore: stage exact paths and never stage it.
 
-After every progress update, including the first one, refresh the card's numeric **Lease**
-with the current Unix time and write one plain sentence to **Step** saying what is happening now.
-Write for the operator. Examples include `Writing the evidence-replay test`,
-`Waiting for CI on a1b2c3d`, and `Fixing 2 review findings (round 1)`.
+Write one plain sentence to **Step** when the displayed step changes. Write for the operator,
+for example `Writing the evidence-replay test`, `Waiting for CI on a1b2c3d`, or
+`Fixing 2 review findings (round 1)`.
 
 ```sh
-gh project item-edit --project-id <project id> --id <item id> \
-  --field-id <Lease field id> --number "$(date +%s)"
 gh project item-edit --project-id <project id> --id <item id> \
   --field-id <Step field id> --text "$step"
 ```
@@ -67,16 +96,16 @@ review findings, and **Merging** while landing. Use **Needs you** only when the 
 act and put the specific decision or action in Step. Use **Handed off** with a Step explaining
 that a new session will continue from the handoff.
 
+Read `roadmap project` once for the Project id, field ids and single-select options. Find the
+card id and current values in the issue's `projectItems.nodes` entry for Project 5 owned by
+`julianthant`. Record the ids and last confirmed values in progress. Write **Agent state** and
+**Step** only when their respective values change. If an edit receipt is ambiguous, wait for
+the roadmap to reflect the result before retrying.
+
 ```sh
-gh project field-list <project> --owner <owner> --format json   # Agent state options, Lease and Step field ids
-gh project item-list <project> --owner <owner> --format json --limit 1000 \
-  --jq '.items[] | select(.content.number == <n> and .content.repository == "<owner/repo>") | .id'
-gh project view <project> --owner <owner> --format json --jq .id
 gh project item-edit --project-id <project id> --id <item id> \
   --field-id <Agent state field id> --single-select-option-id <option id>
 ```
-
-Record the ids in the progress file once; don't look them up again.
 
 ## Code
 
@@ -95,19 +124,24 @@ Record the ids in the progress file once; don't look them up again.
 1. Merge `origin/<base>` (never rebase) once, right before the push you will report. Don't merge
    it again in a FIX round unless the PR shows a conflict: every merge commit needs a new review.
 2. Push the task branch, set **CI running**, and update progress with Step `Waiting for CI on <short sha>`.
-   Task CI runs on the pull request, so reuse the branch's open PR
-   (`gh pr list --head <branch> --state open`) or open a draft one:
-   `gh pr create --draft --base <base> --head <branch> --title "<issue title>" --body "Closes #<n>"`.
-   Record its number in the progress file. It stays a draft until Land.
+   Reuse the PR number in progress. On the first push, find an existing open PR for this branch
+   using REST, or create a draft using the PR skill. Task CI for dot-agents runs on the PR.
+
+   ```sh
+   gh api --method GET "repos/$slug/pulls" -f state=open -f "head=${slug%%/*}:$branch" --jq '.[].number'
+   gh api -X POST "repos/$slug/pulls" -f "head=$branch" -f "base=$base" \
+     -f "title=$title" -F draft=true -F "body=@$body_file" --jq .number
+   ```
+
+   Record the number in progress. The PR stays a draft until Land.
 3. Wait for the exact head with
-   `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)" --issue <n>`.
-   Passing the issue number refreshes the Lease every 10 minutes while CI runs.
+   `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)"`.
    On WSL set `ROADMAP_URL` to the Mac roadmap's tailnet URL.
 4. For failures caused by your change, set **Fixing** and update Step to `Fixing failing CI on <short sha>`
    before editing. Push again and return to **CI running**. For failures proven on the base or covered
    by a named open repair ticket, comment the evidence on the issue and record `Waiting on: issue:<n>`
    in progress. Keep **CI running** and write the same blocker to Step as `Waiting on #<n>` or
-   `Waiting on #<n>: <short reason>`. Renew the Lease and retain this Step while the blocker is open.
+   `Waiting on #<n>: <short reason>`. Retain this Step while the blocker is open.
 
 ## Self-review
 
@@ -142,9 +176,8 @@ the orchestrator confirms the previous attempt failed and the issue still has no
 The verdict's first line is `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
 
 Act only on a verdict whose SHA is your current head; ignore one for an older SHA. Before acting,
-find the issue comment with that same first line. If it isn't there yet, re-read the comments
-(`gh issue view <n> --repo <owner/repo> --json body,comments`) once a minute for up to five minutes; if it
-still isn't there, ask the orchestrator rather than count without it.
+find the issue comment with that same first line. If it isn't there yet, re-read the roadmap
+comments once a minute for up to five minutes. If it still isn't there, ask the orchestrator.
 
 On FIX:
 1. Count the round: the number of issue comments starting `REVIEW VERDICT: FIX` since the last
@@ -164,17 +197,17 @@ ticket has `Reviewer: none`:
 1. If the issue's `Gate:` line names a gate, ask the orchestrator (see Questions) with what you
    would show for the copy proof, live dry run or operator preview. Wait for the reply and
    follow it before continuing. If the issue has no `Gate:` line, land on PUSH without asking.
-2. Set the card to **Merging**. Check that the remote PR head is the reviewed SHA:
-   `gh pr view <pr> --json headRefOid --jq .headRefOid`. If it isn't, stop and ask the orchestrator.
+2. Set the card to **Merging**. Check the numbered PR's `headRefOid` through the roadmap.
+   If it differs from the reviewed SHA, stop and ask the orchestrator.
 3. Write the draft PR's body with the `pr` skill: the issue's title, a body ending `Closes #<n>`.
    If the verdict includes a `Post-merge checks:` list, copy it to an acceptance note on the
-   issue before marking the PR ready. State that any failed check reopens the issue.
+   issue before marking the PR ready. State that any failed check reopens the issue. Update the
+   body with `gh api -X PATCH "repos/$slug/pulls/$pr" -F "body=@$body_file" --silent`.
    Mark it ready with `gh pr ready <pr>` and turn on auto-merge pinned to that SHA:
    `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
    method). Never merge by hand.
 4. Wait for the merge. CI at the reviewed SHA is already green from `ci-wait`; poll the PR state
-   separately, once a minute for up to 30 minutes,
-   `gh pr view <pr> --json state,headRefOid,mergeStateStatus,autoMergeRequest,mergeCommit`, until
+   through the numbered roadmap PR once a minute for up to 30 minutes, until
    `state` is `MERGED`. Then confirm `headRefOid` equals the reviewed SHA and record
    `mergeCommit.oid` in the progress file; if the head differs, ask the orchestrator.
    - On a conflict (`mergeStateStatus` `DIRTY`), first turn auto-merge off with
@@ -182,17 +215,16 @@ ticket has `Reviewer: none`:
      `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
      for that new SHA, through this section again. With `Reviewer: none`, post no request: come
      back through this section on the new green head.
-   - Read required checks with
-     `gh pr checks <pr> --required --json bucket,name,link`. If a required check fails,
-     or the merge is still pending after 30 minutes, ask the orchestrator (see Questions)
-     with the check results and merge state.
+   - Read `requiredChecks` and `requiredChecksComplete` on that same response. Report the
+     check results and merge state to the orchestrator if a required check fails or the merge
+     is still pending after 30 minutes. A truncated check list cannot establish all checks passed.
 5. Continue at **Done** when the PR has merged.
 
 ## Done
 
-Keep the Dispatch active and the claim held while you wait. Renew the Project lease if the ticket
-has one. Poll `gh issue view <n> --repo <owner/repo> --json state,closedByPullRequestsReferences`
-on the same interval as Land until the issue is `CLOSED` and lists your merged PR as its closer.
+Keep the Dispatch active and the claim held while you wait. Poll the numbered roadmap issue on
+the same interval as Land until `state` is `CLOSED` and `closedByPullRequest` matches the
+number and full repository of your merged PR.
 Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
 
 1. From the assigned worktree, verify its registered path and task branch with
@@ -208,7 +240,7 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
    The claim remote is the issue's repository. On any mismatch, unexpected output or failed
    check, ask the orchestrator and leave cleanup pending.
 2. Read the issue comments before posting. If this close already has a `Retro:` line, reuse it.
-   Otherwise post one comment with `gh issue comment <n> --repo <owner/repo> --body-file <comment file>`:
+   Otherwise post one comment with the REST command from Roadmap reads:
 
    ```
    Review cost: <reviewer agent / model / effort>, <FIX rounds> rounds
@@ -216,7 +248,7 @@ Use the same 30-minute limit and ask the orchestrator if closure is unconfirmed.
    ```
 
    If the comment result is uncertain, re-read the issue comments before posting again.
-3. Find `Agent` alongside `Agent state` using Card. Clear both with
+3. Use the saved card ids to clear any remaining `Agent` or `Agent state` value with
    `gh project item-edit --project-id <project id> --id <item id> --field-id <field id> --clear`.
    Delete the remote task branch if present and release the claim using the recorded SHAs.
    Substitute the full ref names and remote URL or name in these commands:
@@ -253,7 +285,8 @@ At a usage or context limit, on the Fable usage-credits prompt, or on a "belongs
 account" prompt:
 1. Run `/handoff`. It writes to an ignored scratch area, or to the session scratchpad when the
    worktree has none (`.work/` is not always ignored). When CI is red, first put the failing job,
-   test name and first error from `gh run view <id> --log-failed` in it.
+   test name and first error from the job log in it. Fetch that log with
+   `gh api "repos/$slug/actions/jobs/$job/logs"`.
 2. Write the handoff's absolute path into `.work/progress-<n>.md`, so the next session finds it.
 3. Set the card to **Handed off**.
 4. Send the single `worker_done --outcome failed --report-path <absolute handoff path>`, and stop.

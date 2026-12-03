@@ -3732,6 +3732,25 @@ def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00
 
 
 class FullRunAdmission(TestCase):
+    def assert_skips_without_dispatch(self, reason, **read_result):
+        with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output,
+              patch.object(sweep.github_poller, "read", **read_result) as read,
+              patch.object(sweep, "command") as command):
+            stamp = Path(tmp) / "full-run.json"
+            with patch.object(sweep, "FULL_RUN_STAMP", stamp):
+                sweep.full_run_tick(30_000)
+            self.assertFalse(stamp.exists())
+        read.assert_called_once_with("full-run-admission")
+        command.assert_not_called()
+        self.assertIn(f'"skipped: {reason}"', output.getvalue())
+
+    def test_pending_admission_leaves_the_stamp_and_workflow_untouched(self):
+        self.assert_skips_without_dispatch("roadmap full-run-admission lookup pending", return_value=None)
+
+    def test_unavailable_admission_leaves_the_stamp_and_workflow_untouched(self):
+        self.assert_skips_without_dispatch("roadmap server unavailable",
+                                           side_effect=sweep.github_poller.Unavailable("roadmap server unavailable"))
+
     def test_same_head_already_failed_its_full_run(self):
         check_full_run_admission("a" * 40, False, "already failed its full run")
 

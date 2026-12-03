@@ -263,6 +263,12 @@ class Poller:
             self.demand[endpoint] = (sample, max(expires, now + keep_for), attempted)
             return sample
 
+    def retire_detail(self, endpoint):
+        with self.lock:
+            if entry := self.demand.get(endpoint):
+                sample, expires, attempted = entry
+                self.demand[endpoint] = (sample, min(expires, self.clock()), attempted)
+
     def numbered_sample(self, key):
         now = self.clock()
         with self.lock:

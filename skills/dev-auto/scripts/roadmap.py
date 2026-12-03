@@ -440,8 +440,8 @@ def full_run_job_evidence(poller, run, *, request=True):
     key = run["id"], run["run_attempt"]
     if key not in poller.full_jobs and request:
         root = f"repos/{github_poller.OWNER}/hr-relay/actions"
-        sample = poller.demand_sample(f"{root}/runs/{key[0]}/attempts/{key[1]}/jobs?per_page=100",
-                                      keep_for=github_poller.SWEEP_LOOKUP_SECONDS)
+        endpoint = f"{root}/runs/{key[0]}/attempts/{key[1]}/jobs?per_page=100"
+        sample = poller.demand_sample(endpoint, keep_for=github_poller.SWEEP_LOOKUP_SECONDS)
         if sample.data is not None and not sample.answer(poller.clock())["stale"]:
             jobs = sample.data["jobs"]
             conclusion = next((job["conclusion"] for job in jobs if job["name"] == "full"), None)
@@ -450,6 +450,7 @@ def full_run_job_evidence(poller, run, *, request=True):
                 for job in jobs if job["name"] == "decide" for step in job.get("steps") or ())
             # Completed attempt jobs are immutable.
             poller.full_jobs[key] = conclusion, started
+            poller.retire_detail(endpoint)
     return poller.full_jobs.get(key)
 
 

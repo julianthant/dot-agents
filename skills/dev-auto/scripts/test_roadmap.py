@@ -506,6 +506,10 @@ class Roadmap(unittest.TestCase):
         path = f"{root}/runs?per_page=100&status=queued"
         self.replies[path] = R200.format(tag="active", body=json.dumps({"workflow_runs": [run]}))
         query = {"repo": "hr-relay", "status": "queued"}
+        with self.assertRaisesRegex(ValueError, "provide only a queued or in_progress status"):
+            self.poller.read("runs", dict(query, status="completed"))
+        with self.assertRaisesRegex(ValueError, "provide only a queued or in_progress status"):
+            self.poller.read("runs", dict(query, page="2"))
         self.assertIsNone(self.poller.read("runs", query)["data"])
         self.poller.poll_details()
         response = self.poller.read("runs", query)
@@ -515,12 +519,13 @@ class Roadmap(unittest.TestCase):
     def test_full_run_admission_resolves_across_sweep_intervals_from_a_cold_cache(self):
         sha = "a" * 40
         root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+        jobs_path = f"{root}/runs/17/attempts/1/jobs?per_page=100"
         run = {"id": 17, "run_attempt": 1, "head_sha": sha, "status": "completed",
                "event": "workflow_dispatch", "conclusion": "success"}
         self.replies.update({
             f"{root}/workflows/full.yml/runs?branch=development&per_page=100": R200.format(
                 tag="runs", body=json.dumps({"workflow_runs": [run]})),
-            f"{root}/runs/17/attempts/1/jobs?per_page=100": R200.format(
+            jobs_path: R200.format(
                 tag="jobs", body=json.dumps({"jobs": [{"name": "full", "conclusion": "success"}]})),
         })
         with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller) as server:
@@ -539,6 +544,10 @@ class Roadmap(unittest.TestCase):
                         self.now += 180
                         self.poller.poll_details()
                 self.assertIn("already passed its full run 17", result["data"]["reason"])
+                self.now += 15
+                self.poller.poll_details()
+                self.assertNotIn(jobs_path, self.poller.demand)
+                self.assertEqual(sum(call[-1] == jobs_path for call in self.sent), 1)
             finally:
                 server.shutdown()
                 serving.join(5)

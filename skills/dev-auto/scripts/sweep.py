@@ -2366,8 +2366,9 @@ ACTIVE = ("Coding", "CI running", "Reviewing", "Fixing", "Handed off")
 
 def task_role(task):
     title, spec = task.get("task_title") or task.get("title") or "", task.get("spec") or ""
-    if role := re.search(r"(?m)^Role: load the (worker|reviewer) skill\.?[ \t]*$", spec):
-        return "coder" if role[1] == "worker" else "reviewer"
+    if role := re.search(r"(?m)^(?:Role: load the (worker|reviewer) skill\.?|(?:Role: \$|/)(worker|reviewer))[ \t]*\r?$",
+                         spec):
+        return "coder" if (role[1] or role[2]) == "worker" else "reviewer"
     if spec.startswith("/goal Implement "):
         return "coder"
     # Follow-up titles are message subjects. Only fleet title formats attest a role.

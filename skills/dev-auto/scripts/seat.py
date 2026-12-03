@@ -917,15 +917,17 @@ def main(argv=None):
                 spec = spec.rstrip("\n") + f"\n\n{line}\n"
             else:
                 goal, skill = f"/goal Review {repo}#{args.issue} and return the verdict.", "reviewer"
-            role = role_prompt(route[0], skill)
+            role = None
             # A spec file's own leading lines win, in either order.
             for _ in range(2):
                 head, _, rest = spec.partition("\n")
                 if head.startswith("/goal "):
                     goal, spec = head, rest.lstrip("\n")
-                elif head.startswith("Role: "):
+                elif role is None and (head.startswith("Role: ") or head.rstrip(" \t\r") == f"/{skill}"):
                     role, spec = head, rest.lstrip("\n")
-            spec = f"{goal}\n{role}\n{spec}"
+                else:
+                    break
+            spec = f"{goal}\n{role or role_prompt(route[0], skill)}\n{spec}"
             worker_args.extend(("--spec", spec))
         elif not args.spec_file:
             worker_args.extend(("--spec", spec))

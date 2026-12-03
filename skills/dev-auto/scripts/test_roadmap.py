@@ -367,8 +367,12 @@ class Roadmap(unittest.TestCase):
         ])
         reply(paths, [{"filename": "docs/renamed.md", "previous_filename": "src/old.md"}])
         full = {"conclusion": "failure", "url": "https://github.com/example/actions/runs/12"}
+        self.prepare()
+        self.poller.set("agent-issues", [])
+        self.poller.poll_runs()
         with patch.object(roadmap, "executed_full_run", return_value=full):
-            self.assertEqual(self.full()["issues"][0]["now"]["stage"], 2)
+            initial = roadmap.publish_board(self.poller, None)
+            self.assertEqual(initial["issues"][0]["now"]["stage"], 2)
             self.poller.poll_details()
             data = roadmap.publish_board(self.poller, None)
         row = data["issues"][0]["now"]
@@ -429,7 +433,7 @@ class Roadmap(unittest.TestCase):
                           {"number": 655, "state": "OPEN"})
         self.heads = "green refs/heads/task/lane/1\n"
         self.runs({"head_branch": "task/lane/1", "head_sha": "green", "event": "push",
-                   "status": "completed", "conclusion": "success"})
+                   "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "success"})
         self.full()
         self.live_card(phase="Merging", agent=None)
         live = roadmap.render()["issues"][0]["now"]

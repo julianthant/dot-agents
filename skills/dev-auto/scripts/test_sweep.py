@@ -1728,12 +1728,12 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
     if (liveness != "exited" and not reclaimable) or worker_revived:
         assert not destructive and not edits and present and local_ref == sha and claim_tip == claim_sha and not comments
         return
-    if standalone or published:
+    if standalone:
         assert not present and local_ref == sha and claim_tip == claim_sha and not edits and not comments
         assert worktree in args.closed_worktrees[host]
         assert '"branch": "task/dev-auto/example"' in output.getvalue()
         return
-    if not (merged or contained) or dirty or refused:
+    if not (merged or contained or published) or dirty or refused:
         assert present and local_ref == sha and claim_tip == claim_sha and not comments
         expected = [("stage", "--single-select-option-id", "needs")]
         if dirty:
@@ -1743,7 +1743,8 @@ def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, 
             assert not destructive
             assert bool([event for event in events if event[3] == "merge-base"]) != dirty
         return
-    assert not present and not local_ref
+    assert not present and local_ref == (sha if published else "")
+    assert remote_present == published
     if contained:
         assert sum(event[3] == "merge-base" for event in events) == 1
     assert [event[3] for event in events if event[:2] == ("orchestration", "worker-stop")] == (
@@ -2442,7 +2443,7 @@ class SweepCleanPassAcceptance(TestCase):
                 close_fixture(tmp, host=host, settled=True, liveness="live", reclaimable=True)
 
     def test_close_removes_published_worktrees_without_deleting_their_branches(self):
-        for scenario in (dict(standalone=True), dict(merged=False, published=True)):
+        for scenario in (dict(standalone=True), dict(merged=False, published=True, claim_failure="retry", ticks=2)):
             with self.subTest(scenario=scenario), TemporaryDirectory() as tmp:
                 close_fixture(tmp, settled=True, **scenario)
 
@@ -3095,7 +3096,9 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     heads = {"hr-relay": {"development": sha}}
     network, shared = [], []
     snapshot_path = root / "issues.json"
-    sample = {"open": [candidate], "closed": [], "fetched": 100}
+    closed_branch = "refs/heads/task/area/closed"
+    closed_issue = rm_issue(50, "CLOSED", "2026-11-23T09:00:00Z", "area / closed")
+    sample = {"open": [candidate], "closed": [closed_issue], "fetched": 100}
     snapshot_path.write_text(json.dumps(sample))
 
     def issue_response(url, *, timeout):
@@ -3134,9 +3137,10 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
 
     def orca(*args):
         return {("orchestration", "inbox"): {"messages": []}, ("orchestration", "task-list"): {"tasks": []},
-                ("worktree", "list"): {"worktrees": [], "truncated": False},
+                ("worktree", "list"): {"worktrees": [{"id": "closed-tree", "branch": closed_branch}], "truncated": False},
                 ("orchestration", "run-show"): {"run": {"id": options.run, "coordinator_handle": options.anchor}},
-                ("terminal", "list"): {"terminals": [{"handle": options.anchor}], "truncated": False}}[args[:2]]
+                ("terminal", "list"): {"terminals": [{"handle": options.anchor}, {"handle": "closed-pane",
+                    "worktreeId": "closed-tree", "agentIdentity": "codex", "branch": closed_branch}], "truncated": False}}[args[:2]]
 
     for target, name, value in ((sweep, "SNAPSHOT", snapshot_path), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
                               (sweep, "runtime", orca), (sweep, "fleet_workers", Mock(return_value=[])),
@@ -3145,7 +3149,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                               (sweep, "close_tick", close_then_invalidate), (sweep.subprocess, "run", run),
                               (pick, "HOLDS", root / "holds.json"),
                               (pick, "due", Mock(return_value=[])), (pick, "pick", Mock(return_value=(account, []))),
-                              (pick.account_usage, "load_config", Mock(return_value={}))):
+                              (pick.account_usage, "load_config", Mock(return_value={"local_target_tickets": 1}))):
         stack.enter_context(patch.object(target, name, value))
     launch = stack.enter_context(patch.object(sweep, "launch"))
     wait = stack.enter_context(patch.object(sweep.time, "sleep", side_effect=lambda _: snapshot_path.write_text(json.dumps(sample))))
@@ -3153,6 +3157,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     check.assertEqual(sweep.scheduled_sweep(options), 0, output.getvalue())
     wait.assert_called_once()
     launch.assert_called_once()
+    check.assertIn('"host": "local", "active": 0, "target": 1', output.getvalue())
+    check.assertNotIn("ticket target reached", output.getvalue())
     check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),

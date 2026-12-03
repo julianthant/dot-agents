@@ -2210,9 +2210,13 @@ def close_host(args, db, run, host, repo, repo_name, candidates):
         if workspace := worker_worktree(worker):
             roster.setdefault(workspace, []).append(worker)
     db.execute("CREATE TABLE IF NOT EXISTS sweep_cleanup (run TEXT, repo TEXT, issue INTEGER,"
-               " workspace TEXT, claim TEXT, contained_head TEXT, PRIMARY KEY(run,repo,issue))")
-    if "contained_head" not in {row[1] for row in db.execute("PRAGMA table_info(sweep_cleanup)")}:
+               " workspace TEXT, claim TEXT, contained_head TEXT, keep_refs INTEGER NOT NULL DEFAULT 0,"
+               " PRIMARY KEY(run,repo,issue))")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sweep_cleanup)")}
+    if "contained_head" not in columns:
         db.execute("ALTER TABLE sweep_cleanup ADD COLUMN contained_head TEXT")
+    if "keep_refs" not in columns:
+        db.execute("ALTER TABLE sweep_cleanup ADD COLUMN keep_refs INTEGER NOT NULL DEFAULT 0")
     git = partial(checkout_git, host, repo)
     project = None
     standalone = [(dict(number=None, branch=branch, item=None), None) for branch in merged]
@@ -2221,7 +2225,7 @@ def close_host(args, db, run, host, repo, repo_name, candidates):
         if not branch:
             continue
         key = (run if host == "local" else f"{run}@{host}", issue_repo, number)
-        saved = db.execute("SELECT workspace,claim,contained_head FROM sweep_cleanup"
+        saved = db.execute("SELECT workspace,claim,contained_head,keep_refs FROM sweep_cleanup"
                            " WHERE run=? AND repo=? AND issue=?", key).fetchone() if issue_repo else None
         matching = by_branch.get(branch, ())
         tree = matching[0] if len(matching) == 1 else None
@@ -2252,12 +2256,14 @@ def close_host(args, db, run, host, repo, repo_name, candidates):
             contained_head = saved[2] if saved else None
             if len(heads) > 1 or (heads and not github_poller.SHA.fullmatch(next(iter(heads)) or "")):
                 raise OrcaError("closed without a uniquely verified merged task PR")
-            keep_refs = not issue_repo
+            keep_refs = not issue_repo or bool(saved and saved[3])
             if tree:
                 ref = "refs/heads/" + branch
                 sha = git("rev-parse", "--verify", ref).strip()
                 if not github_poller.SHA.fullmatch(sha) or contained_head not in (None, sha):
                     raise OrcaError("task branch changed before contained-branch cleanup")
+                if not issue_repo and sha not in heads:
+                    continue
                 check_closed_tree(repo, git, workspace, tree, ref, sha, host=host)
                 if sha not in heads:
                     remote = git("ls-remote", "--heads", "origin", ref).split()
@@ -2273,7 +2279,7 @@ def close_host(args, db, run, host, repo, repo_name, candidates):
             if not sha or contained_head not in (None, sha):
                 raise OrcaError("closed without a uniquely verified merged task PR or contained branch")
             claim_sha = saved[1] if saved else None
-            if not saved and not keep_refs:
+            if not saved and issue_repo:
                 claim_sha = close_claim_sha(run, workers, issue_repo, number)
             if workers:
                 proofs = {w["dispatchId"]: watch_host_call(host, "orchestration", "worker-show", "--dispatch",
@@ -2286,14 +2292,14 @@ def close_host(args, db, run, host, repo, repo_name, candidates):
                         and w.get("terminalState") in ("reclaimable", "retained")) for w in workers):
                     continue
                 release_close_workers(workers, workspace, run, {args.holds or fleet_seat.HOLDS}, proofs=proofs, host=host)
-            if not issue_repo or keep_refs:
+            if not issue_repo:
                 remove_closed_tree(repo, workspace, tree, branch, sha, host=host, keep_refs=True)
                 continue
             with db:
-                db.execute("INSERT INTO sweep_cleanup VALUES (?,?,?,?,?,?)"
-                           " ON CONFLICT(run,repo,issue) DO UPDATE SET contained_head=excluded.contained_head",
-                           (*key, workspace, claim_sha, contained_head))
-            remove_closed_tree(repo, workspace, tree, branch, sha, host=host)
+                db.execute("INSERT INTO sweep_cleanup VALUES (?,?,?,?,?,?,?)"
+                           " ON CONFLICT(run,repo,issue) DO UPDATE SET contained_head=excluded.contained_head,"
+                           " keep_refs=excluded.keep_refs", (*key, workspace, claim_sha, contained_head, keep_refs))
+            remove_closed_tree(repo, workspace, tree, branch, sha, host=host, keep_refs=keep_refs)
             release_close_claim(args.repo_path.resolve(), issue_repo, number, claim_sha)
             note_swept_close(issue_repo, number)
             if edit:

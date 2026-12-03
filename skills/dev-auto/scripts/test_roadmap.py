@@ -90,6 +90,7 @@ class Roadmap(unittest.TestCase):
                     self.assertEqual(edited["issues"][1], initial["issues"][1])
 
                     agent = issue(8, "Coding")
+                    agent["projectItems"]["nodes"][0]["agent"] = {"text": "coder model"}
                     self.poller.set("agent-issues", [agent])
                     self.assertEqual(receive(response)["agentIssues"][0]["n"], 8)
 
@@ -305,21 +306,91 @@ class Roadmap(unittest.TestCase):
             "Handed off": "Handed off", "Merging": "Merging",
         })
 
-    def test_red_ci_fix_dependency_and_operator_hold_override_pr_checks(self):
+    def test_current_head_drives_draft_review_hold_and_merge(self):
+        sha, old = "a" * 40, "b" * 40
+        ticket = issue(1422, "Reviewing")
+        branch = "task/lane/regression"
+        ticket["body"] += f"\nBranch: {branch}. PR into development."
+        snap = {"open": [ticket]}
+        pr = {"n": 1591, "head": branch, "sha": sha, "checks": "green", "draft": True, "issues": [1422]}
+        ci = {"head_sha": sha, "status": "completed", "conclusion": "success"}
+        state = {"heads": {"hr-relay": {branch: sha}}, "pipeline": {"devPrs": [pr]},
+                 "task_runs": {"hr-relay": {branch: ci}}, "reviews": {"hr-relay": {}}}
+
+        def live():
+            return roadmap.now_rows(snap, state)[ticket["number"]]
+
+        self.assertEqual(live()["checkpoints"], ["done", "done", "pending", "pending"])
+        self.assertEqual(live()["status"], "Waiting for review request")
+        ticket["number"] = 1425
+        ticket["projectItems"]["nodes"][0]["stage"] = {"name": "Coding"}
+        state["reviews"]["hr-relay"]["1425"] = {"sha": old, "state": "PUSH"}
+        self.assertEqual(live()["stage"], 2)
+        state["reviews"]["hr-relay"]["1425"] = {"sha": sha, "state": "PUSH"}
+        self.assertEqual(live()["checkpoints"], ["done", "done", "done", "pending"])
+        state["reviews"]["hr-relay"]["1425"]["state"] = "FIX"
+        self.assertEqual((live()["checkpoints"][2], live()["status"]), ("failed", "Fixing"))
+
+        state["reviews"]["hr-relay"]["1425"]["state"] = "PUSH"
+        state["pipeline"]["fullRun"] = {"conclusion": "failure", "url": "https://github.com/example/actions/runs/12"}
+        state["source_prs"] = [pr["n"]]
+        pr["draft"] = False
+        ticket["projectItems"]["nodes"][0]["stage"] = {"name": "Needs you"}
+        self.assertEqual(live()["checkpoints"], ["done", "done", "done", "failed"])
+        self.assertEqual(live()["status"], "Held: development full run red")
+        self.assertEqual(live()["statusUrl"], state["pipeline"]["fullRun"]["url"])
+        state["heads"]["hr-relay"][branch] = old
+        self.assertEqual(live()["checkpoints"], ["done", "active", "pending", "pending"])
+        state["heads"]["hr-relay"][branch] = sha
+        pr["merged"] = True
+        self.assertEqual((live()["checkpoints"], live()["status"]), (["done"] * 4, "Done"))
+
+    def test_board_poll_uses_trusted_head_comments_and_actual_pr_files(self):
+        sha = "a" * 40
+        branch = "task/lane/1"
+        self.heads = f"{sha} refs/heads/{branch}\n"
+        self.prs["devPrs"] = [{"n": 77, "head": branch, "sha": sha, "issues": [1],
+                               "draft": False, "checks": "green"}]
+        self.runs({"head_branch": branch, "head_sha": sha, "event": "push", "status": "completed",
+                   "path": ".github/workflows/development.yml", "conclusion": "success"})
+        root = f"repos/{roadmap.REPO}"
+        comments = f"{root}/issues/1/comments?per_page=100&page=1"
+        paths = f"{root}/pulls/77/files?per_page=100&page=1"
+
+        def reply(path, content):
+            self.replies[path] = R200.format(tag=str(content), body=json.dumps(content))
+
+        reply(comments, [
+            {"id": 1, "author_association": "OWNER", "body": f"Review request: {sha}"},
+            {"id": 2, "author_association": "COLLABORATOR", "body": f"REVIEW VERDICT: PUSH {sha}\nFindings"},
+            {"id": 3, "author_association": "NONE", "body": f"REVIEW VERDICT: FIX {sha}"},
+        ])
+        reply(paths, [{"filename": "docs/renamed.md", "previous_filename": "src/old.md"}])
+        full = {"conclusion": "failure", "url": "https://github.com/example/actions/runs/12"}
+        with patch.object(roadmap, "executed_full_run", return_value=full):
+            self.assertEqual(self.full()["issues"][0]["now"]["stage"], 2)
+            self.poller.poll_details()
+            data = roadmap.publish_board(self.poller, None)
+        row = data["issues"][0]["now"]
+        self.assertEqual(row["checkpoints"], ["done", "done", "done", "failed"])
+        self.assertEqual(row["statusUrl"], full["url"])
+        self.assertEqual(roadmap.render()["issues"][0]["now"], row)
+
+    def test_a_red_task_ci_stays_red_when_the_card_phase_changes(self):
         self.heads = "abcdef0 refs/heads/task/lane/1\n"
         self.runs({"head_branch": "task/lane/1", "head_sha": "abcdef0", "event": "push",
                    "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "failure"})
-        self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "checks": "failing", "issues": [1]}]}
+        self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "sha": "abcdef0", "checks": "failing", "issues": [1]}]}
         self.full()
-        for phase, step, expected in (
-            ("Fixing", "Fixing failing CI on abcdef0", (0, "working", False, False)),
-            ("CI running", "Waiting on #1567: development is red", (1, "waiting for CI", False, False)),
-            ("Needs you", "Waiting for your decision: which interface to use", (2, "Waiting for the operator", False, True)),
+        for phase, step in (
+            ("Fixing", "Fixing failing CI on abcdef0"),
+            ("CI running", "Waiting on #1567: development is red"),
+            ("Needs you", "Waiting for your decision: which interface to use"),
         ):
             with self.subTest(phase=phase):
                 self.live_card(phase=phase, step=step)
                 live = roadmap.render()["issues"][0]["now"]
-                self.assertEqual((live["stage"], live["status"], live["warning"], live["operatorAction"]), expected)
+                self.assertEqual((live["stage"], live["status"], live["warning"]), (1, "CI failed", True))
                 self.assertEqual(live["step"], step)
 
     def test_dot_agents_worker_uses_its_own_card_even_with_an_hr_relay_issue_at_the_same_number(self):
@@ -342,7 +413,7 @@ class Roadmap(unittest.TestCase):
         sweep.SNAPSHOT.with_name("starts.sqlite").write_text("stale SQLite data")
         with patch.object(sweep, "runtime", side_effect=AssertionError("render called Orca")):
             live = roadmap.render()["issues"][0]["now"]
-        self.assertEqual((live["stage"], live["status"], live["warning"]), (2, "working", False))
+        self.assertEqual((live["stage"], live["status"], live["warning"]), (0, "Coding", False))
         self.assertEqual(live["who"], [
             {"role": "coder", "model": "gpt-6.2-sol", "host": "seat a"},
             {"role": "reviewer", "model": "claude-opus-5-5", "host": "seat b"},
@@ -360,9 +431,9 @@ class Roadmap(unittest.TestCase):
         self.runs({"head_branch": "task/lane/1", "head_sha": "green", "event": "push",
                    "status": "completed", "conclusion": "success"})
         self.full()
-        self.live_card(phase="Merging")
+        self.live_card(phase="Merging", agent=None)
         live = roadmap.render()["issues"][0]["now"]
-        self.assertEqual((live["stage"], live["status"], live["warning"]), (3, "parked on #653, #655", False))
+        self.assertEqual((live["stage"], live["status"], live["warning"]), (2, "Parked on #653, #655", False))
 
     def test_a_parked_ticket_with_failed_task_ci_still_warns(self):
         self.block_ticket({"number": 653, "state": "OPEN"})
@@ -373,33 +444,33 @@ class Roadmap(unittest.TestCase):
         self.full()
         self.live_card(agent=None)
         live = roadmap.render()["issues"][0]["now"]
-        self.assertEqual((live["stage"], live["status"], live["warning"]), (1, "parked on #653 · CI failed", True))
+        self.assertEqual((live["stage"], live["status"], live["warning"]), (1, "Parked on #653 · CI failed", True))
 
-    def test_a_parked_ticket_with_failed_pr_checks_still_warns(self):
+    def test_a_parked_ticket_with_failed_pr_checks_has_no_merge_checkpoint_without_review(self):
         self.block_ticket({"number": 653, "state": "OPEN"})
-        self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "checks": "failing", "issues": [1]}]}
+        self.prs = {"devPrs": [{"n": 637, "head": "task/lane/1", "sha": "abcdef0", "checks": "failing", "issues": [1]}]}
         self.full()
         self.live_card(agent=None)
         live = roadmap.render()["issues"][0]["now"]
         self.assertEqual((live["stage"], live["status"], live["warning"]),
-                         (3, "parked on #653 · PR checks failing", True))
+                         (1, "Parked on #653", False))
 
     def test_a_blocked_ticket_with_a_working_coder_still_shows_activity(self):
         self.block_ticket({"number": 653, "state": "OPEN"})
         self.warm()
         self.live_card()
         live = roadmap.render()["issues"][0]["now"]
-        self.assertEqual((live["status"], live["warning"]), ("working", False))
+        self.assertEqual((live["status"], live["warning"]), ("Coding", False))
 
-    def test_card_phase_controls_fixing_review_and_operator_hold(self):
+    def test_exact_head_ci_selects_the_checkpoint_independent_of_card_phase(self):
         green = {"head_branch": "task/lane/1", "head_sha": "new", "event": "push",
                  "path": ".github/workflows/development.yml", "status": "completed", "conclusion": "success"}
         cases = (
-            ("Fixing", green, "coder gpt-6.2-sol medium @a", (0, "working", False)),
-            ("Fixing", dict(green, status="in_progress", conclusion=None), None, (0, "no worker", False)),
-            ("Needs you", None, None, (2, "Waiting for the operator", False)),
-            ("Needs you", dict(green, conclusion="failure"), None, (2, "Waiting for the operator", False)),
-            ("Reviewing", green, None, (2, "waiting for review", False)),
+            ("Fixing", green, "coder gpt-6.2-sol medium @a", (2, "Waiting for review request", False)),
+            ("Fixing", dict(green, status="in_progress", conclusion=None), None, (1, "Waiting for CI", False)),
+            ("Needs you", None, None, (1, "Waiting for CI", False)),
+            ("Needs you", dict(green, conclusion="failure"), None, (1, "CI failed", True)),
+            ("Reviewing", green, None, (2, "Waiting for review request", False)),
         )
         self.heads = "new refs/heads/task/lane/1\n"
         for phase, run, agent, expected in cases:
@@ -410,13 +481,13 @@ class Roadmap(unittest.TestCase):
                 live = roadmap.render()["issues"][0]["now"]
                 self.assertEqual((live["stage"], live["status"], live["warning"]), expected)
 
-    def test_a_red_pr_without_a_worker_still_warns_at_the_pr_stage(self):
+    def test_a_red_pr_without_task_ci_does_not_jump_to_merge(self):
         self.warm()
         state = json.loads(roadmap.STATE.read_text())
-        state["pipeline"]["devPrs"] = [{"n": 637, "head": "task/other", "checks": "failing", "issues": [2]}]
+        state["pipeline"]["devPrs"] = [{"n": 637, "head": "task/other", "sha": "abcdef0", "checks": "failing", "issues": [2]}]
         roadmap.STATE.write_text(json.dumps(state))
         live = roadmap.render()["issues"][1]["now"]
-        self.assertEqual((live["stage"], live["status"], live["who"]), (3, "PR checks failing", []))
+        self.assertEqual((live["stage"], live["status"], live["who"]), (1, "Waiting for CI", []))
 
     def test_task_ci_uses_only_the_pushed_head_from_the_latest_poll(self):
         self.heads = "new refs/heads/task/lane/1\n"
@@ -426,7 +497,7 @@ class Roadmap(unittest.TestCase):
         self.full()
         self.live_card(phase="Reviewing", agent=None)
         live = roadmap.render()["issues"][0]["now"]
-        self.assertEqual((live["stage"], live["status"]), (1, "waiting for CI"))
+        self.assertEqual((live["stage"], live["status"]), (1, "Waiting for CI"))
         self.runs(dict(run, head_sha="new", conclusion="failure"), run)
         self.assertEqual(roadmap.render()["issues"][0]["now"], live)
         live = self.full()["issues"][0]["now"]
@@ -475,12 +546,12 @@ class Roadmap(unittest.TestCase):
         roadmap.publish_board(self.poller, directory)
         data = json.loads((directory / "data.json").read_text())
         self.assertIsNotNone(data["githubFetchedAt"])
-        self.assertEqual(data["issues"][0]["now"]["status"], "working")
+        self.assertEqual(data["issues"][0]["now"]["status"], "Coding")
         self.assertEqual(data["tick"], status)
 
         self.poller.pages["hr-relay"] = github_poller.Sample([], self.poller.clock() - 61)
         data = roadmap.publish_board(self.poller, directory)
-        self.assertEqual(data["issues"][0]["now"]["status"], "working")
+        self.assertEqual(data["issues"][0]["now"]["status"], "Coding")
         self.assertEqual(data["tick"], status)
         self.assertTrue(self.poller.status()["sources"]["runs:hr-relay"]["stale"])
 

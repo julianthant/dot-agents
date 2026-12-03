@@ -1,18 +1,21 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
-import { build, people, type Issue } from './model.ts'
+import { build, people, STAGES, type Issue } from './model.ts'
 
 const I = (n: number, o: Partial<Issue> = {}): Issue => ({ n, t: `t${n}`, type: 'Task', open: true, done: false, ms: 'Staging cut', later: false, parent: 1, kids: 0, kidsDone: 0, blockers: [], deps: [], who: null, updated: '2026-11-22T00:00:00Z', status: 'Todo', agent: null, area: null, ...o })
 const m = build({ areas: [], milestones: ['Staging cut', 'Mac sign-off'], pipeline: { devPrs: [{ n: 9, t: 'pr', head: 'h', auto: false, draft: false, checks: 'green', issues: [3], updated: '' }] }, issues: [
   I(1, { type: 'Feature', parent: null, kids: 4, kidsDone: 1 }),
   I(2, { open: false, done: true }),
-  I(3, { status: 'In Progress', agent: 'Reviewing', deps: [2] }),
+  I(3, { status: 'In Progress', agent: 'Reviewing', deps: [2], now: {
+    stage: 0, checkpoints: ['active', 'pending', 'pending', 'pending'],
+    status: 'Coding', warning: false, who: [], pr: null,
+  } }),
   I(4, { blockers: [3], deps: [3], ready: false, holdReason: 'blocked by #3' }),
-  I(5, { agent: 'Needs you', ms: null }),
+  I(5, { agent: 'Needs you', ms: null, holdReason: 'needs operator' }),
   I(6, { type: 'Feature', parent: null, ms: 'Mac sign-off', blockers: [4], deps: [4] }),
 ] })
 assert.deepEqual(people('coder gpt-6.2-sol high @a · PR worker claude-sonnet-5-5 medium @b'), [{ role: 'coder', model: 'gpt-6.2-sol high', acct: 'a' }, { role: 'PR worker', model: 'claude-sonnet-5-5 medium', acct: 'b' }])
-assert.equal(m.stageOf(m.by.get(3)!), 3, 'a linked dev PR puts the ticket at PR')
+assert.equal(m.stageOf(m.by.get(3)!), 0, 'a PR and a Project phase are insufficient evidence')
 assert.equal(m.kind(m.by.get(4)!), 'blk')
 assert.equal(m.msOf(m.by.get(5)!), 'Staging cut', 'milestone falls back to the parent')
 const sc = m.milestones[0]
@@ -34,4 +37,35 @@ assert.deepEqual(ready.readyTickets.map(i => i.n), [7])
 assert.deepEqual(ready.blockedTickets.map(i => i.holdReason), ['no seat', 'needs operator'])
 assert.deepEqual(ready.inFlight, [])
 assert.equal(ready.kind(ready.by.get(8)!), 'blk')
+assert.deepEqual(STAGES, ['Code', 'Task CI', 'Review', 'Merge'])
+const draft = I(1422, { ms: 'Mac fixes', now: {
+  stage: 2, checkpoints: ['done', 'done', 'pending', 'pending'],
+  status: 'Waiting for review request', warning: false, who: [],
+  pr: { n: 1591, repo: 'hr-relay', t: 'Draft', head: 'task/a/b', auto: false, draft: true,
+    checks: 'green', issues: [1422], updated: '' },
+} })
+const reviewed = I(1425, { ms: 'Staging cut', agent: 'Coding', now: {
+  stage: 3, checkpoints: ['done', 'done', 'done', 'active'],
+  status: 'Ready to merge', warning: false, who: [], pr: null,
+} })
+const held = I(1477, { ms: 'Windows fixes', agent: 'Needs you', now: {
+  stage: 3, checkpoints: ['done', 'done', 'done', 'failed'],
+  status: 'Held: development full run red', statusUrl: 'https://github.com/example/actions/runs/12',
+  warning: true, who: [], pr: null,
+} })
+const finished = I(1500, { ms: 'Mac fixes', open: false, done: true, now: {
+  stage: 3, checkpoints: ['done', 'done', 'done', 'done'],
+  status: 'Done', warning: false, who: [], pr: null,
+} })
+const live = (issues: Issue[]) => build({ areas: [], milestones: ['Later', 'Windows fixes', 'Mac fixes'], pipeline: {}, issues })
+const grouped = live([draft, held, reviewed, finished])
+assert.equal(grouped.stageOf(draft), 2)
+assert.equal(grouped.stageOf(reviewed), 3)
+assert.equal(grouped.needsYou(held), false)
+assert.deepEqual(grouped.ticketSections.map(s => [s.name, s.rows.map(i => i.n), s.open, s.inProgress, s.done]), [
+  ['Staging cut', [1425], 1, 1, 0], ['Mac fixes', [1422, 1500], 1, 1, 1],
+  ['Mac sign-off', [], 0, 0, 0], ['Windows', [1477], 1, 1, 0], ['Later', [], 0, 0, 0],
+  ['No milestone', [], 0, 0, 0],
+])
+assert.deepEqual(live([{ ...draft, ms: 'Later' }, held, reviewed]).ticketSections[4].rows.map(i => i.n), [1422])
 console.log('model ok')

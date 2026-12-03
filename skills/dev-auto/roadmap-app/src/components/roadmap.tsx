@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Ellipsis, X } from 'lucide-react'
+import { ArrowUpRight, Check, Minus, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -33,26 +33,33 @@ export function Legend({ className }: { className?: string }) {
   )
 }
 
-// The PR stage names its pull request and carries its checks on the dot.
-export function StageTrack({ m, i, compact }: { m: Model; i: Issue; compact?: boolean }) {
-  const cur = m.stageOf(i), you = m.needsYou(i), pr = cur === 3 ? i.now ? i.now.pr : m.prByIssue.get(i.n) : null
-  const prDot = pr && (pr.checks === 'green' ? 'border-done bg-done ring-done-bg' : pr.checks === 'failing' ? 'border-blk bg-blk ring-3 ring-blk-bg' : 'border-run bg-run ring-3 ring-run-bg')
+export function StageTrack({ i, compact }: { i: Issue; compact?: boolean }) {
+  if (!i.now?.checkpoints) return null
+  const { checkpoints, pr } = i.now
   return (
-    <div className="inline-flex items-start" aria-label={`Stage ${pr && cur === 3 ? `PR ${pr.n}, checks ${pr.checks}` : STAGES[cur]}`} role="group">
-      {STAGES.map((s, k) => (
-        <div key={s} className="flex items-start">
-          {k > 0 && <span className={cn('mt-[5px] h-px', compact ? 'w-2' : 'w-3', k <= cur ? 'bg-done/60' : 'bg-border')} />}
-          <div className={cn('grid justify-items-center gap-1', compact ? 'w-10' : 'w-12')}>
-            <span className={cn('grid size-2.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
-              k < cur && 'border-done bg-done', k === cur && (you ? 'border-you bg-you ring-3 ring-you-bg' : i.now?.warning ? 'border-blk bg-blk ring-3 ring-blk-bg' : 'border-run bg-run ring-3 ring-run-bg'), k === 3 && prDot, k === 3 && pr && '-mt-0.5 size-3.5')}>
-              {k === 3 && pr && (pr.checks === 'green' ? <Check className="size-2.5" strokeWidth={3.5} /> : pr.checks === 'failing' ? <X className="size-2.5" strokeWidth={3.5} /> : <Ellipsis className="size-2.5" strokeWidth={3.5} />)}
-            </span>
-            {k === 3 && pr
-              ? <a href={prUrl(pr.n, i.now?.pr?.repo)} {...ext} title={`${pr.t} · checks ${pr.checks}`} className={cn('text-[10.5px] whitespace-nowrap hover:underline', k === cur ? 'font-semibold text-foreground' : 'text-faint')}>PR {pr.n}</a>
-              : <span className={cn('text-[10.5px] whitespace-nowrap', k === cur ? 'font-semibold text-foreground' : 'text-faint')}>{s}</span>}
+    <div className="inline-flex items-start" role="group" aria-label="Checkpoints">
+      {STAGES.map((label, index) => {
+        const state = checkpoints[index]
+        const caption = <span aria-hidden>{label}</span>
+        return (
+          <div key={label} className="flex items-start">
+            {index > 0 && <span aria-hidden className={cn('mt-[5px] h-px', compact ? 'w-2' : 'w-3', checkpoints[index - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
+            <div className={cn('grid justify-items-center gap-1', compact ? 'w-10' : 'w-12')}>
+              <span role="img" aria-label={`${label} ${state}`} className={cn('grid size-2.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
+                state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run ring-3 ring-run-bg',
+                state === 'failed' && 'border-blk bg-blk ring-3 ring-blk-bg',
+                state === 'skipped' && 'border-muted-foreground text-muted-foreground')}>
+                {state === 'done' && <Check aria-hidden className="size-2" strokeWidth={3} />}
+                {state === 'failed' && <X aria-hidden className="size-2" strokeWidth={3} />}
+                {state === 'skipped' && <Minus aria-hidden className="size-2" strokeWidth={3} />}
+              </span>
+              {index === 3 && pr
+                ? <a href={prUrl(pr.n, pr.repo)} {...ext} aria-label={`Merge · PR #${pr.n}`} title={`PR #${pr.n} · ${pr.t}`} className="text-[10.5px] whitespace-nowrap underline underline-offset-2">{caption}</a>
+                : <span className={cn('text-[10.5px] whitespace-nowrap', state === 'pending' ? 'text-muted-foreground' : 'font-semibold')}>{caption}</span>}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -102,10 +109,10 @@ function Details({ m, i }: { m: Model; i: Issue }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={k} />
         {fs && (i.kids > 0 ? <span className="text-xs text-muted-foreground">{i.kidsDone}/{i.kids} tickets done{fs.running ? ` · ${fs.running} in progress` : ''}</span> : <span className="text-xs text-muted-foreground">not ticketed yet</span>)}
-        {!fs && i.agentLabel && <span className="text-xs text-muted-foreground">{i.agentLabel} · updated {ago(i.updated)} ago</span>}
+        {!fs && i.now && <span className="text-xs text-muted-foreground">{i.now.status} · updated {ago(i.updated)} ago</span>}
         {!fs && leaseTime && <span className="text-xs text-muted-foreground">Lease <time dateTime={leaseTime}>{ago(leaseTime)} ago</time></span>}
       </div>
-      {inFlight && <StageTrack m={m} i={i} />}
+      {inFlight && <StageTrack i={i} />}
       {inFlight && <Who i={i} />}
       <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}>
         {waits.length > 0 && <ul>{waits.map((w) => <MiniRow key={w.n} m={m} i={w} />)}</ul>}
@@ -219,56 +226,74 @@ function NowWho({ i }: { i: Issue }) {
   ))
 }
 
-function NowStatus({ m, i }: { m: Model; i: Issue }) {
-  const kind = m.needsYou(i) ? 'you' : i.now?.warning ? 'blk' : i.now?.status === 'working' ? 'run' : 'ready'
+function NowStatus({ i }: { i: Issue }) {
   const status = i.now?.status
-  const showStatus = status && (!i.agentLabel || (
-    status !== 'working' && status.toLowerCase() !== i.agentLabel.toLowerCase() &&
-    !(status === 'waiting for review' && i.now?.step)
-  ))
-  return <><Dot kind={kind} />{i.agentLabel}{showStatus && <>{i.agentLabel && ' · '}{status}</>}</>
+  const url = i.now?.statusUrl
+  return <>
+    {i.done ? <span aria-hidden className="mr-1.5 inline-block size-[7px] rounded-full bg-done" />
+      : <Dot kind={i.now?.warning ? 'blk' : 'run'} />}
+    {url ? <a href={url} {...ext} className="underline underline-offset-2">{status}</a> : status}
+  </>
 }
 
-export function NowTable({ m, track = true }: { m: Model; track?: boolean }) {
-  if (!m.workerRows.length) return <Empty>No tickets in flight.</Empty>
+function TicketSectionHeader({ section }: { section: Model['ticketSections'][number] }) {
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 whitespace-normal">
+      <span className="font-semibold">{section.name}</span>
+      <span className="text-xs font-normal text-muted-foreground">{section.open} open · {section.inProgress} in progress · {section.done} done</span>
+    </span>
+  )
+}
+
+export function NowTable({ m }: { m: Model }) {
   return (
     <>
-    <ul className="grid md:hidden">
-      {m.workerRows.map((i) => {
-        return (
-          <li key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="grid gap-1.5 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
-            <IssueLink i={i} className="font-semibold [overflow-wrap:anywhere]">{i.t}</IssueLink>
-            <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n}{m.msOf(i) && ` · ${m.msOf(i)}`} · <NowStatus m={m} i={i} /> · {ago(i.updated)}</div>
-            {i.now?.step && <p className="text-sm [overflow-wrap:anywhere]">{i.now.step}</p>}
-            <StageTrack m={m} i={i} compact />
-            <NowWho i={i} />
-          </li>
-        )
-      })}
-    </ul>
-    <Table className="text-[13px] max-md:hidden">
-      <TableHeader><TableRow className="hover:bg-transparent">
-        <TableHead className="h-8 text-[11.5px]">Ticket</TableHead><TableHead className="h-8 text-[11.5px]">Stage</TableHead>
-        <TableHead className="h-8 text-[11.5px]">Who</TableHead><TableHead className="h-8 text-[11.5px]">Status</TableHead><TableHead className="h-8 text-right text-[11.5px]">Updated</TableHead>
-      </TableRow></TableHeader>
-      <TableBody>
-        {m.workerRows.map((i) => {
-          const parent = i.parent && !i.repo ? m.by.get(i.parent) : undefined
-          return (
-            <TableRow key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="align-top hover:bg-transparent">
-              <TableCell className="max-w-[340px] whitespace-normal py-2.5">
-                <IssueLink i={i} className="font-semibold">{i.t}</IssueLink>
-                <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n}{parent && ` · ${parent.t}`}{m.msOf(i) && ` · ${m.msOf(i)}`}</div>
-              </TableCell>
-              <TableCell className="py-2.5">{track ? <StageTrack m={m} i={i} /> : <span className="font-medium">{STAGES[m.stageOf(i)]}</span>}</TableCell>
-              <TableCell className="py-2.5 whitespace-normal"><NowWho i={i} /></TableCell>
-              <TableCell className="max-w-[300px] py-2.5 whitespace-normal"><NowStatus m={m} i={i} />{i.now?.step && <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{i.now.step}</p>}</TableCell>
-              <TableCell className="py-2.5 text-right text-xs text-muted-foreground">{ago(i.updated)}</TableCell>
+      <div className="grid gap-4 md:hidden">
+        {m.ticketSections.map(section => (
+          <section key={section.name}>
+            <h3 className="rounded-sm bg-muted/50 px-2 py-1.5"><TicketSectionHeader section={section} /></h3>
+            <ul>
+              {section.rows.map(i => (
+                <li key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="grid gap-1.5 border-b py-3 last:border-b-0">
+                  <IssueLink i={i} className="font-semibold [overflow-wrap:anywhere]">{i.t}</IssueLink>
+                  <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n} · <NowStatus i={i} /> · {ago(i.updated)}</div>
+                  {i.open && i.now?.step && <p className="text-sm [overflow-wrap:anywhere]">{i.now.step}</p>}
+                  <StageTrack i={i} compact />
+                  <NowWho i={i} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+      <Table className="text-[13px] max-md:hidden">
+        <TableHeader><TableRow className="hover:bg-transparent">
+          <TableHead className="h-8 text-[11.5px]">Ticket</TableHead><TableHead className="h-8 text-[11.5px]">Stage</TableHead>
+          <TableHead className="h-8 text-[11.5px]">Who</TableHead><TableHead className="h-8 text-[11.5px]">Status</TableHead><TableHead className="h-8 text-right text-[11.5px]">Updated</TableHead>
+        </TableRow></TableHeader>
+        {m.ticketSections.map(section => (
+          <TableBody key={section.name}>
+            <TableRow className="bg-muted/50 hover:bg-muted/50">
+              <TableHead scope="rowgroup" colSpan={5} className="h-8"><TicketSectionHeader section={section} /></TableHead>
             </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
+            {section.rows.map(i => {
+              const parent = i.parent && !i.repo ? m.by.get(i.parent) : undefined
+              return (
+                <TableRow key={`${i.repo ?? 'hr-relay'}/${i.n}`} className="align-top hover:bg-transparent">
+                  <TableCell className="max-w-[340px] whitespace-normal py-2.5">
+                    <IssueLink i={i} className="font-semibold [overflow-wrap:anywhere]">{i.t}</IssueLink>
+                    <div className="text-xs text-muted-foreground">{i.repo && `${i.repo} `}#{i.n}{parent && ` · ${parent.t}`}</div>
+                  </TableCell>
+                  <TableCell className="py-2.5"><StageTrack i={i} /></TableCell>
+                  <TableCell className="py-2.5 whitespace-normal"><NowWho i={i} /></TableCell>
+                  <TableCell className="max-w-[300px] py-2.5 whitespace-normal"><NowStatus i={i} />{i.open && i.now?.step && <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{i.now.step}</p>}</TableCell>
+                  <TableCell className="py-2.5 text-right text-xs text-muted-foreground">{ago(i.updated)}</TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        ))}
+      </Table>
     </>
   )
 }

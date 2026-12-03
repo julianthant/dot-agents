@@ -9,6 +9,9 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   issue lookup use GitHub REST. A lost launch receipt is reconciled
   against the same claim and request. Fleet spec story 18 allows ready tickets
   to run in parallel up to each host's target and available account capacity.
+  Worktrees for closed tickets and merged task PRs are excluded from the host
+  counts, including those with an agent terminal still present. The `ticket capacity`
+  line records each host's active count and target before fill.
   The Project Area groups tickets on the roadmap.
   A ticket that owns an over-ceiling file with a live ticket is skipped, with a
   reason naming the live issue and the file. The over-ceiling files are those
@@ -30,9 +33,12 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   for operator action. A worker can resume from its handoff and progress file.
   On park, restart or handoff, the sweep writes a plain reason to Project Step
   and preserves a worker's existing operator-action message.
-- **Cleanup.** Finish cleanup after a worker has exited when the closed issue,
-  merged PR, checkout, branch head and claim agree. Clear the card after cleanup
-  finishes and record the outcome in Step.
+- **Cleanup.** On Mac and WSL, release settled Dispatches and remove their clean
+  worktrees when the branch head is confirmed on GitHub. A matching merged PR,
+  an ancestor of the published base, or an exact published branch head can supply
+  that proof. When the task branch is the only published copy, preserve it.
+  The sweep logs each removal. When closing out a ticket's claim and card, it
+  records the outcome in Step while the card still tracks a worker.
 - **Full run and follow-ups.** Dispatch the development full workflow on its
   existing schedule. Start a signal worker for a red full run the sweep
   dispatched and start the retro worker once a week.

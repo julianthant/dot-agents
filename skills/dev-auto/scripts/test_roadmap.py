@@ -781,6 +781,44 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(roadmap.failed_job_log(self.poller, query),
                          {"data": expected, "ageSeconds": 5, "stale": False})
 
+    def test_failed_job_log_keeps_early_failure_context_and_dedupes_tail_overlap(self):
+        root = "repos/julianthant/hr-relay/actions"
+        jobs = {"total_count": 1, "jobs": [{"id": 42, "conclusion": "failure"}]}
+        self.replies[f"{root}/runs/7/attempts/1/jobs?per_page=100"] = R200.format(
+            tag="jobs", body=json.dumps(jobs))
+        lines = [f"Build output {i} {'x' * 100}" for i in range(400)]
+        lines[99] = "\x1b[31mFAIL\x1b[39m source-size-ceilings.test.ts"
+        lines[100] = "\x1b[31m\x1b[1mAssertionError\x1b[22m: source.ts is too large\x1b[39m"
+        lines[110] = "\x1b[32mExpected\x1b[39m at most 400 lines"
+        lines[120] = "source.ts \x1b[31mexceeds\x1b[39m the limit"
+        lines[130] = "\x1b[31mError\x1b[39m: architecture check failed"
+        lines[319] = "##[error]Architecture checks failed"
+        self.replies[f"{root}/jobs/42/logs"] = R200.format(tag="log", body="\n".join(lines))
+        rest = roadmap.RoadmapRest(clock=lambda: self.now, run=self.gh_api)
+        poller = github_poller.Poller(clock=lambda: self.now, rest=rest)
+        query = {"repo": "hr-relay", "id": "7", "attempt": "1"}
+
+        roadmap.failed_job_log(poller, query)
+        poller.poll_details()
+        roadmap.failed_job_log(poller, query)
+        poller.poll_details()
+
+        result = roadmap.failed_job_log(poller, query)
+        self.assertFalse(result["stale"])
+        self.assertEqual(result["data"][0]["tail"],
+                         lines[96:104] + lines[107:114] + lines[117:124] + lines[127:134] + lines[316:])
+
+    def test_failed_job_log_caps_early_context_and_restores_the_clipped_line(self):
+        path = "repos/julianthant/hr-relay/actions/jobs/42/logs"
+        early = [f"FAIL check {i}" for i in range(250)]
+        rest = roadmap.RoadmapRest(clock=lambda: self.now, run=self.gh_api)
+        for last in ("\x1b[31mError\x1b[39m: " + "x" * 24_000, "Detail: " + "x" * 24_000):
+            with self.subTest(prefix=last[:24]):
+                self.replies[path] = R200.format(tag="log", body="\n".join(early + [last, "Done"]))
+                status, _, body = rest.poll(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), early[-200:] + [last, "Done"])
+
     def test_failed_job_logs_flag_truncation_without_requesting_the_extra_tail(self):
         root = "repos/julianthant/hr-relay/actions"
         path = f"{root}/runs/7/attempts/1/jobs?per_page=100"

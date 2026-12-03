@@ -282,8 +282,8 @@ def github_state(source, **query):
     return data
 
 
-def snapshot(**query):
-    return github_state("issues", **query)
+def snapshot():
+    return github_state("issues")
 
 
 def refresh_snapshot(query=None):
@@ -718,7 +718,7 @@ def fill_tick(args, *, issues=None, heads=None, emit=log):
         return items
 
     if issues is None and getattr(args, "scheduled", False):
-        issues = tickets(rows=snapshot(wait_for_fresh=60)["open"])
+        issues = tickets(rows=github_state("issues", wait_for_fresh=60)["open"])
     everything = [dict(t) for t in (tickets() if issues is None else issues)]
     issues = mark_claimed([t for t in everything if t["repo"] == repo])
     cfg = fleet_seat.account_usage.load_config()

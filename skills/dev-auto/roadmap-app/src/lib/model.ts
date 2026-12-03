@@ -144,13 +144,12 @@ export function build(d: Data) {
   const inFlight = open.filter((i) => i.now).sort(urgent)
   const agents = d.agentIssues ?? []
   const workerRows = [...inFlight, ...agents.filter(running)].sort(urgent)
-  const recentDone = [...tickets, ...agents].filter(i => i.done && i.now?.status === 'Done')
   const sectionOf = (i: Issue) => {
     const ms = msOf(i)
     return ms === 'Windows fixes' || ms === 'Windows sign-off' ? 'Windows' : ms
   }
   const counted = [...tickets, ...agents]
-  const tableRows = [...workerRows, ...recentDone]
+  const tableRows = workerRows
   const extraMilestones = counted.map(sectionOf).filter((name): name is string => name !== null)
   const ticketSections = [...new Set([...DEFAULT_MS, ...extraMilestones]), null].map(name => {
     const list = counted.filter(i => sectionOf(i) === name)

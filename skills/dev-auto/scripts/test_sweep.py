@@ -2534,15 +2534,16 @@ class LeaseWatchAcceptance(TestCase):
         self.assertLess(calls.index(("orchestration", "worker-abandon")), calls.index(self.start))
         self.assertNotIn(("orchestration", "worker-stop"), calls)
 
-    def test_quiet_live_worker_gets_one_nudge_without_a_restart(self):
+    def test_quiet_live_worker_keeps_working_without_a_project_lease(self):
         f = self.fleet
+        del f.ticket["lease"]
         f.tick()
-        f.screen = ["different output, same expired Lease"]
+        f.screen = ["different output"]
         self.assertNotIn(self.start, f.tick(31))
-        self.assertEqual(f.sent(), [("dispatch:ctx_coder", "#553: still working?")])
+        self.assertIn(("terminal", "read"), [call[:2] for call in f.events])
+        self.assertFalse(f.sent())
         self.assertNotIn(self.start, f.tick(31))
-        self.assertEqual(f.cards[-1][0], "Needs you")
-        self.assertEqual(sum(subject.endswith("still working?") for _, subject in f.sent()), 0)
+        self.assertFalse(f.cards)
 
     def test_stopped_successor_at_same_head_is_parked_once(self):
         f = self.fleet
@@ -2556,9 +2557,9 @@ class LeaseWatchAcceptance(TestCase):
 
     def test_stopped_unreported_worker_is_restarted_from_coding(self):
         f = self.fleet
+        del f.ticket["lease"]
         f.status, f.state, f.liveness, f.failure = "failed", "stopped", "exited", "terminal closed"
-        self.assertNotIn(self.start, f.tick(30))
-        self.assertIn(self.start, f.tick(1))
+        self.assertIn(self.start, f.tick())
         self.assertIn("A new coding session is continuing after the previous session stopped.", f.steps)
         self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
 

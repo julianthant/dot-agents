@@ -966,12 +966,11 @@ class Roadmap(unittest.TestCase):
                 self.assertEqual([query for source, query in calls if source == "jobs"],
                                  [] if conclusion == "success" else [{"repo": repo, "id": 2, "attempt": 2}])
 
-    def test_ci_wait_renews_issue_lease_while_waiting(self):
+    def test_ci_wait_accepts_issue_without_renewing_a_lease(self):
         spec = spec_from_loader("ci_wait", SourceFileLoader("ci_wait", str(Path(sweep.__file__).with_name("ci-wait"))))
         client = module_from_spec(spec)
         spec.loader.exec_module(client)
         now = 0
-        renewals = []
         sha = "a" * 40
 
         def read(source, **query):
@@ -987,12 +986,11 @@ class Roadmap(unittest.TestCase):
 
         with (patch.object(client, "read", side_effect=read), patch.object(client, "sleep", sleep),
               patch.object(client, "monotonic", lambda: now),
-              patch.object(client, "lease_writer", return_value=lambda: renewals.append(now), create=True) as lease,
+              patch.object(client, "lease_writer", side_effect=AssertionError("Project heartbeat"), create=True) as lease,
               patch.object(sys, "argv", ["ci-wait", sha, "--repo", "dot-agents", "--issue", "66"]),
               redirect_stdout(StringIO()), redirect_stderr(StringIO())):
             self.assertEqual(client.main(), 0)
-        lease.assert_called_once_with("dot-agents", 66)
-        self.assertEqual(renewals, [0, 600, 1200])
+        lease.assert_not_called()
 
     def test_lease_writer_looks_up_the_repository_card_once(self):
         field = {"id": "f_lease", "dataType": "NUMBER"}

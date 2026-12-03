@@ -63,10 +63,10 @@ with TemporaryDirectory() as temp:
     starts = []
 
     def fake_orca(args, **kwargs):
-        if args[:3] == ("gh", "issue", "view"):
+        if args[:3] == ("gh", "api", "repos/julianthant/hr-relay/issues/42"):
             return subprocess.CompletedProcess(args, 0, "Tier: backend")
-        if args[:3] == ("gh", "api", "graphql"):
-            return subprocess.CompletedProcess(args, 0, '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}')
+        if args[0] == "gh":
+            return subprocess.CompletedProcess(args, 1, "", "API rate limit exceeded (GraphQL remaining: 0)")
         if tuple(args[1:3]) == ("orchestration", "worker-start"):
             env = kwargs.get("env")
             if env is None:
@@ -91,6 +91,7 @@ with TemporaryDirectory() as temp:
           patch.object(pick.account_usage, "load_config", side_effect=lambda: loader(config)),
           patch.object(pick.time, "time", side_effect=[10, 11, 12, 13]),
           patch.object(pick.subprocess, "run", side_effect=fake_orca),
+          patch("sweep.github_state", return_value={"open": []}),
           patch("sweep.project_meta", return_value={"id": "project"}),
           patch("sweep.ORCA", "orca"), patch.dict(os.environ, caller),
           redirect_stdout(io.StringIO()) as output):

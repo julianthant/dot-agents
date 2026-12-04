@@ -2661,6 +2661,14 @@ class WatchAcceptance(TestCase):
         self.assertEqual(json.loads(f.holds.read_text())["term_restart"]["account"], "x2")
         self.assertFalse(f.usage_handoff.called)
 
+    def test_reported_limit_without_an_alternative_account_needs_operator(self):
+        f = self.fleet
+        f.seats = ["jzaw"]
+        f.checkpoint_failure("Weekly usage limit reached.", report_path=None)
+        self.assertNotIn(self.start, f.tick())
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        self.assertIn("No other account", f.steps[-1])
+
     def test_other_reported_failure_surfaces_first_line_once_even_after_handoff_requested(self):
         f = self.fleet
         f.tick()
@@ -3933,6 +3941,15 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert json.loads(args.holds.read_text())["research-pane"]["account"] == "grok-seat"
 
 class TicketRulesAcceptance(TestCase):
+    def test_fill_distinguishes_a_live_claim_from_an_unattended_claim(self):
+        claimed = dict(ticket, claimed=True)
+        for changes, expected in (({}, "claimed"), ({"live": True}, "active work"),
+                                  ({"stage": "Needs you"}, "needs operator")):
+            with self.subTest(changes=changes):
+                [(_, account, reason)] = list(sweep.fill_plan([dict(claimed, **changes)], None))
+                self.assertIsNone(account)
+                self.assertEqual(reason, expected)
+
     def fill_with_shared_paths(self, tmp, *, rival_live=False, ceiling=True, inventory_delay=False):
         root = Path(tmp)
         args = SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json")

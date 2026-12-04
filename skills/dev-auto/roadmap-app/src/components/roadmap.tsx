@@ -89,9 +89,9 @@ function MiniRow({ m, i }: { m: Model; i: Issue }) {
 }
 
 // Popover body for a ticket or a feature: status, stage and who, waits on, unblocks, tickets, issue link.
-function Details({ m, i }: { m: Model; i: Issue }) {
+function Details({ m, i, slice }: { m: Model; i: Issue; slice?: { tickets: Issue[]; done: number } }) {
   const isFeat = i.kids > 0 || (!i.parent && i.type === 'Feature')
-  const fs = isFeat ? m.featureState(i) : null
+  const fs = isFeat ? m.featureState(i, slice?.tickets) : null
   const k = fs ? fs.kind : m.kind(i), parent = i.parent ? m.by.get(i.parent) : undefined
   const waits = fs ? fs.waits : i.blockers.map((n) => m.by.get(n)).filter((x): x is Issue => !!x)
   const frees = fs ? fs.frees : m.unblocks.get(i.n) ?? []
@@ -108,7 +108,7 @@ function Details({ m, i }: { m: Model; i: Issue }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={k} />
-        {fs && (i.kids > 0 ? <span className="text-xs text-muted-foreground">{i.kidsDone}/{i.kids} tickets done{fs.running ? ` · ${fs.running} in progress` : ''}</span> : <span className="text-xs text-muted-foreground">not ticketed yet</span>)}
+        {fs && (i.kids > 0 ? <span className="text-xs text-muted-foreground">{slice?.done ?? i.kidsDone}/{slice?.tickets.length ?? i.kids} tickets done{fs.running ? ` · ${fs.running} in progress` : ''}</span> : <span className="text-xs text-muted-foreground">not ticketed yet</span>)}
         {!fs && i.now && <span className="text-xs text-muted-foreground">{i.now.status} · updated {ago(i.updated)} ago</span>}
         {!fs && leaseTime && <span className="text-xs text-muted-foreground">Lease <time dateTime={leaseTime}>{ago(leaseTime)} ago</time></span>}
       </div>
@@ -314,29 +314,30 @@ export function MilestoneGates({ m, ms }: { m: Model; ms: Model['milestones'][nu
 
 const STATE_ORDER: Record<Kind, number> = { you: 0, run: 1, blk: 2, ready: 3 }
 // Every open feature of a milestone in one row design: what is moving first, then what is stuck, then what can start.
-export function FeatureList({ m, feats }: { m: Model; feats: Issue[] }) {
+type MsFeature = Model['milestones'][number]['features'][number]
+export function FeatureList({ m, feats }: { m: Model; feats: MsFeature[] }) {
   if (!feats.length) return <div className="text-xs text-faint">No open features</div>
-  const rows = feats.map((f) => ({ f, s: m.featureState(f) }))
-    .sort((a, b) => STATE_ORDER[a.s.kind] - STATE_ORDER[b.s.kind] || +(b.f.kids > 0) - +(a.f.kids > 0) || b.f.kidsDone / (b.f.kids || 1) - a.f.kidsDone / (a.f.kids || 1) || a.f.n - b.f.n)
+  const rows = feats.map((x) => ({ ...x, total: x.tickets.length, s: m.featureState(x.f, x.tickets) }))
+    .sort((a, b) => STATE_ORDER[a.s.kind] - STATE_ORDER[b.s.kind] || +(b.total > 0) - +(a.total > 0) || b.done / (b.total || 1) - a.done / (a.total || 1) || a.f.n - b.f.n)
   return (
     <ul className="-mx-1.5 grid">
-      {rows.map(({ f, s }) => (
+      {rows.map(({ f, s, tickets, total, done }) => (
         <li key={f.n}>
           <Popover>
             <PopoverTrigger asChild>
-              <button type="button" aria-label={`${f.t}, ${KIND_LABEL[s.kind]}, ${f.kids ? `${f.kidsDone} of ${f.kids} tickets done` : 'not ticketed yet'}`}
+              <button type="button" aria-label={`${f.t}, ${KIND_LABEL[s.kind]}, ${total ? `${done} of ${total} tickets done` : 'not ticketed yet'}`}
                 className="grid w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-md px-1.5 py-[5px] text-left hover:bg-accent/70 data-[state=open]:bg-accent">
                 <Mark kind={s.kind} />
                 <span className="truncate text-[13px] font-medium">{f.t}</span>
-                {f.kids > 0 ? (
+                {total > 0 ? (
                   <span className="flex items-center gap-2">
-                    <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * f.kidsDone) / f.kids}%` }} /></span>
-                    <span className="w-8 text-right text-xs text-muted-foreground"><b className="font-semibold text-foreground">{f.kidsDone}</b>/{f.kids}</span>
+                    <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * done) / total}%` }} /></span>
+                    <span className="w-8 text-right text-xs text-muted-foreground"><b className="font-semibold text-foreground">{done}</b>/{total}</span>
                   </span>
                 ) : <span className="rounded-[5px] border border-dashed border-faint/70 px-1.5 text-[11px] leading-[18px] whitespace-nowrap text-muted-foreground">not ticketed yet</span>}
               </button>
             </PopoverTrigger>
-            <PopoverContent align="start" collisionPadding={12} className={POP}><Details m={m} i={f} /></PopoverContent>
+            <PopoverContent align="start" collisionPadding={12} className={POP}><Details m={m} i={f} slice={{ tickets, done }} /></PopoverContent>
           </Popover>
         </li>
       ))}
@@ -344,8 +345,8 @@ export function FeatureList({ m, feats }: { m: Model; feats: Issue[] }) {
   )
 }
 // Status counts that head a feature list; the marks match the grid legend.
-export function FeatureCounts({ m, feats }: { m: Model; feats: Issue[] }) {
-  const n = (k: Kind) => feats.filter((f) => m.featureState(f).kind === k).length
+export function FeatureCounts({ m, feats }: { m: Model; feats: MsFeature[] }) {
+  const n = (k: Kind) => feats.filter((x) => m.featureState(x.f, x.tickets).kind === k).length
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
       {(['you', 'run', 'blk', 'ready'] as Kind[]).filter((k) => n(k)).map((k) => <span key={k} className="inline-flex items-center gap-1.5"><Mark kind={k} className="size-3" />{n(k)} {KIND_LABEL[k]}</span>)}

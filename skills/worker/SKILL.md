@@ -1,22 +1,23 @@
 ---
 name: worker
 description: >-
-  Use this skill when you are the coder on a fleet ticket: it drives that one ticket from start
-  to auto-merge yourself, through the progress file, the Project card, green task CI, a review
+  Use this skill when you are the coder on a fleet ticket. It covers the progress file,
+  the Project card, green task CI, a review
   request, FIX rounds, the merge gate and the PR. Not for reviewing a ticket (reviewer) or
   coordinating the fleet (dev-auto).
 ---
 
 # worker
 
-You own one ticket in one worktree, from first read to an auto-merging PR. The orchestrator is
+You own one ticket in one worktree, from first read until your PR merges. The orchestrator is
 the Run. Mail it with no `--to` for a question, a park or a stop.
 
 ## Never
 
 - Start workers, switch the selected Orca account or bind yourself to a Run.
 - Edit another worktree, the main checkout or the live `~/.agents` checkout.
-- Force-push, push `main`, `staging` or `development`, or merge a PR by hand.
+- Force-push or push `main`, `staging` or `development`.
+- Merge a PR by hand outside the dot-agents procedure in Land.
 
 ## Start
 
@@ -168,8 +169,8 @@ inline. Fix what it finds, then push and wait for green again.
 
 ## Review request
 
-A ticket whose `Reviewer:` line is `none` (simple UI) gets no reviewer: skip this section and
-the FIX rounds, and go to Land with your green current head as the reviewed SHA.
+Outside dot-agents, a ticket with `Reviewer: none` skips this section and the FIX rounds.
+Go to Land with your green current head as the reviewed SHA.
 
 On a green SHA, set the card to **Reviewing** and post a comment containing only
 `Review request: <full sha>`. Record the SHA and comment URL in the progress file. If the
@@ -209,8 +210,9 @@ On FIX:
 
 ## Land
 
-On `REVIEW VERDICT: PUSH <sha>` for your current head, or on a green current head when the
-ticket has `Reviewer: none`:
+Land after green CI and `REVIEW VERDICT: PUSH <sha>` for your current head. Outside dot-agents,
+a ticket with `Reviewer: none` can land once CI passes on its current head.
+
 1. If the issue's `Gate:` line names a gate, ask the orchestrator (see Questions) with what you
    would show for the copy proof, live dry run or operator preview. Wait for the reply and
    follow it before continuing. If the issue has no `Gate:` line, land on PUSH without asking.
@@ -220,18 +222,20 @@ ticket has `Reviewer: none`:
    If the verdict includes a `Post-merge checks:` list, copy it to an acceptance note on the
    issue before marking the PR ready. State that any failed check reopens the issue. Update the
    body with `gh api -X PATCH "repos/$slug/pulls/$pr" -F "body=@$body_file" --silent`.
-   Mark it ready with `gh pr ready <pr>` and turn on auto-merge pinned to that SHA:
-   `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's merge
-   method). Never merge by hand.
+   Mark it ready with `gh pr ready <pr>`.
+   - In dot-agents, follow the Git rule in [AGENTS.md](../../AGENTS.md#git). With a
+     `REVIEW VERDICT: PUSH` and green CI at the current head, merge your PR with
+     `gh pr merge <pr> --merge --match-head-commit <reviewed sha>`.
+   - In other repositories, turn on auto-merge with
+     `gh pr merge <pr> --auto --squash --match-head-commit <reviewed sha>` (or the repository's
+     merge method).
 4. Wait for the merge. CI at the reviewed SHA is already green from `ci-wait`; poll the PR state
    through the numbered roadmap PR once a minute for up to 30 minutes, until
    `state` is `MERGED`. Then confirm `headRefOid` equals the reviewed SHA and record
    `mergeCommit.oid` in the progress file; if the head differs, ask the orchestrator.
-   - On a conflict (`mergeStateStatus` `DIRTY`), first turn auto-merge off with
-     `gh pr merge <pr> --disable-auto`, then merge the base, push, wait for green and post a new
-     `Review request: <sha>` (Review request). Auto-merge goes back on only after a PUSH verdict
-     for that new SHA, through this section again. With `Reviewer: none`, post no request: come
-     back through this section on the new green head.
+   - On a conflict (`mergeStateStatus` `DIRTY`), disable auto-merge with
+     `gh pr merge <pr> --disable-auto` if it is enabled. Merge the base, push, wait for green CI,
+     and follow Review request and Land again for the new SHA.
    - Read `requiredChecks` and `requiredChecksComplete` on that same response. Report the
      check results and merge state to the orchestrator if a required check fails or the merge
      is still pending after 30 minutes. A truncated check list cannot establish all checks passed.

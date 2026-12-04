@@ -94,7 +94,12 @@ export function build(d: Data) {
   const msNames = [...new Set([...(d.milestones?.length ? d.milestones : DEFAULT_MS), ...items.filter((i) => i.open).map(msOf).filter((m): m is string => !!m)])]
   const milestones = msNames.map((name) => {
     const list = items.filter((i) => msOf(i) === name)
-    const feats = features.filter((f) => f.open && msOf(f) === name)
+    // A feature row counts only its tickets in this milestone; a ticketed feature shows on each card it has open tickets on.
+    const feats = features.flatMap((f) => {
+      if (f.kids === 0) return f.open && msOf(f) === name ? [{ f, tickets: [] as Issue[], done: 0 }] : []
+      const tickets = (kids.get(f.n) ?? []).filter((k) => msOf(k) === name && (k.open || k.done))
+      return f.open && tickets.some((k) => k.open) ? [{ f, tickets, done: tickets.filter((k) => k.done).length }] : []
+    })
     const gate = new Map<number, Issue>() // open blockers that live outside this milestone
     for (const i of list) if (i.open) for (const b of i.blockers) {
       const bi = by.get(b); if (!bi) continue
@@ -127,14 +132,14 @@ export function build(d: Data) {
   const maxWave = Math.max(1, ...gridRows.flatMap((r) => [...r.cells.keys()]))
 
   // A feature's state rolls up its open tickets: needs you > in progress > ready > blocked. Waits lists blockers outside the feature.
-  const featureState = (f: Issue): { kind: Kind; running: number; waits: Issue[]; frees: Issue[]; tickets: Issue[] } => {
-    const ks = (kids.get(f.n) ?? []).filter((k) => k.open)
+  const featureState = (f: Issue, slice?: Issue[]): { kind: Kind; running: number; waits: Issue[]; frees: Issue[]; tickets: Issue[] } => {
+    const tickets = slice ?? kids.get(f.n) ?? []
+    const ks = tickets.filter((k) => k.open)
     const src = f.kids === 0 ? [f] : ks
     const own = new Set(ks.map((k) => k.n))
     const waits = [...new Set(src.flatMap((k) => k.blockers))].filter((n) => !own.has(n)).map((n) => by.get(n)).filter((x): x is Issue => !!x?.open)
     const kinds = src.map(kind)
     const k: Kind = kinds.includes('you') ? 'you' : kinds.includes('run') ? 'run' : kinds.includes('ready') || !kinds.length ? 'ready' : 'blk'
-    const tickets = kids.get(f.n) ?? []
     const frees = [...new Map([f, ...tickets].flatMap((x) => unblocks.get(x.n) ?? []).filter((x) => !own.has(x.n)).map((x) => [x.n, x])).values()]
     return { kind: k, running: kinds.filter((x) => x === 'run' || x === 'you').length, waits, frees, tickets }
   }

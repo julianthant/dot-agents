@@ -39,6 +39,8 @@ operator's chat overrides both.
   conditions. Stage exact paths, commit by logical step and preserve peers' work.
 - Push only with explicit instruction, except your own `task/**` branch, which you push so CI runs.
   Never force-push published history; never push `main` or `staging`.
+- In dot-agents, merge your own PR with `gh pr merge --merge` after a `REVIEW VERDICT: PUSH`
+  for the current PR head and green CI at that same SHA. Auto-merge is unavailable in dot-agents.
 
 ## Testing
 

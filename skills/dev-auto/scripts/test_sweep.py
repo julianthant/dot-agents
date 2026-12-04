@@ -2015,7 +2015,7 @@ class Fleet:
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
-                raise sweep.OrcaError("timed out")
+                raise sweep.OrcaError("{'code': 'runtime_unavailable', 'message': 'stop reply lost'}")
             return {"dispatchId": self.dispatch, "state": "abandoned" if verb[1] == "worker-abandon" else "stopped",
                     "alreadySettled": False, "stale": False,
                     "processAction": "none" if verb[1] == "worker-abandon" else "closed_agent_terminal"}
@@ -2462,8 +2462,11 @@ for restore_fails in (False, True):
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.stop_lost = True
-    with check.assertRaises(sweep.OrcaError):
-        f.tick()
+    with patch.object(sweep.time, "sleep") as wait:
+        with check.assertRaises(sweep.OrcaError):
+            f.tick()
+        wait.assert_not_called()
+    assert sum(e[:2] == ("orchestration", "worker-stop") for e in f.events) == 1
     assert f.active == "coord" and not (f.tmp / "seat-local.lock").read_text()
     calls = f.tick(1)
     selects = [e[-1] for e in f.events if e[:2] == ACCOUNT_SELECT]

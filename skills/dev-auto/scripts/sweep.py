@@ -188,7 +188,8 @@ def command(*args, update_snapshot=True):
                     failure = OrcaError(f"inspect Orca request {request_id}")
                     failure.request_id = request_id
                     raise failure
-        raise OrcaError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()[:500]}")
+        subcommand = " ".join(args[:3] if args[1] == "orchestration" else args[:2])
+        raise OrcaError(f"{subcommand} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result.stdout
 
 
@@ -976,34 +977,34 @@ def require_pane_less(run):
         raise OrcaError("an explicit supervisor anchor and Run are for a pane-less invocation only")
 
 
-def run_coordinator(run_id):
-    run = runtime("orchestration", "run-show", "--id", run_id, "--full")["run"]
+def run_coordinator(run_id, *, read=None):
+    run = (read or runtime)("orchestration", "run-show", "--id", run_id, "--full")["run"]
     if run["id"] != run_id:
         raise OrcaError("supervisor recovery returned a different Run")
     return run["coordinator_handle"]
 
 
-def supervisor_terminals():
-    listing = runtime("terminal", "list", "--limit", "10000")
+def supervisor_terminals(*, read=None):
+    listing = (read or runtime)("terminal", "list", "--limit", "10000")
     if listing["truncated"]:
         raise OrcaError("incomplete Orca terminal inventory for supervisor recovery")
     return {t["handle"] for t in listing["terminals"]}
 
 
-def supervisor(args):
+def supervisor(args, *, read=None):
     if args.anchor or args.run:
         require_pane_less(args.run)
         if not args.anchor:
             raise OrcaError("an explicit supervisor anchor and Run are for a pane-less invocation only")
-        owner = run_coordinator(args.run)
+        owner = run_coordinator(args.run, read=read)
         if owner != args.anchor:
-            if not getattr(args, "scheduled", False) or owner not in supervisor_terminals():
+            if not getattr(args, "scheduled", False) or owner not in supervisor_terminals(read=read):
                 raise OrcaError("supervisor anchor is not bound to the configured Run")
             args.anchor = owner
         return ["--from", args.anchor, "--run", args.run], args.run
     if not os.environ.get("ORCA_TERMINAL_HANDLE"):
         raise OrcaError("launch from the coordinating Run, or configure its launchd anchor and Run")
-    current = runtime("orchestration", "run-current")
+    current = (read or runtime)("orchestration", "run-current")
     if not current.get("runId"):
         raise OrcaError("launch requires a coordinating Run")
     return [], current["runId"]
@@ -2548,7 +2549,7 @@ def watch_tick(args, db):
 
 
 def watch_pass(args, db, actions, errors, reads):
-    actor, run = supervisor(args)
+    actor, run = supervisor(args, read=watch_runtime)
     now = time.time()
     hosts = {path.stem.removeprefix("seat-") for path in fleet_seat.STATE.glob("seat-*.lock")}
     for host in ("local", *sorted(hosts - {"local"})):
@@ -3233,7 +3234,8 @@ def watch_pass(args, db, actions, errors, reads):
         return row and dict(account=row["id"], label=row["label"], agent=route[0], model=route[1], effort=route[2],
                             host=host, at=int(now))
 
-    hosts.update(row.get("host", "local") for row in cfg["account"])
+    hosts.update(cfg.get("hosts", {}))
+    hosts.update(row.get("host", "local") for row in cfg.get("account", ()))
     roster = []
     for w in watch_inventory(run, getattr(args, "workers", None), hosts, actions, errors):
         if w["runId"] != run:

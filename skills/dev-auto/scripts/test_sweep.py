@@ -2777,7 +2777,8 @@ class WatchAcceptance(TestCase):
         self.assertFalse(f.sent())
         actions = json.loads(f.lines[0].split(None, 1)[1])
         self.assertIsInstance(actions, list)
-        self.assertIn({"issue": 553, "dispatch": f.dispatch, "screen unavailable": "screen read failed"}, actions)
+        self.assertIn({"issue": 553, "dispatch": f.dispatch,
+                       "screen unavailable": "local terminal read: screen read failed"}, actions)
 
     def test_needs_you_parks_preclaim_brief_without_reading_or_restarting_worker(self):
         f = self.fleet

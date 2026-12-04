@@ -2658,6 +2658,7 @@ class WatchAcceptance(TestCase):
         self.assertIn(self.start, f.tick())
         self.assertTrue(f.started_retry)
         self.assertIn(".work/progress-553.md", f.notes[0])
+        self.assertIn("reported a context handoff", f.notes[0])
         self.assertEqual(json.loads(f.holds.read_text())["term_restart"]["account"], "x2")
         self.assertFalse(f.usage_handoff.called)
 

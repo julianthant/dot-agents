@@ -2769,7 +2769,7 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, None)
                 actions.append({"issue": number, "dispatch": dispatch, "superseded by": successor})
                 return
-        usage = not crash and why != CHECKPOINT_HANDOFF
+        usage = not crash and why.startswith(("usage limit (", "handed off at a usage limit ("))
 
         def restart_evidence():
             fresh = current_watch(w, show, ticket)
@@ -3358,7 +3358,7 @@ def watch_pass(args, db, actions, errors, reads):
                     continue
                 if checkpoint or inferred_handoff or (reported and state.get("handoff")) or ticket["stage"] == "Handed off":
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
-                    why = CHECKPOINT_HANDOFF
+                    why = "reported a context handoff" if inferred_handoff else CHECKPOINT_HANDOFF
                     # This pending reason was saved after rechecking the live screen.
                     if pending and pending["why"].startswith("usage limit ("):
                         why = pending["why"]

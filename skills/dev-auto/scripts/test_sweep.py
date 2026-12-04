@@ -1862,6 +1862,7 @@ class Fleet:
         self.fresh_spec = None
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw",
                            stage="Coding")
+        self.other_tickets = []
         self.title = "#553 coder"
         self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
                           request="00000553-0000-4000-8000-000000000000")
@@ -2132,7 +2133,9 @@ class Fleet:
         out = io.StringIO()
         with patch.object(sweep, "supervisor", return_value=([], "run")), patch.object(sweep, "runtime", self.orca), \
                 patch.object(sweep, "command", self.git), \
-                patch.object(sweep, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(sweep, "review_card", record), \
+                patch.object(sweep, "tickets", side_effect=self.tickets_error,
+                             return_value=self.other_tickets if self.closed else [self.ticket, *self.other_tickets]), \
+                patch.object(sweep, "review_card", record), \
                 patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", side_effect=getattr(self, "due", None), return_value=[]), \
                 patch.object(pick, "read_claim", side_effect=lambda git, issue, remote: self.claim if issue == 553 else None), \
                 patch.object(pick, "live_handles", return_value=getattr(
@@ -2155,6 +2158,72 @@ class Fleet:
     def sent(self):
         return [(e[e.index("--to") + 1], e[e.index("--subject") + 1]) for e in self.events
                 if e[:2] == ("orchestration", "send") and e[e.index("--to") + 1] != "dispatch:ctx_restart"]
+
+
+# A failed read for the first worker must neither consume the tick nor skip the second worker.
+for persistent in (False, True):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+        f.add_replacement("#552 coder", worktree="repo::/other", spec="/goal Implement julianthant/hr-relay#552.")
+        f.other_tickets.append(dict(f.ticket, number=552, item="other-card"))
+        fleet_orca, attempts = f.orca, []
+
+        def flaky_worker(*args):
+            if args[:4] == ("orchestration", "worker-show", "--dispatch", "ctx_manual"):
+                attempts.append(args)
+                if persistent or len(attempts) == 1:
+                    raise sweep.OrcaError("{'code': 'runtime_unavailable', 'message': 'Orca closed the connection before responding'}")
+            if args[:4] == ("worktree", "show", "--worktree", "id:repo::/other"):
+                return {"worktree": {"id": "repo::/other", "path": str(f.tmp), "branch": "task/test/other"}}
+            return fleet_orca(*args)
+
+        f.orca = flaky_worker
+        with patch.object(sweep.time, "sleep") as wait:
+            if persistent:
+                with check.assertRaisesRegex(sweep.OrcaError, "1 watch error"):
+                    f.tick()
+            else:
+                f.tick()
+            wait.assert_called_once()
+        assert len(attempts) == 2
+        assert f.dispatch == "ctx_restart"
+        events = json.loads(f.lines[0].split(None, 1)[1])
+        errors = [event for event in events if "error" in event]
+        if persistent:
+            assert len(errors) == 1
+            assert errors[0]["dispatch"] == "ctx_manual"
+            assert "worker-show" in errors[0]["error"] and "runtime_unavailable" in errors[0]["error"]
+        else:
+            assert not errors
+
+
+# The local roster remains usable when the combined inventory and a peer's read both fail.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    f.cfg = {"account": [{"id": "jzaw"}, {"id": "x2"}, {"id": "peer-seat", "host": "peer"}]}
+    fleet_orca, inventory_attempts = f.orca, []
+
+    def flaky_inventory(*args):
+        if args[:2] == ("orchestration", "worker-list"):
+            if "--include-remote" in args:
+                inventory_attempts.append("combined")
+            elif "--on" in args and args[args.index("--on") + 1] == "peer":
+                inventory_attempts.append("peer")
+            else:
+                return fleet_orca(*args)
+            raise sweep.OrcaError("{'code': 'runtime_unavailable', 'message': 'Orca closed the connection before responding'}")
+        return fleet_orca(*args)
+
+    f.orca = flaky_inventory
+    with patch.object(sweep.time, "sleep") as wait:
+        with check.assertRaisesRegex(sweep.OrcaError, "1 watch error"):
+            f.tick()
+        assert wait.call_count == 2
+    assert inventory_attempts == ["combined", "combined", "peer", "peer"]
+    assert f.dispatch == "ctx_restart"
+    errors = [event for event in json.loads(f.lines[0].split(None, 1)[1]) if "error" in event]
+    assert len(errors) == 1 and errors[0]["host"] == "peer"
+    assert "worker-list" in errors[0]["error"] and "runtime_unavailable" in errors[0]["error"]
 
 
 for bad_claim in ("provisional", "wrong final line", "wrong SHA"):

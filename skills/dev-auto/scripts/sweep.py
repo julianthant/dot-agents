@@ -501,7 +501,6 @@ def fill_plan(tickets, seat, issue=None):
         reason = next((reason for condition, reason in (
             (t["later"] or t.get("stage") == "Needs you", "needs operator"),
             (t["blocked"], f"blocked by {blockers}" if blockers else "has subtasks"),
-            (t.get("live"), "active work"),
             (t.get("claimed"), "claimed"),
             (t["assigned"] or t["busy"] or t["status"] == "In Progress", "active work"),
             (not t["route"], "needs operator (missing coder route)"),

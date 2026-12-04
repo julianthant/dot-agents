@@ -3941,15 +3941,6 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     assert json.loads(args.holds.read_text())["research-pane"]["account"] == "grok-seat"
 
 class TicketRulesAcceptance(TestCase):
-    def test_fill_distinguishes_a_live_claim_from_an_unattended_claim(self):
-        claimed = dict(ticket, claimed=True)
-        for changes, expected in (({}, "claimed"), ({"live": True}, "active work"),
-                                  ({"stage": "Needs you"}, "needs operator")):
-            with self.subTest(changes=changes):
-                [(_, account, reason)] = list(sweep.fill_plan([dict(claimed, **changes)], None))
-                self.assertIsNone(account)
-                self.assertEqual(reason, expected)
-
     def fill_with_shared_paths(self, tmp, *, rival_live=False, ceiling=True, inventory_delay=False):
         root = Path(tmp)
         args = SimpleNamespace(repo_path=root, dry_run=False, issue=None, holds=root / "holds.json")

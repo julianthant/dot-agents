@@ -1554,6 +1554,9 @@ def review_route(body):
 CHECKPOINT_HANDOFF = "handed off with a checkpoint"
 USAGE_REPORT = re.compile(r"\b(?:(?:usage|rate|5[- ]?hour|5h|weekly|session)\s+limit|quota (?:exhausted|exceeded))\b",
                           re.IGNORECASE)
+CONTEXT_HANDOFF_REPORT = re.compile(
+    r"\bcontext(?:[-\s]+(?:limit|handoff)|\s+(?:window|budget)(?:\s+is)?\s+(?:full|exhausted))\b",
+    re.IGNORECASE)
 
 
 def review_ci(ticket, sha):
@@ -1706,7 +1709,7 @@ def find_review_coder(run, ticket, tasks, workers):
             continue
         task = by_task.get(worker["taskId"], {})
         role = task_role(task)
-        if role == "reviewer":
+        if role in ("reviewer", "research"):
             continue
         dispatch, host = worker["dispatchId"], worker_host(worker)
         tree_id = worker_worktree(worker)
@@ -1750,7 +1753,7 @@ def find_review_coder(run, ticket, tasks, workers):
                 prior_number, prior_repo = task_identity(task)
                 if number in (None, prior_number) and prior_number is not None:
                     number, repo = prior_number, prior_repo
-        if role == "reviewer":
+        if role in ("reviewer", "research"):
             continue
         if tree is None:
             if number is None:
@@ -2374,7 +2377,7 @@ def task_role(task):
     if spec.startswith("/goal Implement "):
         return "coder"
     # Follow-up titles are message subjects. Only fleet title formats attest a role.
-    if role := re.match(r"^#\d+ (coder|reviewer)(?: |$)", title, re.I):
+    if role := re.match(r"^#\d+ (coder|reviewer|research)(?: |$)", title, re.I):
         return role[1].lower()
     return "reviewer" if re.match(rf"^review {OWNER}/[\w-]+#\d+\b", title, re.I) else None
 
@@ -2810,7 +2813,7 @@ def watch_pass(args, db, actions, errors, reads):
             return coder
         raise OrcaError(f"no agent, model and effort recorded for Dispatch {show['dispatch']['id']} or its originals")
 
-    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False):
+    def restart(w, show, state, why, crash, task, ticket, role, *, fresh_handoff=False, rotate_account=False):
         dispatch, terminal, task_id = w["dispatchId"], w["agentTerminalHandle"], show["dispatch"]["taskId"]
         host = worker_host(w)
         number = ticket["number"]
@@ -2832,7 +2835,7 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, None)
                 actions.append({"issue": number, "dispatch": dispatch, "superseded by": successor})
                 return
-        usage = not crash and why != CHECKPOINT_HANDOFF
+        usage = not crash and why.startswith(("usage limit (", "handed off at a usage limit ("))
 
         def restart_evidence():
             fresh = current_watch(w, show, ticket)
@@ -2850,14 +2853,21 @@ def watch_pass(args, db, actions, errors, reads):
             return fresh
 
         restart_evidence()
-        if usage and state.get("account") and state.get("usage_handoff") != dispatch:
-            fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
-            state["usage_handoff"] = dispatch
-            save(terminal, state)
         if replacement := replacement_for(w, show, number, repo, fresh_handoff, role):
             save(terminal, None)
             actions.append({"issue": number, "dispatch": dispatch, "replaced by": replacement})
             return
+        if rotate_account and not state.get("account"):
+            if source := card_hold(ticket, show, host, role):
+                state["account"] = source["account"]
+            else:
+                stage(ticket, "Needs you", step="Identify the previous account before restarting the worker.")
+                actions.append({"issue": number, "dispatch": dispatch, "reported": "restart account unknown"})
+                return
+        if usage and state.get("account") and state.get("usage_handoff") != dispatch:
+            fleet_seat.record_usage_handoff(cfg, host, state["account"], now, why)
+            state["usage_handoff"] = dispatch
+            save(terminal, state)
         report = failure_of(show)
         if usage and not state.get("account") and show["dispatch"]["status"] == "dispatched":
             if state.get("escalated") != "account":
@@ -2869,12 +2879,14 @@ def watch_pass(args, db, actions, errors, reads):
             return
         worktree = show["worker"]["worktreeId"]
         tree = watch_rpc(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
-        branch = tree["branch"].removeprefix("refs/heads/")
-        if tree["id"] != worktree or (ticket.get("branch") and ticket["branch"] != branch):
+        branch = (tree["branch"] or "").removeprefix("refs/heads/")
+        if (tree["id"] != worktree or (not branch and role != "research")
+                or (ticket.get("branch") and ticket["branch"] != branch)):
             raise OrcaError("worker worktree or branch changed")
         if checkout_name(host, Path(tree["path"])) != ticket["repo"]:
             raise OrcaError("Task repository conflicts with the worker checkout")
-        git = ("git", "-C", tree["path"], "rev-parse", "--verify", "refs/heads/" + branch)
+        ref = "refs/heads/" + branch if branch else "HEAD"
+        git = ("git", "-C", tree["path"], "rev-parse", "--verify", ref)
         head = (command(*git) if host == "local" else
                 fleet_seat.account_usage.remote_output(host, Path(tree["path"]), git)).strip()
         if not github_poller.SHA.fullmatch(head):
@@ -2911,16 +2923,16 @@ def watch_pass(args, db, actions, errors, reads):
         candidates = (route,)
         coder_models = []
         allow_named = False
-        if role == "reviewer":
+        if role == "reviewer" and not rotate_account:
             named = review_route(body) if re.search(r"(?i)\bReviewer:", body) else None
             if named and (usage or named[:3] == route[:3]):
                 route = named
             coder_models = coder_models_for_review(db, ticket)
             candidates, allow_named = review_seat(ticket, route, coder_models)
-        else:
+        elif not rotate_account:
             route = tuple(ticket.get("route") or route)
             candidates = fleet_seat.routes_for(role, route, section(body, "Tier"))
-        source = state.get("account") if usage and current_route[0] != "grok" else None
+        source = state.get("account") if rotate_account or (usage and current_route[0] != "grok") else None
         seats = dict(cfg, account=[r for r in cfg["account"] if r["id"] != source])
         note = (f"You replace Dispatch {dispatch}, which stopped: {why}."
                 + (f" Its handoff: {report['reportPath']}." if isinstance(report, dict) and report.get("reportPath") else "")
@@ -3015,11 +3027,14 @@ def watch_pass(args, db, actions, errors, reads):
                                    holds_path=holds_path, before_start=prepare, candidates=candidates,
                                    coder_models=coder_models, allow_named=allow_named,
                                    task_spec=task.get("spec"),
-                                   prefer=(current_route, state["account"]) if state.get("account") and not usage else None,
+                                   prefer=(current_route, state["account"]) if state.get("account") and not (usage or rotate_account) else None,
                                    worker_args=(*actor, *start_args, "--worktree", "id:" + worktree))
         except fleet_seat.NoSeat as e:
             actions.append({"issue": number, "dispatch": dispatch, "waiting for seat": e.reasons})
-            if usage:
+            if rotate_account:
+                restart_evidence()
+                stage(ticket, "Needs you", step="No other account is available on the worker's route.")
+            elif usage:
                 restart_evidence()
                 seat_wait(ticket, role, e.reasons, lambda: (actor, run), now)
             return
@@ -3120,7 +3135,7 @@ def watch_pass(args, db, actions, errors, reads):
         if "note" in row and role == "coder" and fleet_seat.last_spec_line(p["note"]).startswith("Claim: "):
             row["note"]["claim_issue"] = number
         if ticket:
-            activity = "review" if role == "reviewer" else "coding"
+            activity = {"reviewer": "review", "research": "research"}.get(role, "coding")
             row["card"] = {"number": number, "stage": phase(ticket, state, role),
                            "agent": card_agent(ticket["agent"], role == "reviewer", p["label"], route if p.get("fallback") else None),
                            "step": (phase(ticket, state, role) == "CI running" and held(ticket, state))
@@ -3284,7 +3299,6 @@ def watch_pass(args, db, actions, errors, reads):
             errors.append({"terminal": terminal, "error": str(e)})
 
     seen_terminals, seen_tasks = set(), set()
-    research = research_root()
     candidates = []
     live_reads = {}
     for w in roster:
@@ -3322,7 +3336,7 @@ def watch_pass(args, db, actions, errors, reads):
             if repo and state:
                 save(terminal, None)
             continue
-        if not ticket.get("item") or ticket.get("research"):
+        if not ticket.get("item"):
             continue
         if not (ticket["stage"] in ACTIVE or ticket["stage"] in ("Merging", "Needs you")):
             continue
@@ -3362,8 +3376,6 @@ def watch_pass(args, db, actions, errors, reads):
                 state = json.loads(saved.get(terminal) or "{}")
                 unwatched = not state
             worktree = (show.get("worker") or {}).get("worktreeId") or ""
-            if Path(worktree.partition("::")[2]).parent == research:
-                continue
             if not dispatch_tree(w, worktree or worker_worktree(w), number, ticket.get("issue_repo", "hr-relay")):
                 if not unwatched:
                     save(terminal, None)
@@ -3403,18 +3415,30 @@ def watch_pass(args, db, actions, errors, reads):
             if pending and pending.get("starting"):
                 continue  # The pending start was checked before processing the inventory.
             if not live:
-                checkpoint = reported and report.get("outcome") == "failed" and report.get("reportPath")
-                if (reported and (state.get("handoff") or checkpoint)) or ticket["stage"] == "Handed off":
-                    detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
-                    limit = USAGE_REPORT.search(detail)
+                failed_report = reported and report.get("outcome") == "failed"
+                detail = " ".join(report.get(key) or "" for key in ("subject", "body")) if reported else ""
+                limit = USAGE_REPORT.search(detail)
+                checkpoint = failed_report and report.get("reportPath")
+                inferred_handoff = bool(failed_report and not checkpoint and (limit or CONTEXT_HANDOFF_REPORT.search(detail)))
+                if failed_report and not (checkpoint or inferred_handoff):
+                    current_watch(w, show, ticket, "reporting worker failure")
+                    if not live_successor(dispatch, host) and not replacement_for(w, show, number, repo, unwatched, role):
+                        message = (report.get("body") or "").strip() or (report.get("subject") or "").strip()
+                        step = message.splitlines()[0] if message else "The worker reported failure."
+                        stage(ticket, "Needs you", step=step)
+                        actions.append({"issue": number, "dispatch": dispatch, "reported": "worker failure"})
+                    save(terminal, None)
+                    continue
+                if checkpoint or inferred_handoff or (reported and state.get("handoff")) or ticket["stage"] == "Handed off":
                     reason = state.get("handoff_reason") or (limit[0] if limit else None)
-                    why = CHECKPOINT_HANDOFF
+                    why = "reported a context handoff" if inferred_handoff else CHECKPOINT_HANDOFF
                     # This pending reason was saved after rechecking the live screen.
                     if pending and pending["why"].startswith("usage limit ("):
                         why = pending["why"]
                     elif state.get("handoff") or limit:
                         why = f"handed off at a usage limit ({reason or 'window unknown'})"
-                    restart(w, show, state, why, False, task, ticket, role, fresh_handoff=unwatched)
+                    restart(w, show, state, why, False, task, ticket, role,
+                            fresh_handoff=unwatched, rotate_account=inferred_handoff)
                     continue
                 if w["dispatchStatus"] != "failed" or reported:
                     save(terminal, None)

@@ -1869,6 +1869,7 @@ class Fleet:
         self.claim_line = pick.claim_line("hr-relay", 553, self.claim["sha"])
         self.spec = f"/goal Implement julianthant/hr-relay#553 and report a green SHA.\n{self.claim_line}"
         self.worktree = "repo::/wt"
+        self.branch = "task/test/work"
         self.notes = []
         self.followups = []  # Tasks Orca created for mail to a settled Dispatch
         self.note_lost = False  # the send to the replacement applies, but its reply is lost
@@ -1951,8 +1952,8 @@ class Fleet:
             return {"workers": [*fresh, *follow, *before, *peers, *olds, retried, *replaced, *remote],
                     "page": {"hasMore": False, "nextCursor": None}}
         if verb == ("worktree", "show"):
-            assert args[2:] == ("--worktree", "id:repo::/wt"), args
-            return {"worktree": {"id": "repo::/wt", "path": str(self.tmp), "branch": "task/test/work"}}
+            assert args[2:] == ("--worktree", "id:" + self.worktree), args
+            return {"worktree": {"id": self.worktree, "path": str(self.tmp), "branch": self.branch}}
         if verb == ("orchestration", "dispatch-show") and args[3] == "task_follow":
             current = "ctx_follow_retry" if self.follow_retried else "ctx_follow"
             return {"dispatch": {"id": current, "status": self.follow_status, "task_id": "task_follow",
@@ -2046,7 +2047,7 @@ class Fleet:
                 assert ("--retry-of" not in args) if self.task_status == "ready" else args[args.index("--retry-of") + 1] == self.dispatch
                 assert "--task-title" not in args and self.status == "failed", args
             self.started_retry = "--retry-of" in args
-            assert args[args.index("--worktree") + 1] == "id:repo::/wt"
+            assert args[args.index("--worktree") + 1] == "id:" + self.worktree
             self.dispatch, self.terminal = self.next_start
             self.status, self.state, self.liveness, self.failure = "dispatched", "ready", "live", None
             self.screen = CLAUDE_WORKING
@@ -2082,10 +2083,10 @@ class Fleet:
                                 status="dispatched" if live else "completed", liveness="live" if live else "exited",
                                 screen=screen, follow_of=follow_of, task_listed=task_listed)
 
-    def checkpoint_failure(self, body="", *, subject=""):
+    def checkpoint_failure(self, body="", *, subject="", report_path="/wt/.handoff-553.md"):
         self.status, self.state, self.liveness = "failed", "failed", "exited"
         self.failure = json.dumps({"provenance": "worker_report", "outcome": "failed",
-                                   "reportPath": "/wt/.handoff-553.md", "subject": subject, "body": body})
+                                   "reportPath": report_path, "subject": subject, "body": body})
 
     def follow_worker(self, dispatch):
         """Orca's worker record for a follow-up, omitted while it has none."""
@@ -2102,7 +2103,8 @@ class Fleet:
             return "1" if any(note.splitlines()[-1] in args[-1] for note in self.comments) else ""
         if args[-3:] == ("remote", "get-url", "origin"):
             return "https://github.com/julianthant/hr-relay.git\n"
-        assert args == ("git", "-C", str(self.tmp), "rev-parse", "--verify", "refs/heads/task/test/work"), args
+        ref = "refs/heads/" + self.branch if self.branch else "HEAD"
+        assert args == ("git", "-C", str(self.tmp), "rev-parse", "--verify", ref), args
         return self.head + "\n"
 
     def tick(self, minutes=0):
@@ -2722,6 +2724,69 @@ class WatchAcceptance(TestCase):
         self.assertIn(self.start, f.tick())
         self.assertIn("A new coding session is continuing after the previous session stopped.", f.steps)
         self.assertNotIn(("terminal", "read"), [event[:2] for event in f.events])
+
+    def test_reported_usage_limit_without_checkpoint_restarts_on_another_account(self):
+        f = self.fleet
+        f.checkpoint_failure("Weekly usage limit reached.", report_path=None)
+        self.assertIn(self.start, f.tick())
+        self.assertTrue(f.started_retry)
+        self.assertIn(".work/progress-553.md", f.notes[0])
+        hold = json.loads(f.holds.read_text())["term_restart"]
+        self.assertEqual((hold["agent"], hold["model"], hold["effort"], hold["account"]),
+                         (f.agent, f.model, f.effort, "x2"))
+
+    def test_reported_context_handoff_without_checkpoint_restarts_on_another_account(self):
+        f = self.fleet
+        f.checkpoint_failure("I reached the context limit and handed off.", report_path=None)
+        self.assertIn(self.start, f.tick())
+        self.assertTrue(f.started_retry)
+        self.assertIn(".work/progress-553.md", f.notes[0])
+        self.assertIn("reported a context handoff", f.notes[0])
+        self.assertEqual(json.loads(f.holds.read_text())["term_restart"]["account"], "x2")
+        self.assertFalse(f.usage_handoff.called)
+
+    def test_reported_limit_without_an_alternative_account_needs_operator(self):
+        f = self.fleet
+        f.seats = ["jzaw"]
+        f.checkpoint_failure("Weekly usage limit reached.", report_path=None)
+        self.assertNotIn(self.start, f.tick())
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        self.assertIn("No other account", f.steps[-1])
+
+    def test_other_reported_failure_surfaces_first_line_once_even_after_handoff_requested(self):
+        f = self.fleet
+        f.tick()
+        f.ticket["stage"] = "Handed off"
+        f.checkpoint_failure("The checkout is unavailable.\nAdditional detail.", report_path=None)
+        self.assertNotIn(self.start, f.tick())
+        self.assertEqual(f.cards[-1][0], "Needs you")
+        self.assertEqual(f.steps[-1], "The checkout is unavailable.")
+        self.assertNotIn(self.start, f.tick())
+        self.assertEqual(f.steps.count("The checkout is unavailable."), 1)
+
+    def test_reported_success_drops_the_watch_without_card_changes(self):
+        f = self.fleet
+        f.tick()
+        self.assertIsNotNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
+        f.status, f.state, f.liveness = "completed", "succeeded", "exited"
+        f.failure = json.dumps({"provenance": "worker_report", "outcome": "succeeded", "body": "Work complete."})
+        self.assertNotIn(self.start, f.tick())
+        self.assertFalse(f.cards)
+        self.assertIsNone(f.db.execute("SELECT 1 FROM watch WHERE terminal='term_coder'").fetchone())
+
+    def test_reported_research_checkpoint_restarts_in_detached_worktree(self):
+        f = self.fleet
+        f.title = "#553 research"
+        f.spec = "Research julianthant/hr-relay#553. Work read-only from this detached checkout."
+        f.ticket.update(research=True, agent=f"research {f.model} {f.effort} @jzaw")
+        f.worktree = f"repo::{sweep.research_root() / 'issue-553-proof'}"
+        f.branch = ""
+        f.checkpoint_failure("Stopped at the context limit.")
+        self.assertIn(self.start, f.tick())
+        self.assertTrue(f.started_retry)
+        self.assertIn("/wt/.handoff-553.md", f.notes[0])
+        self.assertEqual(f.cards[-1][0], "Coding")
+        self.assertIn("A new research session", f.steps[-1])
 
     def test_inventory_handle_that_is_still_present_parks_without_restart(self):
         f = self.fleet

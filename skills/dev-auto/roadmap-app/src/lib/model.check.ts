@@ -72,4 +72,12 @@ assert.deepEqual(grouped.ticketSections.map(s => [s.name, s.rows.map(i => i.n), 
   ['No milestone', [], 0, 0, 0],
 ])
 assert.deepEqual(live([{ ...draft, ms: 'Later' }, merging, reviewed]).ticketSections[4].rows.map(i => i.n), [1422])
+const split = build({ areas: [], milestones: ['A', 'B'], pipeline: {}, issues: [
+  I(20, { type: 'Feature', parent: null, ms: 'B', kids: 4, kidsDone: 0 }),
+  I(21, { parent: 20, ms: 'A', ready: true }), I(22, { parent: 20, ms: 'B', ready: true }),
+  I(23, { parent: 20, ms: 'B', ready: true }), I(24, { parent: 20, ms: 'B', ready: true }),
+] })
+const slice = (name: string) => split.milestones.find((x) => x.name === name)!.features.map((x) => [x.f.n, x.tickets.filter((t) => t.open).length])
+assert.deepEqual([slice('A'), slice('B')], [[[20, 1]], [[20, 3]]], 'a feature row counts only its milestone tickets')
+for (const ms of split.milestones) assert.equal(ms.features.reduce((n, x) => n + x.tickets.filter((t) => t.open).length, 0), ms.remaining)
 console.log('model ok')

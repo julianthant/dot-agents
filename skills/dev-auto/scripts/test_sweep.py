@@ -1862,6 +1862,7 @@ class Fleet:
         self.fresh_spec = None
         self.ticket = dict(number=553, repo="hr-relay", item="card", agent=f"coder {model} medium @jzaw",
                            stage="Coding")
+        self.other_tickets = []
         self.title = "#553 coder"
         self.claim = dict(sha="a" * 40, admitted=True, issue=553, repo="hr-relay",
                           request="00000553-0000-4000-8000-000000000000")
@@ -1955,7 +1956,13 @@ class Fleet:
             return {"worktree": {"id": self.worktree, "path": str(self.tmp), "branch": self.branch}}
         if verb == ("orchestration", "dispatch-show") and args[3] == "task_follow":
             current = "ctx_follow_retry" if self.follow_retried else "ctx_follow"
-            return {"dispatch": {"id": current, "status": self.follow_status, "taskId": None, "assigneeHandle": None}}
+            return {"dispatch": {"id": current, "status": self.follow_status, "task_id": "task_follow",
+                                 "run_id": "run", "retry_of_dispatch_id": "ctx_follow" if self.follow_retried else None,
+                                 "follow_up_of_dispatch_id": None if self.follow_retried else "ctx_restart"}}
+        if verb == ("orchestration", "dispatch-show") and args[3] == "task_replacement":
+            return {"dispatch": {"id": "ctx_manual", "status": self.replacement["status"], "run_id": "run",
+                                 "task_id": "task_replacement", "retry_of_dispatch_id": None,
+                                 "follow_up_of_dispatch_id": self.replacement["follow_of"]}}
         if verb == ("orchestration", "worker-show") and args[3] == "ctx_follow_retry":
             return {"dispatch": {"id": "ctx_follow_retry", "runId": "run", "taskId": "task_follow",
                                  "retryOfDispatchId": "ctx_follow", "followUpOf": None},
@@ -2009,7 +2016,7 @@ class Fleet:
             self.state, self.status, self.failure = "stopped", "failed", "stopped"
             if self.stop_lost:
                 self.stop_lost = False
-                raise sweep.OrcaError("timed out")
+                raise sweep.OrcaError("{'code': 'runtime_unavailable', 'message': 'stop reply lost'}")
             return {"dispatchId": self.dispatch, "state": "abandoned" if verb[1] == "worker-abandon" else "stopped",
                     "alreadySettled": False, "stale": False,
                     "processAction": "none" if verb[1] == "worker-abandon" else "closed_agent_terminal"}
@@ -2134,7 +2141,9 @@ class Fleet:
         out = io.StringIO()
         with patch.object(sweep, "supervisor", return_value=([], "run")), patch.object(sweep, "runtime", self.orca), \
                 patch.object(sweep, "command", self.git), \
-                patch.object(sweep, "tickets", side_effect=self.tickets_error, return_value=[] if self.closed else [self.ticket]), patch.object(sweep, "review_card", record), \
+                patch.object(sweep, "tickets", side_effect=self.tickets_error,
+                             return_value=self.other_tickets if self.closed else [self.ticket, *self.other_tickets]), \
+                patch.object(sweep, "review_card", record), \
                 patch.object(pick, "STATE", self.tmp), patch.object(pick, "due", side_effect=getattr(self, "due", None), return_value=[]), \
                 patch.object(pick, "read_claim", side_effect=lambda git, issue, remote: self.claim if issue == 553 else None), \
                 patch.object(pick, "live_handles", return_value=getattr(
@@ -2157,6 +2166,77 @@ class Fleet:
     def sent(self):
         return [(e[e.index("--to") + 1], e[e.index("--subject") + 1]) for e in self.events
                 if e[:2] == ("orchestration", "send") and e[e.index("--to") + 1] != "dispatch:ctx_restart"]
+
+
+# The second worker restarts unless durable Dispatch lineage identifies a live successor.
+for failure, successor in (("transient", False), ("persistent", False), ("permanent", False), ("persistent", True)):
+    with TemporaryDirectory() as tmp:
+        f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+        f.add_replacement("#552 coder", worktree="repo::/other", spec="/goal Implement julianthant/hr-relay#552.",
+                          follow_of=f.dispatch if successor else None)
+        f.other_tickets.append(dict(f.ticket, number=552, item="other-card"))
+        fleet_orca, attempts = f.orca, []
+        code = "selector_not_found" if failure == "permanent" else "runtime_unavailable"
+
+        def flaky_worker(*args):
+            if args[:4] == ("orchestration", "worker-show", "--dispatch", "ctx_manual"):
+                attempts.append(args)
+                if failure != "transient" or len(attempts) == 1:
+                    raise sweep.OrcaError(str({"code": code, "message": "worker inspection failed"}))
+            if args[:4] == ("worktree", "show", "--worktree", "id:repo::/other"):
+                return {"worktree": {"id": "repo::/other", "path": str(f.tmp), "branch": "task/test/other"}}
+            return fleet_orca(*args)
+
+        f.orca = flaky_worker
+        with patch.object(sweep.time, "sleep") as wait:
+            if failure != "transient":
+                with check.assertRaisesRegex(sweep.OrcaError, f"{2 if successor else 1} watch error"):
+                    f.tick()
+            else:
+                f.tick()
+            assert wait.call_count == (0 if failure == "permanent" else 1)
+        assert len(attempts) == (1 if failure == "permanent" else 2)
+        assert f.dispatch == ("ctx_coder" if successor else "ctx_restart")
+        events = json.loads(f.lines[0].split(None, 1)[1])
+        errors = [event for event in events if "error" in event]
+        if failure != "transient":
+            assert len(errors) == (2 if successor else 1)
+            assert errors[0]["dispatch"] == "ctx_manual"
+            assert "worker-show" in errors[0]["error"] and code in errors[0]["error"]
+            if successor:
+                assert "live successor ctx_manual" in errors[1]["error"]
+                assert all(call[:2] != ("orchestration", "worker-stop") for call in f.events)
+        else:
+            assert not errors
+
+
+# The local roster remains usable when the combined inventory and a peer's read both fail.
+with TemporaryDirectory() as tmp:
+    f = Fleet(tmp, screen=CODEX_AT_LIMIT)
+    f.cfg = {"account": [{"id": "jzaw"}, {"id": "x2"}, {"id": "peer-seat", "host": "peer"}]}
+    fleet_orca, inventory_attempts = f.orca, []
+
+    def flaky_inventory(*args):
+        if args[:2] == ("orchestration", "worker-list"):
+            if "--include-remote" in args:
+                inventory_attempts.append("combined")
+            elif "--on" in args and args[args.index("--on") + 1] == "peer":
+                inventory_attempts.append("peer")
+            else:
+                return fleet_orca(*args)
+            raise sweep.OrcaError("{'code': 'runtime_unavailable', 'message': 'Orca closed the connection before responding'}")
+        return fleet_orca(*args)
+
+    f.orca = flaky_inventory
+    with patch.object(sweep.time, "sleep") as wait:
+        with check.assertRaisesRegex(sweep.OrcaError, "1 watch error"):
+            f.tick()
+        assert wait.call_count == 2
+    assert inventory_attempts == ["combined", "combined", "peer", "peer"]
+    assert f.dispatch == "ctx_restart"
+    errors = [event for event in json.loads(f.lines[0].split(None, 1)[1]) if "error" in event]
+    assert len(errors) == 1 and errors[0]["host"] == "peer"
+    assert "worker-list" in errors[0]["error"] and "runtime_unavailable" in errors[0]["error"]
 
 
 for bad_claim in ("provisional", "wrong final line", "wrong SHA"):
@@ -2384,8 +2464,11 @@ for restore_fails in (False, True):
 with TemporaryDirectory() as tmp:
     f = Fleet(tmp, screen=CODEX_AT_LIMIT)
     f.stop_lost = True
-    with check.assertRaises(sweep.OrcaError):
-        f.tick()
+    with patch.object(sweep.time, "sleep") as wait:
+        with check.assertRaises(sweep.OrcaError):
+            f.tick()
+        wait.assert_not_called()
+    assert sum(e[:2] == ("orchestration", "worker-stop") for e in f.events) == 1
     assert f.active == "coord" and not (f.tmp / "seat-local.lock").read_text()
     calls = f.tick(1)
     selects = [e[-1] for e in f.events if e[:2] == ACCOUNT_SELECT]
@@ -2759,7 +2842,8 @@ class WatchAcceptance(TestCase):
         self.assertFalse(f.sent())
         actions = json.loads(f.lines[0].split(None, 1)[1])
         self.assertIsInstance(actions, list)
-        self.assertIn({"issue": 553, "dispatch": f.dispatch, "screen unavailable": "screen read failed"}, actions)
+        self.assertIn({"issue": 553, "dispatch": f.dispatch,
+                       "screen unavailable": "local terminal read: screen read failed"}, actions)
 
     def test_needs_you_parks_preclaim_brief_without_reading_or_restarting_worker(self):
         f = self.fleet
@@ -3115,7 +3199,7 @@ with TemporaryDirectory() as tmp:
             patch.object(sweep, "signal_tick", phase_signal := Mock()), \
             redirect_stdout(io.StringIO()) as output:
         assert sweep.scheduled_sweep(args) == 1
-        roster.assert_called_once_with(args.run)
+        roster.assert_called_once_with(args.run, read=sweep.watch_runtime)
         phase_full.assert_called_once_with()
         phase_signal.assert_called_once()
         status = json.loads((root / "tick.json").read_text())

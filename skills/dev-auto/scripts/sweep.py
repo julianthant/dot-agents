@@ -188,7 +188,8 @@ def command(*args, update_snapshot=True):
                     failure = OrcaError(f"inspect Orca request {request_id}")
                     failure.request_id = request_id
                     raise failure
-        raise OrcaError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()[:500]}")
+        subcommand = " ".join(args[:3] if args[1] == "orchestration" else args[:2])
+        raise OrcaError(f"{subcommand} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result.stdout
 
 
@@ -976,34 +977,34 @@ def require_pane_less(run):
         raise OrcaError("an explicit supervisor anchor and Run are for a pane-less invocation only")
 
 
-def run_coordinator(run_id):
-    run = runtime("orchestration", "run-show", "--id", run_id, "--full")["run"]
+def run_coordinator(run_id, *, read=None):
+    run = (read or runtime)("orchestration", "run-show", "--id", run_id, "--full")["run"]
     if run["id"] != run_id:
         raise OrcaError("supervisor recovery returned a different Run")
     return run["coordinator_handle"]
 
 
-def supervisor_terminals():
-    listing = runtime("terminal", "list", "--limit", "10000")
+def supervisor_terminals(*, read=None):
+    listing = (read or runtime)("terminal", "list", "--limit", "10000")
     if listing["truncated"]:
         raise OrcaError("incomplete Orca terminal inventory for supervisor recovery")
     return {t["handle"] for t in listing["terminals"]}
 
 
-def supervisor(args):
+def supervisor(args, *, read=None):
     if args.anchor or args.run:
         require_pane_less(args.run)
         if not args.anchor:
             raise OrcaError("an explicit supervisor anchor and Run are for a pane-less invocation only")
-        owner = run_coordinator(args.run)
+        owner = run_coordinator(args.run, read=read)
         if owner != args.anchor:
-            if not getattr(args, "scheduled", False) or owner not in supervisor_terminals():
+            if not getattr(args, "scheduled", False) or owner not in supervisor_terminals(read=read):
                 raise OrcaError("supervisor anchor is not bound to the configured Run")
             args.anchor = owner
         return ["--from", args.anchor, "--run", args.run], args.run
     if not os.environ.get("ORCA_TERMINAL_HANDLE"):
         raise OrcaError("launch from the coordinating Run, or configure its launchd anchor and Run")
-    current = runtime("orchestration", "run-current")
+    current = (read or runtime)("orchestration", "run-current")
     if not current.get("runId"):
         raise OrcaError("launch requires a coordinating Run")
     return [], current["runId"]
@@ -1343,13 +1344,13 @@ def codex_prompt(tail):
     return None
 
 
-def fleet_workers(run, *, include_remote=True, on=None):
+def fleet_workers(run, *, include_remote=True, on=None, read=None):
     cursor = []
     seen = set()
     host_args = ("--on", on) if on else ("--include-remote",) if include_remote else ()
     while True:
-        inventory = runtime("orchestration", "worker-list", "--run", run, *host_args,
-                            "--full", "--limit", "100", *cursor)
+        inventory = (read or runtime)("orchestration", "worker-list", "--run", run, *host_args,
+                                      "--full", "--limit", "100", *cursor)
         yield from inventory["workers"]
         page = inventory["page"]
         if not page["hasMore"]:
@@ -1362,13 +1363,14 @@ def fleet_workers(run, *, include_remote=True, on=None):
 
 
 class WorkerInventory:
-    def __init__(self, run):
+    def __init__(self, run, *, read=None):
         self.run = run
+        self.read = read
 
     @cached_property
     def _listing(self):
         try:
-            return tuple(fleet_workers(self.run))
+            return tuple(fleet_workers(self.run, read=self.read))
         except (OrcaError, OSError, KeyError, ValueError, subprocess.TimeoutExpired) as error:
             return error
 
@@ -1382,9 +1384,9 @@ class WorkerInventory:
         self.__dict__.pop("_listing", None)
 
 
-def pass_workers(run, inventory):
+def pass_workers(run, inventory, *, read=None):
     if inventory is None:
-        return fleet_workers(run)
+        return fleet_workers(run, read=read)
     if inventory.run != run:
         raise OrcaError("worker inventory belongs to a different Run")
     return inventory.rows
@@ -2426,6 +2428,58 @@ def watch_host_call(host, *args):
     return runtime(*args) if host == "local" else fleet_seat.account_usage.host_orca(host, *args)
 
 
+WATCH_ERRORS = (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+def watch_call(call, label, *args, retry=True):
+    try:
+        try:
+            return call(*args)
+        except (OrcaError, OSError) as e:
+            if not retry or not re.search(r"\bruntime_unavailable\b", str(e)):
+                raise
+            time.sleep(0.25)
+        return call(*args)
+    except WATCH_ERRORS as e:
+        raise OrcaError(f"{label}: {e}") from e
+
+
+def watch_rpc(host, *args, retry=True):
+    dispatch = " " + args[args.index("--dispatch") + 1] if "--dispatch" in args else ""
+    return watch_call(watch_host_call, f"{host} {' '.join(args[:2])}{dispatch}", host, *args, retry=retry)
+
+
+def watch_runtime(*args):
+    return watch_rpc("local", *args)
+
+
+def watch_inspect_worker(dispatch):
+    return watch_runtime("orchestration", "worker-show", "--dispatch", dispatch, "--full")
+
+
+def watch_terminal_handles(host):
+    return watch_call(fleet_seat.live_handles, f"{host} terminal list", host)
+
+
+def watch_inventory(run, inventory, hosts, actions, errors):
+    try:
+        return tuple(pass_workers(run, inventory, read=watch_runtime))
+    except WATCH_ERRORS as e:
+        if inventory is not None and inventory.run != run:
+            raise
+        actions.append({"worker-list fallback": str(e)})
+    roster = []
+    for host in ("local", *sorted(hosts - {"local"})):
+        try:
+            rows = tuple(fleet_workers(run, include_remote=False, on=None if host == "local" else host,
+                                       read=watch_runtime))
+        except WATCH_ERRORS as e:
+            errors.append({"host": host, "error": str(e)})
+            continue
+        roster.extend({**row, "host": host} for row in rows)
+    return roster
+
+
 def missing_worktree(error):
     return re.search(r'''["']code["']:\s*["']selector_not_found["']''', str(error)) is not None
 
@@ -2441,7 +2495,7 @@ def require_unclaimed(claims, number, repo, reason):
 
 def watch_show(w, repo="hr-relay"):
     dispatch = w["dispatchId"]
-    show = inspect_worker(dispatch)
+    show = watch_inspect_worker(dispatch)
     home = show["dispatch"]
     if (home["id"], home["runId"], home["taskId"]) != (dispatch, w["runId"], w["taskId"]):
         raise OrcaError("Dispatch identity changed")
@@ -2451,10 +2505,11 @@ def watch_show(w, repo="hr-relay"):
         if (show.get("worker") or {}).get("stage") == "server_record":
             raise OrcaError("worker-show returned a server record without execution evidence")
         return show
-    execution = watch_host_call(host, "orchestration", "worker-show", "--dispatch", dispatch, "--full")
+    execution = watch_rpc(host, "orchestration", "worker-show", "--dispatch", dispatch, "--full")
     if (execution.get("worker") or {}).get("stage") == "server_record" or not execution.get("projection"):
-        checkout = fleet_seat.account_usage.host_checkout(host, repo)
-        execution = execution_worker_show(host, checkout, dispatch)
+        checkout = watch_call(fleet_seat.account_usage.host_checkout, f"{host} repo list {dispatch}", host, repo)
+        execution = watch_call(execution_worker_show, f"{host} orchestration worker-show {dispatch}",
+                               host, checkout, dispatch)
     attempt = execution["dispatch"]
     if ((attempt["id"], attempt["taskId"], attempt["status"]) != (dispatch, w["taskId"], home["status"])
             or (execution.get("worker") or {}).get("stage") == "server_record" or not execution.get("projection")):
@@ -2494,7 +2549,7 @@ def watch_tick(args, db):
 
 
 def watch_pass(args, db, actions, errors, reads):
-    actor, run = supervisor(args)
+    actor, run = supervisor(args, read=watch_runtime)
     now = time.time()
     hosts = {path.stem.removeprefix("seat-") for path in fleet_seat.STATE.glob("seat-*.lock")}
     for host in ("local", *sorted(hosts - {"local"})):
@@ -2505,7 +2560,7 @@ def watch_pass(args, db, actions, errors, reads):
     cfg = fleet_seat.account_usage.load_config()
     holds_path = Path(args.holds or fleet_seat.HOLDS)
     holds = json.loads(holds_path.read_text()) if holds_path.exists() else {}
-    tasks = {t["id"]: t for t in runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]}
+    tasks = {t["id"]: t for t in watch_runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]}
     cards = {t["number"]: t for t in tickets()}
     native_cards = None
 
@@ -2537,8 +2592,8 @@ def watch_pass(args, db, actions, errors, reads):
 
     def escalate(number, subject, body):
         # From the Run's own pane Orca accepts only status mail to run:<id> (sender_not_assignee otherwise).
-        runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
-                "--subject", f"#{number}: {subject}" if number else subject, "--body", body)
+        watch_rpc("local", "orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
+                  "--subject", f"#{number}: {subject}" if number else subject, "--body", body, retry=False)
 
     def held(ticket, state):
         return next((s for s in ((ticket or {}).get("step"), state.get("previous_step")) if BLOCKER.match(s or "")), None)
@@ -2567,23 +2622,34 @@ def watch_pass(args, db, actions, errors, reads):
             return None
         handle = watch_terminal(w, show)
         if handle and handle.startswith("term_"):
-            return handle in fleet_seat.live_handles(worker_host(w))
+            return handle in watch_terminal_handles(worker_host(w))
+
+    def task_read(task_id, host="local"):
+        return watch_rpc(host, "orchestration", "dispatch-show", "--task", task_id, "--full").get("dispatch")
 
     def task_attempt(task_id, host):
-        args = ("orchestration", "dispatch-show", "--task", task_id, "--full")
-        home = runtime(*args).get("dispatch")
-        execution = home if host == "local" else watch_host_call(host, *args).get("dispatch")
+        home = task_read(task_id)
+        execution = home if host == "local" else task_read(task_id, host)
         if home and (not execution or (home["id"], home["status"]) != (execution["id"], execution["status"])):
             raise OrcaError("Task owner differs between the Run and execution host")
         return execution
 
     def live_successor(dispatch, host, workers=None):
         """A live Dispatch in a fresh worker list whose retry or follow-up lineage reaches this one."""
-        rows = workers if workers is not None else fleet_workers(run, include_remote=False, on=host if host != "local" else None)
+        rows = workers if workers is not None else fleet_workers(
+            run, include_remote=False, on=host if host != "local" else None, read=watch_runtime)
         for row in rows:
-            if (row["runId"] == run and row["dispatchStatus"] == "dispatched" and row["dispatchId"] != dispatch
-                    and in_coder_chain(row["dispatchId"], dispatch, run)):
-                return row["dispatchId"]
+            if row["runId"] != run or row["dispatchStatus"] != "dispatched" or row["dispatchId"] == dispatch:
+                continue
+            other = row["dispatchId"]
+            # Dispatch lineage is durable even when another worker's execution inspection is unavailable.
+            attempt = task_read(row["taskId"])
+            if not attempt or (attempt["id"], attempt["run_id"], attempt["task_id"], attempt["status"]) != (
+                    other, run, row["taskId"], "dispatched"):
+                raise OrcaError(f"dispatch-show: current attempt changed for {other}")
+            parent = attempt["retry_of_dispatch_id"] or attempt["follow_up_of_dispatch_id"]
+            if in_coder_chain(parent, dispatch, run, read=watch_inspect_worker):
+                return other
         return None
 
     def require_task_owner(w, statuses):
@@ -2616,10 +2682,10 @@ def watch_pass(args, db, actions, errors, reads):
             return
         dispatch = w["dispatchId"]
         request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run}/{dispatch}/{reason}"))
-        runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
-                "--subject", f"#{ticket['number']}: {reason}",
-                "--body", f"Orca could not verify liveness for Dispatch {dispatch}.",
-                "--retry-request", request)
+        watch_runtime("orchestration", "send", *actor, "--to", "run:" + run, "--type", "status",
+                      "--subject", f"#{ticket['number']}: {reason}",
+                      "--body", f"Orca could not verify liveness for Dispatch {dispatch}.",
+                      "--retry-request", request)
         stage(ticket, "Needs you", step="Waiting for the operator to check on the unresponsive worker.")
         state["liveness_attention"] = True
         save(terminal, state)
@@ -2634,7 +2700,7 @@ def watch_pass(args, db, actions, errors, reads):
             key = host, worktree
             if key not in trees:
                 try:
-                    tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
+                    tree = watch_rpc(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
                 except (OrcaError, OSError) as e:
                     if not missing_worktree(e):
                         raise
@@ -2657,7 +2723,7 @@ def watch_pass(args, db, actions, errors, reads):
                 return task, number, None
             worktree = worker_worktree(worker)
             if not worktree:
-                show = inspect_worker(worker["dispatchId"])
+                show = watch_inspect_worker(worker["dispatchId"])
                 worktree = (show.get("worker") or {}).get("worktreeId")
             if tree := dispatch_tree(worker, worktree, number, repo):
                 repo = checkout_name(worker_host(worker), Path(tree["path"]))
@@ -2677,7 +2743,7 @@ def watch_pass(args, db, actions, errors, reads):
             up = d.get("retryOfDispatchId") or d.get("followUpOf")
             if not up:
                 return None
-            d = inspect_worker(up)["dispatch"]
+            d = watch_inspect_worker(up)["dispatch"]
             if d["id"] != up or d["runId"] != run:
                 raise OrcaError("Dispatch ancestry changed")
         return None
@@ -2714,7 +2780,7 @@ def watch_pass(args, db, actions, errors, reads):
             if fresh_history or (role and (live_on_tree or active_peer or (newer and same_ticket))):
                 other_role = task_role(other_task)
                 if not other_role:
-                    d = inspect_worker(found)["dispatch"]
+                    d = watch_inspect_worker(found)["dispatch"]
                     if d["id"] != found or d["runId"] != run or d["taskId"] != other_task_id:
                         raise OrcaError("Dispatch identity changed")
                     other_role = role_of(d)
@@ -2730,7 +2796,7 @@ def watch_pass(args, db, actions, errors, reads):
         for _ in range(10):
             if not d.get("followUpOf"):
                 break
-            prev = inspect_worker(d["followUpOf"])
+            prev = watch_inspect_worker(d["followUpOf"])
             if prev["dispatch"]["id"] != d["followUpOf"] or prev["dispatch"]["runId"] != run:
                 raise OrcaError("Dispatch ancestry changed")
             effective = (((prev.get("worker") or {}).get("startOptions") or {}).get("launch") or {}).get("effective") or {}
@@ -2778,7 +2844,7 @@ def watch_pass(args, db, actions, errors, reads):
                 if watch_liveness(fresh) != "live" and unverifiable_terminal_present(w, fresh) is not True:
                     raise OrcaError("worker terminal is no longer confirmed present")
                 launch = (((fresh["worker"].get("startOptions") or {}).get("launch") or {}).get("effective") or {})
-                tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                tail = watch_rpc(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
                 if not usage or f"usage limit ({screen_limit(tail, launch)})" != why:
                     raise OrcaError("worker no longer has a confirmed usage limit")
             return fresh
@@ -2802,7 +2868,7 @@ def watch_pass(args, db, actions, errors, reads):
                 save(terminal, state)
             return
         worktree = show["worker"]["worktreeId"]
-        tree = watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
+        tree = watch_rpc(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
         branch = tree["branch"].removeprefix("refs/heads/")
         if tree["id"] != worktree or (ticket.get("branch") and ticket["branch"] != branch):
             raise OrcaError("worker worktree or branch changed")
@@ -2887,7 +2953,7 @@ def watch_pass(args, db, actions, errors, reads):
                 raise OrcaError("Dispatch identity changed before restart")
             if selected[:3] != current_route[:3] and (selected[0] == "codex" or len(selected) == 4 and selected[3]):
                 worktree = show["worker"]["worktreeId"]
-                checkout = tree or watch_host_call(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
+                checkout = tree or watch_rpc(host, "worktree", "show", "--worktree", "id:" + worktree)["worktree"]
                 if checkout["id"] != worktree:
                     raise OrcaError("worker worktree changed")
                 selected = selected if len(selected) == 4 else (*selected, None)
@@ -2902,7 +2968,8 @@ def watch_pass(args, db, actions, errors, reads):
             if attempt["status"] == "dispatched":
                 if abandon:
                     # An exited process can still have an unfenced Dispatch or a newly attached pane.
-                    latest_rows = tuple(fleet_workers(run, include_remote=False, on=host if host != "local" else None))
+                    latest_rows = tuple(fleet_workers(run, include_remote=False, on=host if host != "local" else None,
+                                                      read=watch_runtime))
                     if successor := live_successor(dispatch, host, latest_rows):
                         raise OrcaError(f"restart deferred: live successor {successor}")
                     current = next((row for row in latest_rows if row["dispatchId"] == dispatch), None)
@@ -2915,10 +2982,11 @@ def watch_pass(args, db, actions, errors, reads):
                     handle = watch_terminal(latest, evidence)
                     if (handle != watch_terminal(w, fresh) or not handle or not handle.startswith("term_")
                             or watch_liveness(evidence) not in ("exited", "unverifiable")
-                            or handle in fleet_seat.live_handles(host)):
+                            or handle in watch_terminal_handles(host)):
                         raise OrcaError("worker terminal is present or changed before crash fence")
                 verb = "worker-abandon" if abandon else "worker-stop"
-                stop = watch_host_call(host if abandon else "local", "orchestration", verb, "--dispatch", dispatch, "--full")
+                stop = watch_rpc(host if abandon else "local", "orchestration", verb, "--dispatch", dispatch, "--full",
+                                 retry=False)
                 expected_state = "abandoned" if abandon else "stopped"
                 if (stop.get("dispatchId") != dispatch or stop.get("state") != expected_state
                         or stop.get("alreadySettled") is not False
@@ -2976,7 +3044,7 @@ def watch_pass(args, db, actions, errors, reads):
         p = state["pending"]
         task_id = p.get("task")
         if p.get("fresh_title"):
-            latest = runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
+            latest = watch_runtime("orchestration", "task-list", "--run", run, "--full")["tasks"]
             matches = [task for task in latest if task.get("task_title") == p["fresh_title"]]
             if len(matches) > 1:
                 raise OrcaError(f"{len(matches)} Tasks match the pending restart of {p['dispatch']}")
@@ -3030,7 +3098,7 @@ def watch_pass(args, db, actions, errors, reads):
             grok_starting.add(p["task"])
             if state.get("escalated") == "turn":
                 return
-            attempt = inspect_worker(new)["dispatch"]
+            attempt = watch_inspect_worker(new)["dispatch"]
             successor = {"dispatchId": new, "host": host, "runId": run, "taskId": attempt["taskId"]}
             observed = watch_show(successor, p.get("checkout") or p.get("repo") or "hr-relay")
             require_task_owner(successor, (observed["dispatch"]["status"],))
@@ -3071,13 +3139,14 @@ def watch_pass(args, db, actions, errors, reads):
         for task in tasks.values():
             if task.get("task_title") != note["subject"] or task.get("spec") != note["body"]:
                 continue
-            new = (runtime("orchestration", "dispatch-show", "--task", task["id"], "--full").get("dispatch") or {}).get("id")
+            new = (task_read(task["id"]) or {}).get("id")
             if not new:
                 continue
-            attempt = runtime("orchestration", "worker-show", "--dispatch", new, "--full")["dispatch"]
+            attempt = watch_inspect_worker(new)["dispatch"]
             # The Task's current attempt may be a retry of the follow-up; its lineage must still reach the note's target.
             if (attempt["id"] == new and attempt["runId"] == run and attempt["taskId"] == task["id"] and new != note["to"]
-                    and in_coder_chain(attempt.get("retryOfDispatchId") or attempt.get("followUpOf"), note["to"], run)):
+                    and in_coder_chain(attempt.get("retryOfDispatchId") or attempt.get("followUpOf"), note["to"], run,
+                                       read=watch_inspect_worker)):
                 return {"delivery": "follow_up", "followUpOf": note["to"], "dispatchId": new}
         return None
 
@@ -3098,17 +3167,17 @@ def watch_pass(args, db, actions, errors, reads):
                 note.setdefault("request", str(uuid.uuid4()))
                 note["sending"] = True
                 save(handle, row)
-                receipt = runtime("orchestration", "send", *actor, "--to", "dispatch:" + note["to"],
-                                  *(("--type", "question") if note.get("leased") else ()),
-                                  "--subject", note["subject"], "--body", note["body"],
-                                  "--retry-request", note["request"])
+                receipt = watch_runtime("orchestration", "send", *actor, "--to", "dispatch:" + note["to"],
+                                        *(("--type", "question") if note.get("leased") else ()),
+                                        "--subject", note["subject"], "--body", note["body"],
+                                        "--retry-request", note["request"])
             row.pop("note")
             found = re.match(r"#(\d+):", note["subject"])
             number = int(found[1]) if found else None
             if receipt.get("delivery") in ("follow_up", "reopened", "started_fresh"):
                 new = followup_dispatch(receipt, note["to"], run)
                 resend_brief(actor, receipt, new, note["subject"], note["body"])
-                show = inspect_worker(new)
+                show = watch_inspect_worker(new)
                 if (show["dispatch"]["id"] != new or show["dispatch"]["runId"] != run
                         or start_identity(show.get("worker") or {})[0] != new):
                     raise OrcaError(f"unverified follow-up {new} of {note['to']}")
@@ -3165,28 +3234,32 @@ def watch_pass(args, db, actions, errors, reads):
         return row and dict(account=row["id"], label=row["label"], agent=route[0], model=route[1], effort=route[2],
                             host=host, at=int(now))
 
+    hosts.update(cfg.get("hosts", {}))
+    hosts.update(row.get("host", "local") for row in cfg.get("account", ()))
     roster = []
-    for w in pass_workers(run, getattr(args, "workers", None)):
+    for w in watch_inventory(run, getattr(args, "workers", None), hosts, actions, errors):
         if w["runId"] != run:
             if worker_host(w) == "local":
-                raise OrcaError("worker-list returned a different Run")
+                errors.append({"dispatch": w["dispatchId"], "error": "worker-list returned a different Run"})
             continue
         if worker_host(w) == "local" and not (((w.get("projection") or {}).get("host") or {}).get("kind")):
-            raise OrcaError("worker-list row has no projected host")
+            errors.append({"dispatch": w["dispatchId"], "error": "worker-list row has no projected host"})
+            continue
         roster.append(w)
     worker_order = {w["dispatchId"]: pos for pos, w in enumerate(roster)}
     task_of = {w["dispatchId"]: w["taskId"] for w in roster}
     due = {}
     for host in sorted({"local", *(worker_host(w) for w in roster)}):
         try:
-            due.update(((host, handle), why) for _, handle, why in fleet_seat.due(cfg, host, now))
-        except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            handoffs = watch_call(fleet_seat.due, f"{host} terminal list and handoff check", cfg, host, now)
+            due.update(((host, handle), why) for _, handle, why in handoffs)
+        except WATCH_ERRORS as error:
             errors.append({"host": host, "handoff check": str(error)})
 
     # The retry of a lost start is listed first and hides the old row from the loop below.
     for terminal, raw in list(saved.items()):
-        state = json.loads(raw)
         try:
+            state = json.loads(raw)
             pending = state.get("pending") or {}
             card = state.get("card") or {}
             work = pending if pending.get("starting") else card
@@ -3207,7 +3280,7 @@ def watch_pass(args, db, actions, errors, reads):
                 resume_start(terminal, state)
             elif state.get("note") or card:
                 send_note(terminal, state)
-        except (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+        except WATCH_ERRORS as e:
             errors.append({"terminal": terminal, "error": str(e)})
 
     seen_terminals, seen_tasks = set(), set()
@@ -3362,8 +3435,8 @@ def watch_pass(args, db, actions, errors, reads):
             tail = []
             if terminal.startswith("term_"):
                 try:
-                    tail = watch_host_call(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
-                except (OrcaError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    tail = watch_rpc(host, "terminal", "read", "--terminal", terminal, "--screen")["terminal"]["tail"]
+                except WATCH_ERRORS as error:
                     if verdict == "live":
                         errors.append({"dispatch": dispatch, "screen unavailable": str(error)})
                     else:
@@ -3388,16 +3461,16 @@ def watch_pass(args, db, actions, errors, reads):
                         continue
                     near = state.setdefault("handoff_reason", near)
                     save(terminal, state)
-                    runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch,
-                            "--type", "question", "--retry-request", request,
-                            "--subject", f"#{number}: hand off now" if number else "hand off now",
-                            "--body", HANDOFF.format(why=near))
+                    watch_runtime("orchestration", "send", *actor, "--to", "dispatch:" + dispatch,
+                                  "--type", "question", "--retry-request", request,
+                                  "--subject", f"#{number}: hand off now" if number else "hand off now",
+                                  "--body", HANDOFF.format(why=near))
                     state.update(handoff=int(now), handoff_reason=near, previous_stage=phase(ticket, state, role),
                                  previous_step=held(ticket, state))
                     stage(ticket, "Handed off", step="The worker is preparing a handoff for a new session.")
                     save(terminal, state)
                     actions.append({"issue": number, "dispatch": dispatch, "handoff": near})
-        except (OrcaError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+        except WATCH_ERRORS as e:
             errors.append({"dispatch": dispatch, "error": str(e)})
 
 
@@ -3824,7 +3897,8 @@ def scheduled_sweep(args):
             return True
 
         opts = argparse.Namespace(anchor=args.anchor, run=args.run, issue=None, holds=None, scheduled=True,
-                                  dry_run=False, repo_path=None, workers=WorkerInventory(args.run), closed_worktrees={})
+                                  dry_run=False, repo_path=None, workers=WorkerInventory(args.run, read=watch_runtime),
+                                  closed_worktrees={})
         # The existing Run and state contain the dispatches, holds and card reservations to adopt.
         if step("adopt", scheduled_supervisor, opts, state / "anchor.json", args.repo_paths[0]):
             def advance():

@@ -9,17 +9,17 @@ from pathlib import PurePosixPath
 SOURCE_JSON = {
     ".skill-lock.json",
     "hooks/ci-wait.json",
-    "skills/analyze/evals/evals.json",
-    "skills/discuss/evals/evals.json",
-    "skills/docs/evals/evals.json",
-    "skills/skills/evals/evals.json",
-    "skills/skills/scripts/upstream.json",
-    "skills/status-report/evals/evals.json",
-    "skills/ui-style/references/ui-ux-pro-max/data/catalog-summary.json",
-    "skills/update/sources.json",
-    "skills/video/evals/evals.json",
-    "skills/worktree-cleanup/evals/evals.json",
-    "skills/write/evals/evals.json",
+    "skills/engineering/analyze/evals/evals.json",
+    "skills/engineering/discuss/evals/evals.json",
+    "skills/engineering/skills/evals/evals.json",
+    "skills/engineering/skills/scripts/upstream.json",
+    "skills/engineering/update/sources.json",
+    "skills/engineering/video/evals/evals.json",
+    "skills/engineering/worktree-cleanup/evals/evals.json",
+    "skills/ui/ui-style/references/ui-ux-pro-max/data/catalog-summary.json",
+    "skills/writing/docs/evals/evals.json",
+    "skills/writing/status-report/evals/evals.json",
+    "skills/writing/write/evals/evals.json",
 }
 STATE_DIRS = {"roadmap", "backups", ".orca-skill-backups", ".concord"}
 STATE_SUFFIXES = re.compile(r"\.(?:db3?|sqlite3?|lock|bak|backup|jsonl?)(?:$|[.-])|~$")

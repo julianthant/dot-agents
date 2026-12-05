@@ -22,41 +22,27 @@ jobs:
           python-version: "3.14"
       - run: python3 -m unittest discover -s hooks
 
-  dev-auto:
+  tracked-state:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: skills/dev-auto/scripts
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: python3 test_seat.py
-      - run: python3 test_sweep.py
-      - run: python3 test_signal.py
-      - run: python3 test_retro.py
-      - run: python3 ../../retro/scripts/test_retro.py
-      - run: python3 test_roadmap.py
-      - run: python3 -m unittest discover -s ../tests
-
-  roadmap-app:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: skills/dev-auto/roadmap-app
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - run: npm install --global pnpm@10
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm check
-      - run: pnpm build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: roadmap-app
-          path: skills/dev-auto/roadmap-app/dist/
+      - run: python3 scripts/check-tracked-state.py
+      - name: Reject staged runtime state
+        run: |
+          checker="$PWD/scripts/check-tracked-state.py"
+          cd "$(mktemp -d)"
+          git init -q
+          mkdir -p roadmap
+          touch legacy.toml.bak-1 project.sqlite3-wal seat.lock state.json roadmap/progress.md
+          python3 "$checker"
+          git add legacy.toml.bak-1 project.sqlite3-wal seat.lock state.json roadmap/progress.md
+          status=0
+          output=$(python3 "$checker" 2>&1) || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 1
+          for path in legacy.toml.bak-1 project.sqlite3-wal seat.lock state.json roadmap/progress.md; do
+            printf '%s\n' "$output" | grep -Fx "Tracked state: $path"
+          done

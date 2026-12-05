@@ -2,6 +2,7 @@
 """Read retro inputs from GitHub's paginated REST listings; the search API is incomplete and lags."""
 import argparse
 import json
+import re
 import subprocess
 from datetime import datetime
 
@@ -9,6 +10,8 @@ TRUSTED = "julianthant"
 HOME = "julianthant/dot-agents"
 PROJECT = 5
 REQUIRED = ("Area", "Start", "Target")
+REVIEW_COST = re.compile(r"^Review cost: (.+), ([0-9]+) FIX rounds$")
+CHECKABLE = re.compile(r"Checkable: (yes \((lint|test|guard|evidence script)\)|no)$")
 
 
 def gh(*args):
@@ -22,6 +25,8 @@ def listing(path):
 
 
 def when(ts):
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", ts):
+        ts += "T00:00:00Z"
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
@@ -37,6 +42,72 @@ def findings(repo, start, end):
         if bodies:
             out.append({"number": issue["number"], "title": issue["title"], "comments": bodies})
     return out
+
+
+def rates(repositories, start, end):
+    """Count trusted review outcomes and checkability for tickets closed in [start, end)."""
+    results = {}
+    unreviewed = no_cost = unparsed = 0
+    unparsed_lines = []
+    for repo in repositories:
+        for issue in listing(f"repos/{repo}/issues?state=closed&since={start}&per_page=100"):
+            if not when(start) <= when(issue["closed_at"]) < when(end):
+                continue
+            comments = listing(f"repos/{repo}/issues/{issue['number']}/comments?per_page=100")
+            trusted_comments = [item for item in comments
+                                if item.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")]
+            cost_lines = [line.strip() for item in trusted_comments for line in item["body"].splitlines()
+                          if line.strip().startswith("Review cost:")]
+            if not cost_lines:
+                no_cost += 1
+                continue
+            if len(cost_lines) != 1 or not (match := REVIEW_COST.fullmatch(cost_lines[0])):
+                unparsed += 1
+                unparsed_lines.extend(f"{repo}#{issue['number']}: {line}" for line in cost_lines)
+                continue
+            route, rounds = match[1], int(match[2])
+            if route == "none":
+                unreviewed += 1
+                continue
+            row = results.setdefault(route, {"tickets": 0, "fixed": 0, "blockers": 0,
+                                             "checkable": 0, "not_checkable": 0})
+            row["tickets"] += 1
+            row["fixed"] += rounds > 0
+            for item in trusted_comments:
+                lines = item["body"].splitlines()
+                if not lines or not lines[0].startswith("REVIEW VERDICT: FIX"):
+                    continue
+                blockers = lines[1:]
+                if "Non-blocking findings:" in blockers:
+                    blockers = blockers[:blockers.index("Non-blocking findings:")]
+                findings = [line for line in blockers if line.lstrip().startswith(("1.", "2.", "3.", "4.", "5.",
+                                                                                   "6.", "7.", "8.", "9."))]
+                for finding in findings:
+                    row["blockers"] += 1
+                    marker = CHECKABLE.search(finding)
+                    if marker and marker[1].startswith("yes"):
+                        row["checkable"] += 1
+                    elif marker:
+                        row["not_checkable"] += 1
+                    else:
+                        unparsed += 1
+                        unparsed_lines.append(f"{repo}#{issue['number']}: {finding}")
+    return results, unreviewed, no_cost, unparsed, unparsed_lines
+
+
+def display_rates(repositories, start, end):
+    rows, unreviewed, no_cost, unparsed, unparsed_lines = rates(repositories, start, end)
+    print("| Reviewer route | Tickets reviewed | Tickets with FIX | FIX rate | Blocking findings | Checkable yes | Checkable no |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for route, row in sorted(rows.items()):
+        percent = round(100 * row["fixed"] / row["tickets"])
+        print(f"| {route} | {row['tickets']} | {row['fixed']} | {percent}% | {row['blockers']} | "
+              f"{row['checkable']} | {row['not_checkable']} |")
+    print(f"Unreviewed tickets: {unreviewed}")
+    print(f"Tickets without review cost: {no_cost}")
+    print(f"Unparsed lines: {unparsed}")
+    for line in unparsed_lines:
+        print(line)
 
 
 def repos():
@@ -93,10 +164,17 @@ def main(argv=None):
     t.add_argument("repo")
     t.add_argument("source", type=int, help="the previous retro issue number")
     t.add_argument("item", type=int)
+    r = sub.add_parser("rates", help="review and checkability counts by reviewer route")
+    r.add_argument("repositories", help="comma-separated repository names")
+    r.add_argument("start")
+    r.add_argument("end")
     a = p.parse_args(argv)
     result = (repos() if a.cmd == "repos" else findings(a.repo, a.start, a.end) if a.cmd == "findings"
-              else filed(a.repo, a.source, a.item))
-    print(json.dumps(result, indent=1))
+              else filed(a.repo, a.source, a.item) if a.cmd == "filed" else None)
+    if a.cmd == "rates":
+        display_rates(a.repositories.split(","), a.start, a.end)
+    else:
+        print(json.dumps(result, indent=1))
 
 
 if __name__ == "__main__":

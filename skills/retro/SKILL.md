@@ -64,24 +64,31 @@ and `worker_done`, so the orchestrator finishes it: the next retro reads only th
 Your brief gives the week's end date. The window runs from `<start>` = 7 days before it, at
 `T00:00:00Z`, up to but not including `<end>` = that date at `T00:00:00Z`, so each week starts where
 the last one ended. List the repositories in Project 5, then read each one's issues closed in the
-window, with their `Retro:` and `REVIEW VERDICT: FIX` comments:
+window, with their `Retro:` and `REVIEW VERDICT: FIX` comments. Dates can be passed as
+`YYYY-MM-DD` for midnight UTC.
 
 ```sh
 ~/.agents/skills/retro/scripts/retro.py repos
 ~/.agents/skills/retro/scripts/retro.py findings <repo> <start> <end>
+~/.agents/skills/retro/scripts/retro.py rates <repo,repo,...> <start> <end>
 ```
 
 `repos` pages through every Project 5 item, and `findings` through the repository's whole
 closed-issue list and every comment, so no repository, issue or comment is cut off. `findings` can
 take a few minutes on a busy repository.
 
+Run `rates` with the full repository list and the same dates. Put its per-route table at the
+top of the proposals issue and include the counts and listed lines for unreviewed tickets,
+tickets without a review cost, and unparsed lines below it.
+
 Keep from each comment the `Retro:` line (skip `none`) and each blocking finding of a
 `REVIEW VERDICT: FIX` comment. Record the issue number with each.
 
 ## 3. Group repeats and propose one fix per group
 
-Group findings that name the same mistake class, as the `correct` skill groups them: the same
-wrong pattern, not the same file. A group needs findings from two or more tickets; drop the rest.
+Group the findings marked `Checkable: yes` first, then consider the remaining findings.
+Group findings by the mistake they share, following the `correct` skill. A group needs
+findings from two or more tickets.
 
 For each group propose one fix, at the highest level that works, in this order:
 
@@ -91,7 +98,8 @@ For each group propose one fix, at the highest level that works, in this order:
 
 ## 4. Post the proposals issue
 
-Write the body to a file, one checkbox per proposal, and post it to julianthant/dot-agents:
+Start the body file with the review rates from step 2, followed by one checkbox per proposal.
+Post it to julianthant/dot-agents:
 
 ```
 Repeat findings from issues closed <start date> to <end date>. Tick a proposal to have the next

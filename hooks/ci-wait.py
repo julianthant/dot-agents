@@ -5,6 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import subprocess
 import sys
 from urllib.parse import urlsplit
 
@@ -24,6 +25,8 @@ LOG = "/failed-job-log?repo=<repo>&id=<run-id>&attempt=<attempt>"
 ISSUE = "/issues?number=<issue> or /agent-issues?number=<issue>"
 COMMENTS = "/comments?repo=<repo>&number=<issue>&page=1"
 PR = "/prs?repo=<repo>&number=<pr>"
+SERVED = {"julianthant/hr-relay", "julianthant/dot-agents"}
+SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
 CI_WAIT = "Use ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch> to wait for task CI."
 SEPARATORS = ";&|()\n`"
 FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field")
@@ -88,6 +91,33 @@ def repo_options(args):
     if len(args) > 1 and (args[1] in ("-R", "--repo") or args[1].startswith(("-R", "--repo="))):
         return [args[0], *repo_options(args[1:])]
     return args
+
+
+def slug(value):
+    match = SLUG.search(value)
+    return f"{match[1]}/{match[2]}".lower() if match else ""
+
+
+def repo_of(args, cwd):
+    for index, arg in enumerate(args):
+        if arg in ("-R", "--repo"):
+            return slug(args[index + 1] if index + 1 < len(args) else "")
+        if arg.startswith(("-R", "--repo=")):
+            return slug(arg.partition("=")[2] if arg.startswith("--repo=") else arg[2:])
+    if args[:1] == ["api"] and (match := re.match(r"/?repos/([^/{]+/[^/{]+)(?:/|$)", api_request(args[1:])[1])):
+        return match[1].lower()
+    try:
+        origin = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True,
+                                text=True, timeout=2, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        origin = ""
+    return slug(origin) if origin else ""
+
+
+def served(args, cwd):
+    # An unknown repository counts as served, so reads stay denied when the hook cannot tell.
+    repo = repo_of(args, cwd)
+    return not repo or repo in SERVED
 
 
 def api_request(args):
@@ -226,7 +256,9 @@ def main():
         event = json.load(sys.stdin)
         if event.get("tool_name") != "Bash":
             return
-        commands = list(gh_commands((event.get("tool_input") or {}).get("command", "")))
+        cwd = event.get("cwd") or "."
+        commands = [args for args in gh_commands((event.get("tool_input") or {}).get("command", ""))
+                    if served(args, cwd)]
         reason = ""
         for args in commands:
             words = repo_options(args)
@@ -234,7 +266,6 @@ def main():
                     and any(arg in ("--watch", "--watch=true", "-w") for arg in words)):
                 reason = f"CI uses the roadmap. {CI_WAIT}"
                 break
-        cwd = event.get("cwd") or "."
         route = next((route for args in commands if (route := read_route(args, cwd))), None)
         if route and is_worker():
             reason = f"Fleet GitHub reads use the roadmap. Request {route} from ROADMAP_URL."

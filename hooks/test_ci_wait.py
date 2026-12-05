@@ -28,6 +28,7 @@ def flagged_reads(repo):
         f"{comments} -p corsair 2>>'error log' >comments.json",
         f"gh api -iH 'Accept: application/json' repos/{repo}/issues/13/comments",
         f"{comments} --template '|'",
+        f"{comments} --template '>' > comments.txt",
         f"gh issue view --comments https://github.com/{repo}/issues/13",
         f"gh pr checks --watch https://github.com/{repo}/pull/13",
     )
@@ -61,8 +62,15 @@ class UnservedRepoTest(unittest.TestCase):
                     self.assertEqual(self.decide(command), expected)
 
     def test_url_used_as_format_value_does_not_set_repository(self):
-        command = f"gh issue view 13 --repo {SERVED[0]} --template https://github.com/{UNSERVED}/issues/13"
+        command = (f"gh issue view --template https://github.com/{UNSERVED}/issues/13"
+                   f" --repo {SERVED[0]} 13")
         self.assertEqual(self.decide(command), "deny")
+
+    def test_item_url_takes_precedence_over_repo_option(self):
+        for target, option, expected in ((SERVED[0], UNSERVED, "deny"), (UNSERVED, SERVED[0], "")):
+            with self.subTest(target=target, option=option):
+                self.assertEqual(self.decide(f"gh issue view https://github.com/{target}/issues/13 -R {option}"),
+                                 expected)
 
     def test_mixed_command_denied(self):
         command = f"gh issue view 1 -R {UNSERVED} && gh issue view 2 -R {SERVED[1]}"

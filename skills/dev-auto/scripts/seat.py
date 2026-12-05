@@ -383,6 +383,10 @@ def model_name(model):
     return re.sub(r"-(?:low|medium|high|xhigh|max|ultra)$", "", model or "")
 
 
+def sonnet_only(models):
+    return bool(models) and all(model_name(model).startswith("claude-sonnet-") for model in models)
+
+
 def routes_for(role, named, tier=""):
     ui, hard = (re.search(rf"\b{word}\b", tier, re.I) for word in ("ui", "hard"))
     chain = {"coder": "ui_coder" if ui else "backend_coder",
@@ -686,7 +690,7 @@ def record_hold(rec):
 
 
 def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=None, reserved=(),
-          before_start=None, retry_request=None, tier="", coder_models=(), candidates=None, prefer=None,
+          before_start=None, retry_request=None, tier="", coder_models=(), allow_named=False, candidates=None, prefer=None,
           request=None, admission=None, task_spec=None, replaces=None):
     """Pick and start under the host lock. Prepare durable caller state with the chosen row before Orca starts.
     A claim's `request` goes to Orca as --retry-request; a repeat call starts on the account and route its first

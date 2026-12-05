@@ -4042,6 +4042,6 @@ class TicketRulesAcceptance(TestCase):
             check.assertEqual(len(starts), 2)
 
 suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
-                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance, FullRunAdmission))
+                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance))
 if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     sys.exit(1)

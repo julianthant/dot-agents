@@ -1,0 +1,10 @@
+repository = "julianthant/dot-agents"
+board = 5
+base_branch = "main"
+task_ci_workflow = "tests.yml"
+release_workflow = "tests.yml"
+staging_branch = "main"
+production_branch = "main"
+
+[hosts.mac]
+checkout = ".agents"

@@ -44,6 +44,21 @@ class UnservedRepoTest(unittest.TestCase):
             out = run("ci-wait.py", payload, **env)
             return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else ""
 
+    def test_workers_can_read_ci_logs_timings_and_artifacts(self):
+        for repo in (*SERVED, UNSERVED):
+            actions = f"repos/{repo}/actions"
+            for command in (
+                f"gh run view 123 -R {repo} --log",
+                f"gh run view 123 -R {repo} --log-failed",
+                f"gh run view 123 -R {repo} --job 456 --log",
+                f"gh api {actions}/runs/123/jobs --paginate",
+                f"gh api --method GET '{actions}/runs/123/attempts/2/jobs?per_page=100'",
+                f"gh api {actions}/jobs/456/logs",
+                f"gh run download 123 -R {repo}",
+            ):
+                with self.subTest(command=command):
+                    self.assertEqual(self.decide(command), "")
+
     def test_served_reads_denied(self):
         for repo in SERVED:
             for command in reads(repo):

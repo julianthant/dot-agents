@@ -2931,12 +2931,10 @@ with TemporaryDirectory() as tmp:
                 else {"truncated": False, "terminals": [{"handle": args.anchor}]})), \
             patch.object(sweep, "watch_tick", phase("watch")), \
             patch.object(sweep, "close_tick", phase("close")), patch.object(sweep, "fill_tick", phase("fill")), \
-            patch.object(sweep, "full_run_tick", phase_full := Mock()), \
             patch.object(sweep, "signal_tick", phase_signal := Mock()), \
             redirect_stdout(io.StringIO()) as output:
         assert sweep.scheduled_sweep(args) == 1
         roster.assert_called_once_with(args.run, read=sweep.watch_runtime)
-        phase_full.assert_called_once_with()
         phase_signal.assert_called_once()
         status = json.loads((root / "tick.json").read_text())
         assert status["lastRun"] and status["errors"] == [{"phase": "close", "error": "OrcaError"}], status
@@ -2944,7 +2942,7 @@ with TemporaryDirectory() as tmp:
         assert calls == [("watch", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"', '"audit"']
+            '"adopt"', '"state"', '"watch"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"retro"', '"audit"']
         calls.clear()
         other_run = {"run": {"id": "run_other", "coordinator_handle": args.anchor}}
         with patch.object(sweep, "runtime", return_value=other_run):
@@ -2987,7 +2985,6 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                          cards=[rm_card("Todo", None, "Queued", "Tick")])
     candidate["body"] = ("Branch: `task/area/eligible` from development\n"
                          "Coder: codex / gpt-6.2-sol / medium\nOwned paths: `src/area`")
-    heads = {"hr-relay": {"development": sha}}
     network, shared = [], []
     snapshot_path = root / "issues.json"
     closed_branch = "refs/heads/task/area/closed"
@@ -3004,9 +3001,10 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         shared.append(source)
         if source == "issues":
             return REAL_ROADMAP_READ(source, **query)
-        return {"heads": heads, "full-run-admission": {
-            "head": sha, "reason": "a full run is already queued or running",
-        }}[source]
+        if source == "heads":
+            return {"hr-relay": {"development": sha}}
+        check.assertEqual((source, query), ("full-runs", {"branch": "staging"}))
+        return []
 
     real_close = sweep.close_tick
 
@@ -3037,7 +3035,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
                 ("terminal", "list"): {"terminals": [{"handle": options.anchor}, {"handle": "closed-pane",
                     "worktreeId": "closed-tree", "agentIdentity": "codex", "branch": closed_branch}], "truncated": False}}[args[:2]]
 
-    for target, name, value in ((sweep, "SNAPSHOT", snapshot_path), (sweep, "FULL_RUN_STAMP", root / "full-run.json"),
+    for target, name, value in ((sweep, "SNAPSHOT", snapshot_path), (sweep, "SIGNAL_STAMP", root / "staging-signal.json"),
                               (sweep, "runtime", orca), (sweep, "fleet_workers", Mock(return_value=[])),
                               (sweep, "supervisor", Mock(return_value=(["--from", options.anchor], options.run))),
                               (sweep.github_poller, "read", consume), (sweep.github_poller, "urlopen", issue_response),
@@ -3054,7 +3052,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     launch.assert_called_once()
     check.assertIn('"host": "local", "active": 0, "target": 1', output.getvalue())
     check.assertNotIn("ticket target reached", output.getvalue())
-    check.assertEqual(shared, ["issues", "issues", "issues", "heads", "full-run-admission"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "heads", "full-runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",
@@ -3193,7 +3191,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
     stack.enter_context(patch.object(sweep, "watch_tick", side_effect=watch_with_takeover))
     stack.enter_context(patch.object(sweep, "fill_tick", side_effect=fill_with_takeover))
-    for phase in ("close_tick", "signal_tick", "full_run_tick", "retro_tick", "audit_tick"):
+    for phase in ("close_tick", "signal_tick", "retro_tick", "audit_tick"):
         stack.enter_context(patch.object(sweep, phase))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     CLAIMS.clear()
@@ -3376,7 +3374,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     for target, name, value in ((sweep, "SNAPSHOT", root / "issues.json"), (sweep, "runtime", coordinator_rpc),
                                 (sweep, "tickets", Mock(return_value=[])), (sweep, "fill_tick", fill_with_coordinator)):
         stack.enter_context(patch.object(target, name, value))
-    for phase in ("watch_tick", "close_tick", "signal_tick", "full_run_tick", "retro_tick", "audit_tick"):
+    for phase in ("watch_tick", "close_tick", "signal_tick", "retro_tick", "audit_tick"):
         stack.enter_context(patch.object(sweep, phase))
     stack.enter_context(patch.dict(sweep.os.environ, {}, clear=True))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
@@ -3470,7 +3468,7 @@ def check_anchor(scenario):
         stack.enter_context(patch.object(sweep, "SNAPSHOT", root / "issues.json"))
         stack.enter_context(patch.object(sweep, "runtime", side_effect=rpc))
         stack.enter_context(patch.object(sweep, "watch_tick", side_effect=lambda opts, db: watched.append(opts.anchor)))
-        for phase in ("close_tick", "fill_tick", "signal_tick", "full_run_tick"):
+        for phase in ("close_tick", "fill_tick", "signal_tick"):
             stack.enter_context(patch.object(sweep, phase))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         if scenario == "bind-operator":
@@ -3530,129 +3528,6 @@ with TemporaryDirectory() as tmp:
                 assert response.headers["Cache-Control"] == "no-store"
         finally:
             server.shutdown()
-
-# The tick dispatches the development full run at most every 20 minutes and never twice at once.
-with TemporaryDirectory() as tmp:
-    stamp = Path(tmp) / "full-run.json"
-    sent = []
-
-    def lines(now, reason=None):
-        out = io.StringIO()
-
-        def read(source, **query):
-            sent.append((source, query))
-            if source == "heads":
-                return {"hr-relay": {"development": "a" * 40}}
-            assert source == "full-run-admission", source
-            return {"head": "a" * 40, "reason": reason}
-
-        def write(*args):
-            assert args == dispatch, args
-            sent.append(args)
-
-        with (patch.object(sweep, "FULL_RUN_STAMP", stamp), patch.object(sweep, "command", write),
-              patch.object(sweep.github_poller, "read", side_effect=read), redirect_stdout(out)):
-            sweep.full_run_tick(now)
-        return out.getvalue()
-
-    admission = ("full-run-admission", {})
-    dispatch = ("gh", "workflow", "run", "full.yml", "-R", "julianthant/hr-relay", "--ref", "development")
-    assert "dispatched" in lines(10_000)
-    assert sent == [admission, ("heads", {}), dispatch]
-    sent.clear()
-    assert "within 20 minutes" in lines(10_000 + 1199) and sent == []
-    assert "dispatched" in lines(10_000 + 1200)
-    sent.clear()
-    assert "already queued or running" in lines(20_000, "a full run is already queued or running")
-    assert sent == [admission]
-
-
-def check_full_run_admission(head, busy, expected, real_run_at="1970-01-01T07:00:00Z", rerun=False, moved_to=None):
-    old_head = "a" * 40
-    now = 30_000
-    recent = {"id": 41, "run_attempt": 1, "head_sha": old_head, "event": "workflow_dispatch",
-              "status": "completed", "conclusion": "failure", "created_at": real_run_at}
-    no_op = dict(recent, id=42, conclusion="success", created_at="1970-01-01T08:00:00Z")
-    started = {"name": "Start the full run", "conclusion": "success"}
-    latest = dict(recent, run_attempt=2, conclusion="cancelled") if rerun else recent
-    poller = sweep.github_poller.Poller(clock=lambda: now)
-    poller.set("heads", {"hr-relay": {"development": head}})
-    root = "repos/julianthant/hr-relay/actions"
-    responses = {
-        f"{root}/workflows/full.yml/runs?branch=development&per_page=100": {"workflow_runs": [no_op, latest]},
-        f"{root}/runs?per_page=100&status=queued": {
-            "workflow_runs": [{"head_branch": "task/other", "status": "queued"}] if busy else [],
-        },
-        f"{root}/runs?per_page=100&status=in_progress": {"workflow_runs": []},
-        f"{root}/runs/41/attempts/1": recent,
-    }
-    for run in (no_op, latest, recent):
-        ran = (run["id"], run["run_attempt"]) == (41, 1)
-        responses[f"{root}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"] = {"jobs": [
-            {"name": "decide", "steps": [started if ran else dict(started, conclusion="skipped")]},
-            {"name": "full", "conclusion": "failure" if ran else "skipped"},
-        ]}
-
-    def read(source, **query):
-        if source == "heads":
-            return {"hr-relay": {"development": moved_to or head}}
-        assert source == "full-run-admission", (source, query)
-        return roadmap.full_run_admission(poller)["data"]
-
-    def poll(endpoint, etag):
-        return 200, None, json.dumps(responses[endpoint])
-
-    with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output,
-          patch.object(sweep, "FULL_RUN_STAMP", Path(tmp) / "full-run.json"),
-          patch.object(sweep, "command", return_value="") as command,
-          patch.object(sweep.github_poller, "read", side_effect=read),
-          patch.object(poller.rest, "poll", side_effect=poll)):
-        for _ in range(10):
-            if roadmap.full_run_admission(poller)["data"] is not None:
-                break
-            poller.poll_details()
-        sweep.full_run_tick(now)
-    check.assertEqual(command.call_count, int(expected == "dispatched"), output.getvalue())
-    assert expected in output.getvalue(), output.getvalue()
-
-
-class FullRunAdmission(TestCase):
-    def assert_skips_without_dispatch(self, reason, **read_result):
-        with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output,
-              patch.object(sweep.github_poller, "read", **read_result) as read,
-              patch.object(sweep, "command") as command):
-            stamp = Path(tmp) / "full-run.json"
-            with patch.object(sweep, "FULL_RUN_STAMP", stamp):
-                sweep.full_run_tick(30_000)
-            self.assertFalse(stamp.exists())
-        read.assert_called_once_with("full-run-admission")
-        command.assert_not_called()
-        self.assertIn(f'"skipped: {reason}"', output.getvalue())
-
-    def test_pending_admission_leaves_the_stamp_and_workflow_untouched(self):
-        self.assert_skips_without_dispatch("roadmap full-run-admission lookup pending", return_value=None)
-
-    def test_unavailable_admission_leaves_the_stamp_and_workflow_untouched(self):
-        self.assert_skips_without_dispatch("roadmap server unavailable",
-                                           side_effect=sweep.github_poller.Unavailable("roadmap server unavailable"))
-
-    def test_same_head_already_failed_its_full_run(self):
-        check_full_run_admission("a" * 40, False, "already failed its full run")
-
-    def test_cancelled_rerun_preserves_an_earlier_terminal_attempt(self):
-        check_full_run_admission("a" * 40, False, "already failed its full run", rerun=True)
-
-    def test_new_head_with_idle_ci_dispatches(self):
-        check_full_run_admission("b" * 40, False, "dispatched")
-
-    def test_head_that_moves_during_admission_is_rechecked_next_sweep(self):
-        check_full_run_admission("b" * 40, False, "development moved during the admission check", moved_to="c" * 40)
-
-    def test_new_head_with_busy_ci_and_recent_full_run_skips(self):
-        check_full_run_admission("b" * 40, True, "started in the last 6 hours")
-
-    def test_busy_ci_dispatches_after_six_hours_even_with_recent_noop(self):
-        check_full_run_admission("b" * 40, True, "dispatched", real_run_at="1970-01-01T02:00:00Z")
 
 # Run fill against a real detached checkout and an Orca receipt with a pasted, unrun Grok prompt.
 with TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -3902,6 +3777,6 @@ class TicketRulesAcceptance(TestCase):
             check.assertEqual(len(starts), 2)
 
 suite = TestSuite(TestLoader().loadTestsFromTestCase(case)
-                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance, FullRunAdmission))
+                  for case in (SweepCleanPassAcceptance, WatchAcceptance, TicketRulesAcceptance))
 if not TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     sys.exit(1)

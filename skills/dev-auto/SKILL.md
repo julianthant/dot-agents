@@ -23,7 +23,7 @@ spend your context on judgment. Sweep mechanics: [references/sweep.md](reference
 ## What runs without you
 
 - **The sweep** starts coders for ready tickets, restarts dead coders on every host, finishes a dead worker's
-  cleanup, dispatches the development full run and starts the `signal`, `retro` and deepening
+  cleanup and starts the `signal`, `retro` and deepening
   audit workers. It refuses to start a ticket that owns an over-ceiling file (one the repository's size guard
   lists) with a live ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
 - **Coders** (`worker` skill) set their card, start a different-model reviewer through the seat

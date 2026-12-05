@@ -36,9 +36,9 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   that proof. When the task branch is the only published copy, preserve it.
   The sweep logs each removal. When closing out a ticket's claim and card, it
   records the outcome in Step while the card still tracks a worker.
-- **Full run and follow-ups.** Dispatch the development full workflow on its
-  existing schedule. Start a signal worker for a red full run the sweep
-  dispatched and start the retro worker once a week.
+- **Full run and follow-ups.** Start a signal worker when attempt 1 of an HR Relay
+  staging push full run fails. The sweep tracks discovered and pending run IDs
+  in `staging-signal.json`. Start the retro worker once a week.
 - **Deepening audit.** Every three days while the `Simplify the core` Area has an
   open issue, start one read-only worker on the hr-relay checkout. It writes one
   candidates file per top-level `src/` directory of `origin/development` under

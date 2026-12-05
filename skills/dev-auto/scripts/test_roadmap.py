@@ -516,38 +516,31 @@ class Roadmap(unittest.TestCase):
         self.assertFalse(response["stale"])
         self.assertEqual([(row["id"], row["head_branch"]) for row in response["data"]], [(7, "task/example")])
 
-    def test_full_run_admission_resolves_across_sweep_intervals_from_a_cold_cache(self):
-        sha = "a" * 40
+    def test_staging_full_run_lookup_survives_the_sweep_interval(self):
         root = f"repos/{github_poller.OWNER}/hr-relay/actions"
-        jobs_path = f"{root}/runs/17/attempts/1/jobs?per_page=100"
-        run = {"id": 17, "run_attempt": 1, "head_sha": sha, "status": "completed",
-               "event": "workflow_dispatch", "conclusion": "success"}
-        self.replies.update({
-            f"{root}/workflows/full.yml/runs?branch=development&per_page=100": R200.format(
-                tag="runs", body=json.dumps({"workflow_runs": [run]})),
-            jobs_path: R200.format(
-                tag="jobs", body=json.dumps({"jobs": [{"name": "full", "conclusion": "success"}]})),
-        })
+        path = f"{root}/workflows/full.yml/runs?branch=staging&event=push&per_page=100"
+        run = {"id": 17, "head_branch": "staging", "event": "push", "status": "in_progress"}
+        self.replies[path] = R200.format(tag="runs", body=json.dumps({"workflow_runs": [run]}))
         with roadmap.make_server(sweep.SNAPSHOT.parent, "127.0.0.1", 0, self.poller) as server:
-            url = f"http://127.0.0.1:{server.server_port}/full-run-admission"
+            url = f"http://127.0.0.1:{server.server_port}"
             serving = Thread(target=server.serve_forever, daemon=True)
             serving.start()
             try:
-                for expected_requests in (0, 1, 3):
-                    self.poller.set("heads", {"hr-relay": {"development": sha}})
-                    with urlopen(url, timeout=5) as response:
-                        result = json.load(response)
-                    self.assertFalse(result["stale"])
-                    self.assertEqual(len(self.sent), expected_requests)
-                    if expected_requests < 3:
-                        self.assertIsNone(result["data"])
-                        self.now += 180
-                        self.poller.poll_details()
-                self.assertIn("already passed its full run 17", result["data"]["reason"])
-                self.now += 15
+                with urlopen(f"{url}/full-runs?branch=staging", timeout=5) as response:
+                    self.assertIsNone(json.load(response)["data"])
+                self.now += 5
                 self.poller.poll_details()
-                self.assertNotIn(jobs_path, self.poller.demand)
-                self.assertEqual(sum(call[-1] == jobs_path for call in self.sent), 1)
+                self.now += 175
+                self.poller.poll_details()
+                with urlopen(f"{url}/full-runs?branch=staging", timeout=5) as response:
+                    result = json.load(response)
+                self.assertFalse(result["stale"])
+                self.assertEqual([row["id"] for row in result["data"]], [17])
+                self.assertTrue(all(call[-1] == path for call in self.sent))
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"{url}/full-run-admission", timeout=5)
+                self.assertEqual(error.exception.code, 404)
+                error.exception.close()
             finally:
                 server.shutdown()
                 serving.join(5)

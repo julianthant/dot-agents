@@ -3203,58 +3203,40 @@ def watch_liveness(show):
 
 FULL_RUN_REPO = "julianthant/hr-relay"
 FULL_RUN_WORKFLOW = "full.yml"
-FULL_RUN_BRANCH = "development"
-FULL_RUN_SECONDS = 20 * 60
-FULL_RUN_RECENT_SECONDS = 6 * 60 * 60
-FULL_RUN_EVENTS = ("schedule", "workflow_dispatch")
-FULL_RUN_STAMP = SNAPSHOT.with_name("full-run.json")
-
-
-def full_run_tick(now=None):
-    """Dispatch the development full run at most every 20 minutes when eligible."""
-    now = time.time() if now is None else now
-    last = read_stamp().get("at", 0)
-    if now - last < FULL_RUN_SECONDS:
-        log("full-run", "skipped: dispatched within 20 minutes")
-        return
-    try:
-        admission = github_state("full-run-admission")
-        reason = admission["reason"]
-        if not reason and github_state("heads").get("hr-relay", {}).get(FULL_RUN_BRANCH) != admission["head"]:
-            reason = "development moved during the admission check"
-    except OrcaError as error:
-        reason = str(error)
-    if reason:
-        log("full-run", f"skipped: {reason}")
-        return
-    out = command("gh", "workflow", "run", FULL_RUN_WORKFLOW, "-R", FULL_RUN_REPO, "--ref", FULL_RUN_BRANCH) or ""
-    # gh prints the created run's URL when GitHub returns it; signal_tick watches only runs it recorded.
-    # Runs still waiting for a signal survive the next dispatch.
-    stamp = {"at": now, "pending": read_stamp().get("pending", [])}
-    if m := re.search(r"/actions/runs/(\d+)", out):
-        stamp["pending"].append({"run": int(m[1])})
-    write_stamp(stamp)
-    log("full-run", f"dispatched {FULL_RUN_WORKFLOW} on {FULL_RUN_BRANCH}" + (f" as run {m[1]}" if m else ""))
+SIGNAL_STAMP = SNAPSHOT.with_name("staging-signal.json")
 
 
 def read_stamp():
     try:
-        stamp = json.loads(FULL_RUN_STAMP.read_text())
-    except (OSError, ValueError):
-        return {}
-    return stamp if isinstance(stamp, dict) else {}
+        return json.loads(SIGNAL_STAMP.read_text())
+    except FileNotFoundError:
+        return {"seen": [], "pending": []}
 
 
 def write_stamp(stamp):
-    FULL_RUN_STAMP.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = FULL_RUN_STAMP.with_suffix(".tmp")
+    SIGNAL_STAMP.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = SIGNAL_STAMP.with_suffix(".tmp")
     tmp.write_text(json.dumps(stamp))
-    tmp.replace(FULL_RUN_STAMP)
+    tmp.replace(SIGNAL_STAMP)
 
 
 def signal_tick(opts, checkout):
-    """Start one signal worker per dispatched full run whose own attempt concluded failure."""
+    """Start one signal worker per staging push full run whose first attempt failed."""
     stamp = read_stamp()
+    discovery_error = None
+    try:
+        runs = github_state("full-runs", branch="staging")
+    except OrcaError as e:
+        discovery_error = e
+        log("signal", {"reason": str(e)})
+    else:
+        pushed = {run["id"] for run in runs if run["head_branch"] == "staging" and run["event"] == "push"}
+        new_runs = sorted(pushed.difference(stamp["seen"]))
+        if new_runs:
+            stamp["seen"].extend(new_runs)
+            stamp["pending"].extend({"run": run_id} for run_id in new_runs)
+            write_stamp(stamp)
+
     failures = []
     for entry in list(stamp.get("pending", [])):
         run_id = entry["run"]
@@ -3303,6 +3285,8 @@ def signal_tick(opts, checkout):
             failures.append(run_id)
     if failures:
         raise OrcaError(f"signal pending for runs {failures}")
+    if discovery_error:
+        raise discovery_error
 
 
 def signal_run(opts, checkout, stamp, entry):
@@ -3316,7 +3300,7 @@ def signal_run(opts, checkout, stamp, entry):
         if any(t.get("task_title") == title for t in tasks):
             log("signal", {"run": run_id, "adopted": title})
             return True
-    # The dispatch is attempt 1; a manual rerun adds attempts under the same id. Read GitHub directly:
+    # A manual rerun adds attempts under the same id. Read attempt 1 directly from GitHub:
     # the roadmap drops an on-demand lookup unread for longer than the sweep interval.
     attempt = json.loads(command("gh", "api", f"repos/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"))
     if attempt.get("status") != "completed":
@@ -3325,7 +3309,7 @@ def signal_run(opts, checkout, stamp, entry):
         return True
     route = tuple(fleet_seat.LIM["chains"]["loop_worker"][0].split("/"))
     url = f"https://github.com/{FULL_RUN_REPO}/actions/runs/{run_id}/attempts/1"
-    spec = (f"/goal Group the failures of red full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause.\n"
+    spec = (f"/goal Group the failures of staging push full run {run_id} attempt 1 in {FULL_RUN_REPO} into one Bug per root cause.\n"
             f"{fleet_seat.role_prompt(route[0], 'signal')}\n"
             f"Use run {run_id} attempt 1 in {FULL_RUN_REPO} ({url}). "
             "Change no repository files; finish with worker_done listing the Bugs you filed or commented on.")
@@ -3621,7 +3605,6 @@ def scheduled_sweep(args):
                     step("fill", fill_tick, opts)
             step("state", advance)
             step("signal", signal_tick, opts, args.repo_paths[0])
-            step("full-run", full_run_tick)
             step("retro", retro_tick, opts, args.repo_paths[0])
             step("audit", audit_tick, opts, args.repo_paths)
 

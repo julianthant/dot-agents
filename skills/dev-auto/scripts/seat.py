@@ -724,6 +724,7 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 else:
                     requests.pop(retry_request, None)
             return receipt
+        # The host lock also covers the later reservation of this attempt.
         earlier = None
         if request:
             with edit_holds(requests_path) as requests:
@@ -926,8 +927,8 @@ def reviewer_start(cfg, args, body, run):
         spec = (f"/goal Review {sha} and return its verdict.\n"
                 f"{role_prompt(selected[0], 'reviewer')}\n"
                 f"Review {repo}#{args.issue} at SHA {sha} against base {base}.\n"
-                f"Send the posted verdict as status to run:{run_id}. Then send worker_done without a "
-                f"recipient to settle your task and notify your coordinator, coder Dispatch {coder}.")
+                f"Send worker_done without a recipient to settle your task and notify your coordinator, "
+                f"coder Dispatch {coder}; the issue comment is the durable verdict.")
         return ("--from", sender, "--run", run_id, "--worktree", "path:" + str(checkout),
                 "--task-title", f"#{args.issue} reviewer {sha}", "--spec", spec)
 

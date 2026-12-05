@@ -48,7 +48,7 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
 Coders own their review requests, including those they resume after a restart. The seat picker
 uses the coder's Dispatch and admitted claim to validate the request. It allows one live
 reviewer per issue and SHA, and can replace a settled reviewer when the issue has no verdict.
-The reviewer sends a status to the Run and delivers `worker_done` to the coder.
+The reviewer posts the verdict on the issue and delivers `worker_done` to the coder.
 
 The sweep retains one SQLite database, `starts.sqlite`, for restart receipts and partial cleanup.
 The seat picker also uses it to record coder models observed at green review requests. The roadmap shows workers from Project Agent, Agent state

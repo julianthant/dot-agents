@@ -661,7 +661,7 @@ def test_coder_review_start():
                 spec = argv[argv.index("--spec") + 1]
                 assert f"Review {repo}#165 at SHA {sha} against base origin/main." in spec
                 assert "coder-dispatch" in spec
-                assert "run:run" in spec
+                assert "issue comment is the durable verdict" in spec
             else:
                 assert starts == [], scenario
 

@@ -557,7 +557,8 @@ def test_coder_review_start():
     dispatch = {"id": "coder-dispatch", "runId": "run", "taskId": coder["id"],
                 "status": "dispatched", "assigneeHandle": "coder-pane"}
     worker = {"startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}
-    for scenario in ("wrong-issue", "missing-claim", "wrong-sender", "red-ci", "live-reviewer", "launch"):
+    for scenario in ("wrong-issue", "missing-claim", "wrong-sender", "stale-head", "red-ci",
+                     "older-green", "verdict-exists", "live-reviewer", "launch"):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             starts = []
@@ -589,17 +590,25 @@ def test_coder_review_start():
             def roadmap(source, **kwargs):
                 if source == "runs":
                     assert kwargs["sha"] == sha
-                    return [{"head_sha": sha, "head_branch": branch, "event": "pull_request",
-                             "path": ".github/workflows/tests.yml", "status": "completed",
-                             "conclusion": "failure" if scenario == "red-ci" else "success", "id": 2}]
+                    current = {"head_sha": sha, "head_branch": branch, "event": "pull_request",
+                               "path": ".github/workflows/tests.yml", "status": "completed",
+                               "conclusion": "failure" if scenario in ("red-ci", "older-green") else "success",
+                               "id": 2}
+                    if scenario == "older-green":
+                        return [{**current, "id": 1, "conclusion": "success"}, current]
+                    return [current]
                 if source == "agent-issues":
                     return []
                 assert source == "comments", source
-                return [{"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}]
+                request = {"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}
+                if scenario == "verdict-exists":
+                    return [request, {**request, "body": f"REVIEW VERDICT: PUSH {sha}", "id": 2}]
+                return [request]
 
             git = Mock(side_effect=lambda *argv: {
                 ("rev-parse", "HEAD"): sha, ("branch", "--show-current"): branch,
-                ("ls-remote", "origin", f"refs/heads/{branch}"): f"{sha}\trefs/heads/{branch}\n",
+                ("ls-remote", "origin", f"refs/heads/{branch}"):
+                    f"{'c' * 40 if scenario == 'stale-head' else sha}\trefs/heads/{branch}\n",
             }[argv])
 
             with (patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "coder-pane"}),

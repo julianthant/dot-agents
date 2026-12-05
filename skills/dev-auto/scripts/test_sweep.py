@@ -3054,7 +3054,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     launch.assert_called_once()
     check.assertIn('"host": "local", "active": 0, "target": 1', output.getvalue())
     check.assertNotIn("ticket target reached", output.getvalue())
-    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "full-run-admission"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "heads", "full-run-admission"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",

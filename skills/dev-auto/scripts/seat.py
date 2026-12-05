@@ -880,7 +880,8 @@ def reviewer_start(cfg, args, body, run):
     task = next((task for task in tasks if task["id"] == dispatch["taskId"]), {})
     if task_role(task) != "coder" or last_spec_line(task.get("spec")) != claim_line(args.repo, args.issue, held["sha"]):
         raise ClaimTaken("coder Dispatch does not own this issue's claim")
-    model = ((show["worker"].get("startOptions") or {}).get("launch") or {}).get("effective", {}).get("model")
+    options = (show.get("worker") or {}).get("startOptions") or {}
+    model = (((options.get("launch") or {}).get("effective")) or {}).get("model")
     if not model:
         raise ValueError("coder Dispatch has no confirmed model")
 
@@ -1019,6 +1020,8 @@ def main(argv=None):
     if args.role == "reviewer":
         if not args.claim or not args.coder_dispatch or not actor or not re.fullmatch(r"[0-9a-f]{40}", args.review_sha or ""):
             launch.error("reviewer requires --claim, --coder-dispatch, --from and a full lowercase --review-sha")
+        if args.host != "local":
+            launch.error("start the reviewer from the ticket worktree on its own execution host")
         if any((args.route, args.task, args.spec_file, args.worktree, args.retry_of, args.retry_request, args.run,
                 args.replaces, args.keep_open, args.abandon_previous)):
             launch.error("reviewer route, Run, worktree, brief and launch request come from the coder's review request")

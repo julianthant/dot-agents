@@ -6,8 +6,7 @@ operator's chat overrides both.
 
 ## Overview
 
-- Work arrives as an Orca orchestration task from the fleet (the sweep or the orchestrator, the
-  dedicated session bound to the Run) or directly from the operator. Planned work is a GitHub
+- Work arrives as an Orca orchestration task from Fleet or directly from the operator. Planned work is a GitHub
   issue in the repository's Project; your spec names it.
 - Complete authorized work. Resolve routine choices yourself; ask only for missing intent, changed
   scope or required permission. Preserve settled decisions.
@@ -28,8 +27,8 @@ operator's chat overrides both.
   report the handoff path in `worker_done` and stop. Never resume a session older than an hour;
   a fresh session continues from the handoff.
 - Plan with `/dev-plan`; execute with `/cook`. Planning alone never edits code or starts workers.
-  Only the sweep and the orchestrator start workers, through `seat.py start` in
-  `~/.agents/skills/dev-auto/scripts/`. Role procedures live in skills: `worker` (coder),
+  Fleet starts ready coders, and the orchestrator can start a coder with `fleet start`.
+  Role procedures live in skills: `worker` (coder),
   `reviewer` and `dev-auto` (orchestrator).
 - `/discuss` and `/grill` are stateless. Use `/grill` for real operator choices.
 
@@ -47,8 +46,8 @@ operator's chat overrides both.
 - Match checks to the changed behavior and the repository's gate schedule. Update relevant tests;
   if tests run, run lint too. Preserve assertions, membership, isolation, coverage floors and
   timeouts.
-- After pushing a task branch, run `~/.agents/skills/dev-auto/scripts/ci-wait "$(git rev-parse HEAD)"`.
-  WSL uses the Mac roadmap's tailnet URL in `ROADMAP_URL`. Report stale or unreachable data.
+- After pushing a task branch and opening its PR, run `fleet watch ci "$(git rev-parse HEAD)"`.
+  Use the configured Fleet tracking endpoint and report stale or unreachable data.
 - Report actual outcomes and unrun obligations. A worker's claim is not completion evidence.
 
 ## PR instructions

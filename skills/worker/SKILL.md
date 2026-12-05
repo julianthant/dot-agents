@@ -57,9 +57,8 @@ correct the cause and watch the new SHA. Record inherited failures and their evi
 
 ## Follow-up Bugs
 
-When the brief or a ruling calls for a follow-up Bug, use the
-[signal Bug template](../signal/SKILL.md#3-match-each-group-or-file-it) for the outcome,
-evidence, acceptance, stop condition and checks. Use these fields for the follow-up.
+When the brief or a ruling calls for a follow-up Bug, include its outcome, current evidence,
+acceptance criteria, stop condition and checks. Use these fields for the follow-up.
 
 ```
 Blocked by: <#n of the confirmed blocker if open, or none>
@@ -78,8 +77,10 @@ the whole directory. Use the target repository's PR base and an open milestone. 
 use the newest open Bug's milestone, with `Staging cut` as the fallback. Choose the kind,
 tier and routes that fit the fix and the operator's instructions.
 
-Follow [Publish and verify the Bug](../signal/SKILL.md#publish-and-verify-the-bug) to set the
-GitHub milestone, Bug type, Project card and blocker link. Before reporting the Bug, read it
+Create the issue with its milestone and set its GitHub type to Bug. Run
+`fleet ticket --project <repo> --body-file <ticket-file> --issue <n>` for the existing issue
+to set its Project card and any declared blocker. Put `# <title>` above the issue body in
+the ticket file. Before reporting the Bug, read it
 back from tracking and confirm the saved `Blocked by:`, `Branch:`, `Owned paths:`, `Coder:`,
 `Reviewer:` and `Tier:` lines, the milestone, the Bug type, the Project card and any blocker
 link. Correct discrepancies and read the issue back again.

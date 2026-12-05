@@ -2,6 +2,7 @@
 """Route fleet shell-tool GitHub reads through the roadmap."""
 
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -99,13 +100,20 @@ def slug(value):
 
 
 def repo_of(args, cwd):
+    repo = None
     for index, arg in enumerate(args):
         if arg in ("-R", "--repo"):
-            return slug(args[index + 1] if index + 1 < len(args) else "")
-        if arg.startswith(("-R", "--repo=")):
-            return slug(arg.partition("=")[2] if arg.startswith("--repo=") else arg[2:])
+            repo = args[index + 1] if index + 1 < len(args) else ""
+        elif arg.startswith(("-R", "--repo=")):
+            repo = arg.partition("=")[2] if arg.startswith("--repo=") else arg[2:]
+    if repo is not None:
+        return slug(repo)
     if args[:1] == ["api"] and (match := re.match(r"/?repos/([^/{]+/[^/{]+)(?:/|$)", api_request(args[1:])[1])):
         return match[1].lower()
+    if os.environ.get("GH_REPO"):
+        return slug(os.environ["GH_REPO"])
+    if not cwd:
+        return ""
     try:
         origin = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True,
                                 text=True, timeout=2, check=False).stdout.strip()
@@ -256,9 +264,11 @@ def main():
         event = json.load(sys.stdin)
         if event.get("tool_name") != "Bash":
             return
+        command = (event.get("tool_input") or {}).get("command", "")
         cwd = event.get("cwd") or "."
-        commands = [args for args in gh_commands((event.get("tool_input") or {}).get("command", ""))
-                    if served(args, cwd)]
+        # A cd or GH_REPO in the command can point gh away from the event's cwd.
+        origin = "" if re.search(r"\bGH_REPO=|(?:^|[\s;&|(])(?:cd|pushd)\b", command) else cwd
+        commands = [args for args in gh_commands(command) if served(args, origin)]
         reason = ""
         for args in commands:
             words = repo_options(args)

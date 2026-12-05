@@ -51,6 +51,15 @@ class UnservedRepoTest(unittest.TestCase):
                 for command in ("gh issue view 1", "gh api repos/{owner}/{repo}/pulls", "gh run watch 5"):
                     self.assertEqual(self.decide(command, checkout, git=True), expected, command)
 
+    def test_served_repo_hidden_from_cwd_denied(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            subprocess.run(["git", "init", "-q", checkout], check=True)
+            subprocess.run(["git", "-C", checkout, "remote", "add", "origin",
+                            f"https://github.com/{UNSERVED}.git"], check=True)
+            for command in (f"GH_REPO={SERVED[0]} gh issue view 1", "cd ../hr-relay && gh issue view 1",
+                            f"gh issue view 5 -R {UNSERVED} -R {SERVED[0]}"):
+                self.assertEqual(self.decide(command, checkout, git=True), "deny", command)
+
     def test_unknown_repo_denied(self):
         self.assertEqual(self.decide("gh issue view 1"), "deny")
 

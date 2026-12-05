@@ -144,7 +144,7 @@ class CiWaitHookTest(unittest.TestCase):
                 payload = {"tool_name": "Bash", "tool_input": {"command": command}}
                 out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
                 self.assertEqual(out["permissionDecision"], "deny")
-                self.assertIn("ci-wait <sha|branch>", out["permissionDecisionReason"])
+                self.assertIn("fleet watch ci <sha>", out["permissionDecisionReason"])
         for command in ("gh run view 123", "gh pr checks 42", "echo 'gh run watch 123'"):
             with self.subTest(command=command):
                 self.assertEqual(run("ci-wait.py", {"tool_name": "Bash", "tool_input": {"command": command}}), "")

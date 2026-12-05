@@ -405,7 +405,9 @@ def choose(cfg, routes, host, now, *, holds=None, prefer=None, avoid=()):
     reasons = []
     labels = [r["label"] + ": " for r in cfg.get("account", ()) if r.get("label")]
     for route in routes:
-        options = {"avoid": avoid} if holds is None else {"avoid": avoid, "holds": holds}
+        options = {"holds": holds} if holds is not None else {}
+        if avoid:
+            options["avoid"] = avoid
         if prefer and route[:3] == prefer[0][:3]:
             options["preferred"] = prefer[1]
         row, why = pick(cfg, *route[:3], host, now, **options)

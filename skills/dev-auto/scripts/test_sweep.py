@@ -3265,6 +3265,8 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
         shared.append(source)
         if source == "issues":
             return REAL_ROADMAP_READ(source, **query)
+        if source == "heads":
+            return {"hr-relay": {"development": sha}}
         check.assertEqual((source, query), ("full-runs", {"branch": "staging"}))
         return []
 
@@ -3314,7 +3316,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     launch.assert_called_once()
     check.assertIn('"host": "local", "active": 0, "target": 1', output.getvalue())
     check.assertNotIn("ticket target reached", output.getvalue())
-    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "full-runs"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "full-runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",

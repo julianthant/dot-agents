@@ -17,6 +17,22 @@ def reads(repo):
             f"gh run watch 4 --repo {repo}")
 
 
+def flagged_reads(repo):
+    comments = f"gh api repos/{repo}/issues/13/comments"
+    runs = f"gh run list --repo {repo} --commit {'a' * 40}"
+    return (
+        f"{comments} --jq '.[] | .user.login + \": \" + .body'",
+        f"gh issue view 13 --repo {repo} --comments",
+        runs,
+        f"{comments} > comments.json; echo; jq . comments.json; {runs}",
+        f"{comments} -p corsair 2>>'error log' >comments.json",
+        f"gh api -iH 'Accept: application/json' repos/{repo}/issues/13/comments",
+        f"{comments} --template '|'",
+        f"gh issue view --comments https://github.com/{repo}/issues/13",
+        f"gh pr checks --watch https://github.com/{repo}/pull/13",
+    )
+
+
 class UnservedRepoTest(unittest.TestCase):
     def decide(self, command, cwd=None, git=False):
         with tempfile.TemporaryDirectory() as t:
@@ -37,6 +53,16 @@ class UnservedRepoTest(unittest.TestCase):
         for command in reads(UNSERVED):
             with self.subTest(command=command):
                 self.assertEqual(self.decide(command), "")
+
+    def test_flagged_reads_follow_the_target_repository(self):
+        for repo, expected in ((UNSERVED, ""), *((repo, "deny") for repo in SERVED)):
+            for command in flagged_reads(repo):
+                with self.subTest(command=command):
+                    self.assertEqual(self.decide(command), expected)
+
+    def test_url_used_as_format_value_does_not_set_repository(self):
+        command = f"gh issue view 13 --repo {SERVED[0]} --template https://github.com/{UNSERVED}/issues/13"
+        self.assertEqual(self.decide(command), "deny")
 
     def test_mixed_command_denied(self):
         command = f"gh issue view 1 -R {UNSERVED} && gh issue view 2 -R {SERVED[1]}"

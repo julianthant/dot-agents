@@ -558,10 +558,12 @@ def test_coder_review_start():
                 "status": "dispatched", "assigneeHandle": "coder-pane"}
     worker = {"startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}
     for scenario in ("wrong-issue", "missing-claim", "wrong-sender", "stale-head", "red-ci",
-                     "older-green", "verdict-exists", "live-reviewer", "launch"):
+                     "older-green", "verdict-exists", "live-reviewer", "launch", "replace-settled"):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             starts = []
+            reviewer_status = {}
+            verdict_posted = False
             args = ["start", "--role", "reviewer", "--repo", "dot-agents", "--issue", str(issue),
                     "--claim", claim_sha, "--checkout", str(root), "--host", "local",
                     "--from", "other-pane" if scenario == "wrong-sender" else "coder-pane",
@@ -573,7 +575,10 @@ def test_coder_review_start():
             def runtime(*argv, **kwargs):
                 match argv[:2]:
                     case "orchestration", "worker-show":
-                        return {"dispatch": dispatch, "worker": worker}
+                        target = argv[argv.index("--dispatch") + 1]
+                        if target == dispatch["id"]:
+                            return {"dispatch": dispatch, "worker": worker}
+                        return {"dispatch": {"id": target, "status": reviewer_status[target]}}
                     case "orchestration", "task-list":
                         return {"tasks": tasks}
                     case "orchestration", "worker-list":
@@ -583,9 +588,19 @@ def test_coder_review_start():
                         return {"claude": {"activeAccountId": "seat"}}
                     case "orchestration", "worker-start":
                         starts.append(argv)
-                        return {"dispatchId": "review-dispatch",
-                                "effects": [{"kind": "terminal", "role": "agent", "id": "review-pane"}]}
+                        worker_dispatch = f"review-dispatch-{len(starts)}"
+                        reviewer_status[worker_dispatch] = "dispatched"
+                        return {"dispatchId": worker_dispatch,
+                                "effects": [{"kind": "terminal", "role": "agent", "id": f"review-pane-{len(starts)}"}]}
                 raise AssertionError(argv)
+
+            request_comment = {"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}
+            verdict_comment = {**request_comment, "body": f"REVIEW VERDICT: PUSH {sha}", "id": 2}
+
+            def github(*argv):
+                if f"repos/{repo}/issues/{issue}/comments?per_page=100" in argv:
+                    return json.dumps([[request_comment, verdict_comment] if verdict_posted else [request_comment]])
+                return body
 
             def roadmap(source, **kwargs):
                 if source == "runs":
@@ -600,10 +615,7 @@ def test_coder_review_start():
                 if source == "agent-issues":
                     return []
                 assert source == "comments", source
-                request = {"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}
-                if scenario == "verdict-exists":
-                    return [request, {**request, "body": f"REVIEW VERDICT: PUSH {sha}", "id": 2}]
-                return [request]
+                return [request_comment, verdict_comment] if scenario == "verdict-exists" else [request_comment]
 
             git = Mock(side_effect=lambda *argv: {
                 ("rev-parse", "HEAD"): sha, ("branch", "--show-current"): branch,
@@ -622,24 +634,34 @@ def test_coder_review_start():
                   patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
                   patch.object(sweep, "runtime", side_effect=runtime),
                   patch.object(sweep, "github_state", side_effect=roadmap),
-                  patch.object(sweep, "command", return_value=body),
+                  patch.object(sweep, "command", side_effect=github),
                   patch.object(sweep, "worker_settings"), patch.object(sweep, "project_meta"),
                   redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
                 code = pick.main(args)
-                if scenario == "launch":
+                if scenario in ("launch", "replace-settled"):
                     assert code == 0, errors.getvalue()
-                    assert pick.main(args) == 1, "a second launch of the same SHA must be refused"
+                    assert pick.main(args) == 1, "a live reviewer must prevent a duplicate launch"
+                    if scenario == "replace-settled":
+                        reviewer_status["review-dispatch-1"] = "failed"
+                        verdict_posted = True
+                        assert pick.main(args) == 1, "a recently posted verdict must prevent a replacement"
+                        assert len(starts) == 1
+                        verdict_posted = False
+                        assert pick.main(args) == 0, errors.getvalue()
+                        assert pick.main(args) == 1, "the live replacement must prevent a duplicate launch"
                 else:
                     assert code == 1, errors.getvalue()
-            if scenario == "launch":
-                assert len(starts) == 1
-                argv = starts[0]
+            if scenario in ("launch", "replace-settled"):
+                assert len(starts) == (2 if scenario == "replace-settled" else 1), starts
+                assert len({argv[argv.index("--retry-request") + 1] for argv in starts}) == len(starts)
+                argv = starts[-1]
                 assert argv[argv.index("--agent") + 1] == "claude"
                 assert argv[argv.index("--worktree") + 1] == "path:" + str(root.resolve())
                 assert "--retry-request" in argv
                 spec = argv[argv.index("--spec") + 1]
                 assert f"Review {repo}#165 at SHA {sha} against base origin/main." in spec
-                assert "Dispatch coder-dispatch" in spec
+                assert "coder-dispatch" in spec
+                assert "run:run" in spec
             else:
                 assert starts == [], scenario
 

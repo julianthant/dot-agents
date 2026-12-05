@@ -426,10 +426,11 @@ def numbered_details(query, keys):
     return rows
 
 
-def full_run_sample(poller):
+def full_run_sample(poller, branch="development"):
     root = f"repos/{github_poller.OWNER}/hr-relay/actions"
+    event = "&event=push" if branch == "staging" else ""
     sample = poller.demand_sample(f"{root}/workflows/{sweep.FULL_RUN_WORKFLOW}/runs?"
-                                  f"branch={sweep.FULL_RUN_BRANCH}&per_page=100",
+                                  f"branch={branch}{event}&per_page=100",
                                   keep_for=github_poller.SWEEP_LOOKUP_SECONDS)
     rows = sorted(github_poller.runs(sample.data), key=github_poller.run_order,
                   reverse=True) if sample.data is not None else None
@@ -473,71 +474,6 @@ def executed_full_run(poller):
     except github_poller.Unavailable:
         return None
     return None
-
-
-def full_run_verdict(poller, run, *, request):
-    for attempt in range(run["run_attempt"], 0, -1):
-        if attempt == run["run_attempt"]:
-            row = run
-        elif request:
-            sample = poller.read("runs", {"repo": "hr-relay", "id": str(run["id"]), "attempt": str(attempt)})
-            row = sample["data"] if not sample["stale"] else None
-        else:
-            return None
-        if row is None or (evidence := full_run_job_evidence(poller, row, request=request)) is None:
-            return None
-        outcome, _ = evidence
-        if outcome == "success":
-            return "passed"
-        if outcome == "failure" and row["conclusion"] == "failure":
-            return "failed"
-    return ""
-
-
-def full_run_admission(poller):
-    now = poller.clock()
-    heads = poller.samples["heads"].answer(now)
-    page = full_run_sample(poller).answer(now)
-    pending = github_poller.Sample(None, now).answer(now)
-    if heads["stale"] or page["stale"] or page["data"] is None:
-        return pending
-    head = (heads["data"] or {}).get("hr-relay", {}).get(sweep.FULL_RUN_BRANCH)
-    if not head:
-        return pending
-
-    def decision(reason=None):
-        return github_poller.Sample({"head": head, "reason": reason}, now).answer(now)
-
-    rows = page["data"]
-    if any(run["status"] in ("queued", "in_progress", "waiting", "requested", "pending") for run in rows):
-        return decision("a full run is already queued or running")
-    completed = [run for run in rows if run["event"] in sweep.FULL_RUN_EVENTS and run["status"] == "completed"]
-    unresolved = False
-    for run in completed:
-        if run["head_sha"] != head:
-            continue
-        verdict = full_run_verdict(poller, run, request=not unresolved)
-        if verdict is None:
-            unresolved = True
-        elif verdict:
-            return decision(f"development {head} already {verdict} its full run {run['id']}")
-    if unresolved:
-        return pending
-
-    active = [poller.read("runs", {"repo": "hr-relay", "status": status}) for status in ("queued", "in_progress")]
-    if not any(row["data"] and not row["stale"] for row in active):
-        return pending if any(row["stale"] or row["data"] is None for row in active) else decision()
-
-    cutoff = datetime.datetime.fromtimestamp(now - sweep.FULL_RUN_RECENT_SECONDS, datetime.timezone.utc)
-    for run in completed:
-        if datetime.datetime.fromisoformat(run["created_at"]) < cutoff:
-            break
-        evidence = full_run_job_evidence(poller, run, request=not unresolved)
-        if evidence is None:
-            unresolved = True
-        elif evidence[1]:
-            return decision(f"CI is busy and full run {run['id']} started in the last 6 hours")
-    return pending if unresolved else decision()
 
 
 ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -847,12 +783,13 @@ def make_server(directory, bind, port, poller=None, stream=None):
                     return self.send_json({"error": str(e)}, 400)
                 except github_poller.Unavailable as e:
                     return self.send_json({"error": str(e)}, 503)
-            if source in ("full-runs", "full-run-admission", "failed-job-log"):
+            if source in ("full-runs", "failed-job-log"):
                 try:
                     if source == "full-runs":
-                        return self.send_json(full_run_sample(poller).answer(poller.clock()))
-                    if source == "full-run-admission":
-                        return self.send_json(full_run_admission(poller))
+                        branch = query.get("branch", "development")
+                        if branch not in ("development", "staging"):
+                            raise ValueError("full-runs branch must be development or staging")
+                        return self.send_json(full_run_sample(poller, branch).answer(poller.clock()))
                     return self.send_json(failed_job_log(poller, query))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)

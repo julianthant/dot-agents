@@ -5,6 +5,7 @@ __pycache__/
 node_modules/
 .orca-skill-backups/
 .concord/
+/roadmap/
 skills/dev-auto/accounts.toml
 skills/dev-auto/accounts.toml.bak*
 skills/dev-auto/holds.json

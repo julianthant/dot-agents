@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 SOURCE_JSON = {
     ".skill-lock.json",
     "hooks/ci-wait.json",
+    "hooks/no-local-tests.json",
     "skills/analyze/evals/evals.json",
     "skills/discuss/evals/evals.json",
     "skills/docs/evals/evals.json",

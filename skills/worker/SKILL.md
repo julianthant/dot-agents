@@ -46,7 +46,8 @@ the last confirmed step.
 ## Code and CI
 
 Write a failing regression test for new or changed behavior. Preserve existing assertions,
-coverage and timeouts. Run checks according to the repo and ticket. Stage exact paths, commit
+coverage and timeouts. Never run tests, typecheck or lint on the Mac: push and read them in CI with
+`fleet watch ci`, or run them on the WSL host. Run other checks according to the repo and ticket. Stage exact paths, commit
 by logical step, and self-review against the brief before publishing.
 
 Update from the base as the repository requires and push only the authorized task branch.

@@ -55,6 +55,35 @@ Open or update its draft PR with the PR skill. Track CI running and start
 for that exact SHA when the watcher reports. On red CI, inspect the job logs, track Fixing,
 correct the cause and watch the new SHA. Record inherited failures and their evidence.
 
+## Follow-up Bugs
+
+When the brief or a ruling calls for a follow-up Bug, use the
+[signal Bug template](../signal/SKILL.md#3-match-each-group-or-file-it) for the outcome,
+evidence, acceptance, stop condition and checks. Use these fields for the follow-up.
+
+```
+Blocked by: <#n of the confirmed blocker if open, or none>
+Branch: `task/<area>/<short-cause>`. PR into <target branch>.
+Owned paths: <exact repo-relative source path>, <exact repo-relative test path>
+Milestone: <selected open milestone title>
+Skills: worker, <other skills needed for the fix>
+Kind: backend
+Coder: <route>
+Reviewer: <route>
+Tier: backend, <easy or hard>
+```
+
+List the exact owned paths on one line, separated by commas. Use a glob only for ownership of
+the whole directory. Use the target repository's PR base and an open milestone. For hr-relay,
+use the newest open Bug's milestone, with `Staging cut` as the fallback. Choose the kind,
+tier and routes that fit the fix and the operator's instructions.
+
+Follow [Publish and verify the Bug](../signal/SKILL.md#publish-and-verify-the-bug) to set the
+GitHub milestone, Bug type, Project card and blocker link. Before reporting the Bug, read it
+back from tracking and confirm the saved `Blocked by:`, `Branch:`, `Owned paths:`, `Coder:`,
+`Reviewer:` and `Tier:` lines, the milestone, the Bug type, the Project card and any blocker
+link. Correct discrepancies and read the issue back again.
+
 ## Review and land
 
 1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,

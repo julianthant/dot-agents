@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Route fleet shell-tool GitHub reads through the roadmap."""
+"""Route tracked GitHub reads and CI waits through Fleet."""
 
 import json
 import os
@@ -20,16 +20,14 @@ WRITES = {
     "workflow": {"run", "enable", "disable"},
     "run": {"cancel", "rerun", "delete"},
 }
-RUNS = "/runs?repo=<repo>"
-JOBS = "/jobs?repo=<repo>&id=<run-id>&attempt=<attempt>"
-LOG = "/failed-job-log?repo=<repo>&id=<run-id>&attempt=<attempt>"
-ISSUE = "/issues?number=<issue> or /agent-issues?number=<issue>"
-COMMENTS = "/comments?repo=<repo>&number=<issue>&page=1"
-PR = "/prs?repo=<repo>&number=<pr>"
+RUNS = "/api/runs?repo=<repo>"
+ISSUES = "/api/issues?repo=<repo>"
+ISSUE = ISSUES + "&number=<issue>"
+PULLS = "/api/pulls?repo=<repo>"
 SERVED = {"julianthant/hr-relay", "julianthant/dot-agents"}
 SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
 ITEM_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/[0-9]+/?(?:[?#].*)?$", re.I)
-CI_WAIT = "Use ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch> to wait for task CI."
+CI_WAIT = "Use fleet watch ci <sha> to wait for task CI."
 SEPARATORS = ";&|()\n`"
 FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field")
 FORMAT_FLAGS = ("-q", "-t", "--jq", "--template")
@@ -254,23 +252,33 @@ def api_route(args, cwd):
         return None
     if path and path != "graphql" and method in ("POST", "PATCH", "PUT", "DELETE"):
         return None
-    if re.search(r"/actions/jobs/\d+/logs$", path):
-        return LOG
+    if method == "GET" and re.fullmatch(
+        r"repos/[^/]+/[^/]+/actions/(?:jobs/\d+/logs|runs/\d+/(?:attempts/\d+/)?jobs)", path
+    ):
+        return None
     if "/actions/" in path:
-        if "/jobs" in path:
-            return JOBS
-        if "/workflows/full.yml/" in path:
-            return "/full-runs"
-        return RUNS + "&id=<run-id> or " + RUNS + "&branch=<branch>"
-    if re.search(r"/issues/\d+/comments$", path):
-        return COMMENTS
-    if "/issues" in path:
+        return RUNS
+    if re.search(r"/issues/\d+(?:/|$)", path):
         return ISSUE
-    if re.search(r"/pulls/\d+(?:/|$)", path):
-        return PR
+    if "/issues" in path:
+        return ISSUES
     if "/pulls" in path:
-        return "/prs"
-    return "/status for the available GitHub data"
+        return PULLS
+    return "/api/status"
+
+
+def run_logs(args):
+    flags = {}
+    options = iter(args)
+    for arg in options:
+        flag, equals, value = arg.partition("=")
+        if flag == "--":
+            break
+        if not equals and flag in (*FORMAT_FLAGS, "--json", "-a", "--attempt", "-j", "--job", "-R", "--repo"):
+            next(options, None)
+        elif flag in ("--log", "--log-failed"):
+            flags[flag] = not equals or value in ("true", "True", "TRUE", "t", "T", "1")
+    return any(flags.values())
 
 
 def read_route(args, cwd):
@@ -283,20 +291,14 @@ def read_route(args, cwd):
     if action in WRITES.get(category, ()):
         return None
     if category == "run":
-        if "full.yml" in args or any(arg.endswith("=full.yml") for arg in args):
-            return "/full-runs"
-        if action == "view" and any(arg in ("--log", "--log-failed") for arg in args):
-            return LOG
-        if action in ("view", "watch"):
-            return RUNS + "&id=<run-id>"
-        return RUNS + "&branch=<branch> or " + RUNS + "&sha=<sha>"
+        if action == "download" or (action == "view" and run_logs(args[2:])):
+            return None
+        return RUNS
     if category == "issue":
-        return ISSUE if action == "view" else "/issues or /agent-issues"
+        return ISSUE if action == "view" else ISSUES
     if category == "pr":
-        return PR if action in ("view", "checks", "diff", "checkout") else "/prs"
-    if category == "project":
-        return "/project"
-    return "/status for the available GitHub data"
+        return PULLS
+    return "/api/status"
 
 
 def main():
@@ -314,11 +316,14 @@ def main():
             words = repo_options(args)
             if words[:2] == ["run", "watch"] or (words[:2] == ["pr", "checks"]
                     and any(arg in ("--watch", "--watch=true", "-w") for arg in words)):
-                reason = f"CI uses the roadmap. {CI_WAIT}"
+                reason = CI_WAIT
                 break
-        route = next((route for args in commands if (route := read_route(args, cwd))), None)
-        if route and is_worker():
-            reason = f"Fleet GitHub reads use the roadmap. Request {route} from ROADMAP_URL."
+        if not reason:
+            route = next((route for args in commands if (route := read_route(args, cwd))), None)
+            if route and is_worker():
+                reason = f"Request {route} from FLEET_API_URL."
+                if route == RUNS or any(repo_options(args)[:2] == ["pr", "checks"] for args in commands):
+                    reason += f" {CI_WAIT}"
     except ValueError:
         return
     if reason:

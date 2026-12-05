@@ -35,14 +35,17 @@ def flagged_reads(repo):
 
 
 class UnservedRepoTest(unittest.TestCase):
-    def decide(self, command, cwd=None, git=False):
+    def check(self, command, cwd=None, git=False):
         with tempfile.TemporaryDirectory() as t:
             env = worker_env(t)
             if git:
                 env["PATH"] += ":" + str(Path(shutil.which("git")).parent)
             payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or t}
             out = run("ci-wait.py", payload, **env)
-            return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else ""
+            return json.loads(out)["hookSpecificOutput"] if out else {}
+
+    def decide(self, command, cwd=None, git=False):
+        return self.check(command, cwd, git).get("permissionDecision", "")
 
     def test_workers_can_read_ci_logs_timings_and_artifacts(self):
         for repo in (*SERVED, UNSERVED):
@@ -51,6 +54,7 @@ class UnservedRepoTest(unittest.TestCase):
                 f"gh run view 123 -R {repo} --log",
                 f"gh run view 123 -R {repo} --log-failed",
                 f"gh run view 123 -R {repo} --job 456 --log",
+                f"gh run view 123 -R {repo} --log=true",
                 f"gh api {actions}/runs/123/jobs --paginate",
                 f"gh api --method GET '{actions}/runs/123/attempts/2/jobs?per_page=100'",
                 f"gh api {actions}/jobs/456/logs",
@@ -58,6 +62,40 @@ class UnservedRepoTest(unittest.TestCase):
             ):
                 with self.subTest(command=command):
                     self.assertEqual(self.decide(command), "")
+
+    def test_ci_status_polls_use_fleet_watch(self):
+        repo = SERVED[0]
+        for command in (
+            f"gh run watch 123 -R {repo}",
+            f"gh pr checks 42 --watch -R {repo}",
+            f"while gh run view 123 -R {repo} --json status; do sleep 5; done",
+            f"until gh pr checks 42 -R {repo}; do sleep 5; done",
+            f"gh run list -w full.yml -R {repo}",
+            f"gh api repos/{repo}/actions/workflows/full.yml/runs",
+            f"gh run view 123 -R {repo} --log --log=false",
+            f"gh run view 123 -R {repo} --json status --jq '--log'",
+        ):
+            with self.subTest(command=command):
+                decision = self.check(command)
+                self.assertEqual(decision["permissionDecision"], "deny")
+                reason = decision["permissionDecisionReason"]
+                self.assertIn("fleet watch ci <sha>", reason)
+                for retired in ("ROADMAP_URL", "/failed-job-log", "/full-runs", "ci-wait <sha|branch>"):
+                    self.assertNotIn(retired, reason)
+
+    def test_tracked_read_guidance_uses_fleet_api(self):
+        repo = SERVED[0]
+        for command, route in (
+            (f"gh issue view 1 -R {repo}", "/api/issues?repo=<repo>&number=<issue>"),
+            (f"gh api repos/{repo}/issues/1/comments", "/api/issues?repo=<repo>&number=<issue>"),
+            (f"gh pr view 2 -R {repo}", "/api/pulls?repo=<repo>"),
+            (f"gh run list -R {repo}", "/api/runs?repo=<repo>"),
+            (f"gh project list -R {repo}", "/api/status"),
+        ):
+            with self.subTest(command=command):
+                decision = self.check(command)
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertIn(f"{route} from FLEET_API_URL", decision["permissionDecisionReason"])
 
     def test_served_reads_denied(self):
         for repo in SERVED:

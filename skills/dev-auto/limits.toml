@@ -3,6 +3,8 @@
 # Accounts switch only through /handoff: the worker writes its handoff, then a fresh session
 # continues it. Never --resume a handed-off session.
 # Fable counts as Opus. Caps count live sessions on the account across every host.
+# A Claude row in accounts.toml may set `opus` and `sonnet` to lower its plan's caps (0 allows
+# none), and `opus_as = "<model>/<effort>"` to run its Opus routes as that model, Fable on any plan.
 
 # A Claude session idle past its 1-hour prompt cache re-reads its whole context.
 [claude.pro]

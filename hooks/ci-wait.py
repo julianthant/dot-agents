@@ -28,11 +28,19 @@ COMMENTS = "/comments?repo=<repo>&number=<issue>&page=1"
 PR = "/prs?repo=<repo>&number=<pr>"
 SERVED = {"julianthant/hr-relay", "julianthant/dot-agents"}
 SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
+ITEM_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/[0-9]+/?(?:[?#].*)?$", re.I)
 CI_WAIT = "Use ~/.agents/skills/dev-auto/scripts/ci-wait <sha|branch> to wait for task CI."
 SEPARATORS = ";&|()\n`"
 FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field")
+FORMAT_FLAGS = ("-q", "-t", "--jq", "--template")
 GRAPHQL_TOKENS = re.compile(r'"""(?:\\.|(?!""").)*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*|[A-Za-z_]\w*|[{}()[\]@]', re.S)
 SHELL_QUOTED = r"'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\""
+SHELL_TOKENS = re.compile(
+    rf"(?P<comment>\#[^\n]*)|(?P<redirect>&>>?|[0-9]*(?:<<<|<<-?|>>|<>|[<>][&|]?))"
+    rf"|(?P<separator>[{re.escape(SEPARATORS)}])"
+    rf"|(?P<word>(?:{SHELL_QUOTED}|\\[\s\S]|[^ \t\r<>'\"\\{re.escape(SEPARATORS)}])+)"
+    r"|(?P<invalid>[^ \t\r])"
+)
 HEREDOC_TOKENS = re.compile(
     rf"""{SHELL_QUOTED}|\\[\s\S]|(?<![^ \t\n;&|()])\#[^\n]*|(?P<newline>\n)"""
     rf"""|(?<!<)<<(?!<)(?P<tabs>-?)[ \t]*(?P<delimiter>(?:{SHELL_QUOTED}|\\.|[^\\\s'"<>&;|()])+)"""
@@ -69,14 +77,21 @@ def shell_source(command):
 
 def gh_commands(command):
     # shortcut: handles direct shell invocations, use a shell parser if the fleet needs to inspect embedded programs.
-    shell = shlex.shlex(shell_source(command), posix=True, punctuation_chars=SEPARATORS)
-    shell.whitespace = " \t\r"
-    shell.whitespace_split = True
     words = []
-    for token in [*shell, ";"]:
-        if not token or any(char not in SEPARATORS for char in token):
-            words.append(token)
+    redirect = False
+    for token in SHELL_TOKENS.finditer(shell_source(command) + "\n"):
+        if token["comment"]:
             continue
+        if token["redirect"]:
+            redirect = True
+            continue
+        if not token["separator"]:
+            word, = shlex.split(token[0])
+            if not redirect:
+                words.append(word)
+            redirect = False
+            continue
+        redirect = False
         while words and (words[0] in ("command", "exec", "env", "time", "!", "if", "elif",
                                      "then", "else", "do", "while", "until", "{")
                          or re.match(r"[A-Za-z_][A-Za-z_0-9]*=", words[0])):
@@ -99,7 +114,35 @@ def slug(value):
     return f"{match[1]}/{match[2]}".lower() if match else ""
 
 
+def item_url_repo(args):
+    if args[:2] == ["issue", "view"]:
+        kind = "issues"
+    elif args[:1] == ["pr"] and args[1:2] in (["view"], ["checks"], ["diff"], ["checkout"]):
+        kind = "pull"
+    else:
+        return ""
+    options = iter(args[2:])
+    for arg in options:
+        if arg == "--":
+            arg = next(options, "")
+        elif arg in (*FORMAT_FLAGS, "--json", "-R", "--repo", "-i", "--interval"):
+            next(options, None)
+            continue
+        elif arg.startswith("-"):
+            continue
+        match = ITEM_URL.fullmatch(arg)
+        return match[1].lower() if match and match[2].lower() == kind else ""
+    return ""
+
+
 def repo_of(args, cwd):
+    words = repo_options(args)
+    if words[:1] == ["api"]:
+        path = api_request(words[1:])[1]
+        if match := re.match(r"repos/([^/{]+/[^/{]+)(?:/|$)", path):
+            return match[1].lower()
+    elif repo := item_url_repo(words):
+        return repo
     repo = None
     for index, arg in enumerate(args):
         if arg in ("-R", "--repo"):
@@ -108,8 +151,6 @@ def repo_of(args, cwd):
             repo = arg.partition("=")[2] if arg.startswith("--repo=") else arg[2:]
     if repo is not None:
         return slug(repo)
-    if args[:1] == ["api"] and (match := re.match(r"/?repos/([^/{]+/[^/{]+)(?:/|$)", api_request(args[1:])[1])):
-        return match[1].lower()
     if os.environ.get("GH_REPO"):
         return slug(os.environ["GH_REPO"])
     if not cwd:
@@ -139,21 +180,20 @@ def api_request(args):
             endpoints.extend(options)
             break
         flag, equals, value = arg.partition("=")
-        if flag.startswith("-X") and flag != "-X":
-            method = arg[2:]
-        elif flag in ("-X", "--method"):
+        if short := re.fullmatch(r"-i*([XFfHqtp])(.*)", arg, re.S):
+            flag, equals = "-" + short[1], short[2]
+            value = equals.removeprefix("=")
+        if flag in ("-X", "--method"):
             method = value if equals else next(options, "")
-        elif flag in FIELD_FLAGS or arg.startswith(("-f", "-F")):
-            if flag not in FIELD_FLAGS:
-                flag, value = arg[:2], arg[2:]
-            elif not equals:
+        elif flag in FIELD_FLAGS:
+            if not equals:
                 value = next(options, "")
             name, separator, value = value.partition("=")
             if separator:
                 fields[name] = (value, flag in ("-F", "--field"))
         elif flag == "--input":
             input_file = value if equals else next(options, "")
-        elif flag in ("-H", "-q", "-t", "--header", "--jq", "--template", "--hostname", "--preview", "--cache"):
+        elif flag in (*FORMAT_FLAGS, "-H", "-p", "--header", "--hostname", "--preview", "--cache"):
             if not equals:
                 next(options, None)
         elif not arg.startswith("-"):

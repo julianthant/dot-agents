@@ -21,7 +21,7 @@ every verb's flags and receipts.
 - Redo a step the loop or a worker owns, or write a lease row or card that belongs to a session.
 - Type into a worker's terminal or switch an Orca account.
 - Name a model in a ticket or a ruling. Tickets carry `Tier:` and `Kind:`; routes and role models
-  live in the machine config (`~/.config/agentic-loop/config.toml`).
+  live in the machine config.
 
 ## How the fleet fits together
 

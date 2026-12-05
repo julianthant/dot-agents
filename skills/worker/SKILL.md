@@ -75,9 +75,16 @@ correct the cause and watch the new SHA. Record inherited failures and their evi
    post-merge checks from the verdict into the issue acceptance notes. Merge using the
    repository's required checks and merge method. If the head changes, repeat CI and any
    required review before merging.
-4. Confirm the merge and issue closure in tracking. Record the PR, merge commit and CI evidence,
-   then run `fleet finish` and stop once it succeeds. If interrupted after merge, rerun it to
-   complete the report and cleanup.
+4. Confirm the merge and issue closure in tracking. Post one close comment on the issue with this
+   exact first line: `Review cost: <route>, <n> FIX rounds`. Copy the value of the issue's
+   `Reviewer:` line verbatim, or use `none` and zero rounds if no reviewer ran. Count the
+   ticket's trusted FIX verdicts across all rounds. Keep the literal `FIX rounds` for every count.
+
+   Example: `Review cost: claude / claude-opus-5-5 / medium, 1 FIX rounds`
+
+   Record the PR, merge commit, CI evidence and close comment, then run `fleet finish` and stop
+   once it succeeds. If interrupted after merge, check for the close comment before posting it
+   and rerun `fleet finish` to complete the report and cleanup.
 
 ## Handoff
 

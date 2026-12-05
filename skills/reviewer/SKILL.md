@@ -32,7 +32,13 @@ even if the branch moved. Leave the coder's worktree untouched.
 ## Verdict
 
 Write findings to a scratch file. Put blocking findings first, with `file:line`, impact and
-the fix needed. Label non-blocking findings and list any outstanding live checks under
+the fix needed. End each blocker with `Checkable: yes (<lint | test | guard | evidence script>)`
+using exactly one of those check types, or with `Checkable: no`. Use yes when a deterministic
+check could have failed on the issue before review. Reserve this marker for blockers.
+
+Example: `1. parser.py:42 accepts an empty route. Reject it before recording the verdict. Checkable: yes (test)`
+
+Put any non-blocking findings under `Non-blocking findings:` and outstanding live checks under
 `Post-merge checks:`. Keep account details, terminal handles and local paths out of the file.
 Use PUSH only when no blocker remains. Fleet supplies the marker, SHA and tier.
 

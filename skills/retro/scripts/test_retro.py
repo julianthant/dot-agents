@@ -17,10 +17,13 @@ def comment(body, association="OWNER"):
 
 
 class RetroCli(unittest.TestCase):
-    def run_cli(self, command, start, end, comments):
+    def run_cli(self, command, start, end, comments, repositories=(REPO,)):
         def listing(path):
-            if path.startswith(f"repos/{REPO}/issues?"):
+            if "/issues?state=closed" in path:
                 self.assertIn("since=2026-11-27T00:00:00Z&", path)
+                repo = path.split("/")[1]
+                if repo == "other":
+                    return []
                 return [
                     {"number": number, "title": f"Ticket {number}", "comments": len(bodies),
                      "closed_at": when}
@@ -31,7 +34,7 @@ class RetroCli(unittest.TestCase):
 
         stdout = io.StringIO()
         with patch.object(retro, "listing", side_effect=listing), redirect_stdout(stdout):
-            retro.main([command, REPO, start, end])
+            retro.main([command, *repositories, start, end])
         return stdout.getvalue()
 
     def test_findings_dates_and_timestamps_use_the_same_utc_window(self):
@@ -51,25 +54,31 @@ class RetroCli(unittest.TestCase):
         comments = {
             1: (closed, [
                 comment(f"Review cost: {ROUTE_A}, 2 FIX rounds\nClose summary"),
-                comment(f"REVIEW VERDICT: FIX {SHA}\nA blocking finding. Checkable: yes (test)\n\n"
-                        "Non-blocking findings\nA suggestion. Checkable: yes (lint)"),
-                comment(f"REVIEW VERDICT: FIX {SHA}\nA second blocking finding.\nCheckable: no"),
-                comment(f"REVIEW VERDICT: FIX {SHA}\nCheckable: yes (guard)", "NONE"),
+                comment(f"REVIEW VERDICT: FIX {SHA}\n1. parser.py:42 invalid route. Checkable: yes (test)\n"
+                        "Non-blocking findings:\n2. style nit. Checkable: yes (lint)"),
+                comment(f"REVIEW VERDICT: FIX {SHA}\n1. second blocker. Checkable: no"),
+                comment(f"REVIEW VERDICT: FIX {SHA}\n1. untrusted. Checkable: yes (guard)", "NONE"),
             ]),
             2: (closed, [comment(f"Review cost: {ROUTE_A}, 0 FIX rounds")]),
             3: (closed, [
                 comment(f"Review cost: {ROUTE_B}, 1 FIX rounds"),
-                comment(f"REVIEW VERDICT: FIX {SHA}\nA blocking finding. Checkable: yes (evidence script)"),
+                comment(f"REVIEW VERDICT: FIX {SHA}\n1. missing proof. Checkable: yes (evidence script)"),
             ]),
             4: (closed, [comment("Review cost: none, 0 FIX rounds")]),
             5: (closed, [comment("Review cost: two rounds, model unclear")]),
         }
-        output = self.run_cli("rates", "2026-11-27", "2026-12-04", comments)
-        self.assertIn(f"| {ROUTE_A} | 2 | 1 | 50% | 1 | 1 |", output)
-        self.assertIn(f"| {ROUTE_B} | 1 | 1 | 100% | 1 | 0 |", output)
+        output = self.run_cli("rates", "2026-11-27", "2026-12-04", comments,
+                              repositories=(REPO, "example/other"))
+        self.assertIn(f"| {ROUTE_A} | 2 | 1 | 50% | 2 | 1 | 1 |", output)
+        self.assertIn(f"| {ROUTE_B} | 1 | 1 | 100% | 1 | 1 | 0 |", output)
         self.assertIn("Unreviewed tickets: 1", output)
-        self.assertIn("Unparsed lines: 1", output)
+        self.assertIn("Unparsed lines: 2", output)
         self.assertIn(f"{REPO}#5: Review cost: two rounds, model unclear", output)
+        self.assertIn(f"{REPO}#1: 1. second blocker. Checkable: no", output)
+
+    def test_rates_cli_includes_every_repository(self):
+        output = self.run_cli("rates", "2026-11-27", "2026-12-04", {}, repositories=(REPO, "example/other"))
+        self.assertIn("Reviewer route", output)
 
 
 if __name__ == "__main__":

@@ -29,11 +29,8 @@ def load_config(path=ACCOUNTS):
     for given in cfg.get("account", []):
         row = {"host": "local", "home": "", "plan": "", "enabled": True, "note": ""}
         row.update(given)
-        if row["agent"] == "claude":
-            opus, sonnet = (2, 4) if row["plan"] == "max" else (1, 2)
-            row.setdefault("opus", opus)
-            row.setdefault("sonnet", sonnet)
-        else:
+        # A Claude row's `opus` and `sonnet`, when set, lower its plan's caps in limits.toml.
+        if row["agent"] != "claude":
             row.setdefault("slots", 1)
         # The operator resets a Claude login's weekly use; another kind's stops at 100.
         row.setdefault("weekly_reset_by_operator", row["agent"] == "claude")

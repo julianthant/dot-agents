@@ -160,7 +160,7 @@ def record_usage_handoff(cfg, host, account, now, why):
         records[host] = active
 
 
-def claude_reason(plan, model, held, five, week):
+def claude_reason(plan, model, held, five, week, row=None):
     want = "sonnet" if account_usage.family(model) == "sonnet" else "opus"  # Fable counts as Opus
     if five >= plan["handoff_5h"]:
         return f"5-hour {five:.0f}% at handoff {plan['handoff_5h']}%"
@@ -178,6 +178,8 @@ def claude_reason(plan, model, held, five, week):
         total = min(total, 2)
     count = sum((account_usage.family(m) == "sonnet") == (want == "sonnet") for m in held)
     cap = sonnet if want == "sonnet" else opus
+    if row and want in row:  # a row's own cap only lowers its plan's; 0 allows none
+        cap = min(cap, row[want])
     if len(held) >= total:
         return f"{len(held)} of {total} sessions"
     if count >= cap:
@@ -222,7 +224,14 @@ def low_quota(plan, five, week):
     return None
 
 
-def pick(cfg, agent, model, effort, host, now, holds=None, preferred=None):
+def seated(row, route):
+    """The route a row runs: a Claude row with `opus_as` runs that model/effort for an Opus route."""
+    if row.get("opus_as") and route[0] == "claude" and model_name(route[1]).startswith("claude-opus-"):
+        return (route[0], *row["opus_as"].split("/"), *route[3:])
+    return route
+
+
+def pick(cfg, agent, model, effort, host, now, holds=None, preferred=None, avoid=()):
     if agent in SLOT_AGENTS and not mac_host(host):
         return None, [f"{agent}: requires the local Mac"]
     if holds is None:
@@ -269,7 +278,11 @@ def pick(cfg, agent, model, effort, host, now, holds=None, preferred=None):
         if plan is None:
             why.append(f"{name}: no {agent}.{row.get('plan')} plan in limits.toml")
             continue
-        if agent == "claude" and "fable" in model and row["plan"] != "max":
+        runs = seated(row, (agent, model, effort))[1]
+        if model_name(runs) in avoid:
+            why.append(f"{name}: runs {runs}, the coder's model")
+            continue
+        if agent == "claude" and "fable" in runs and row["plan"] != "max" and not row.get("opus_as"):
             why.append(f"{name}: Fable runs only on Max")
             continue
         five, week = windows(cfg, row, now)
@@ -285,7 +298,7 @@ def pick(cfg, agent, model, effort, host, now, holds=None, preferred=None):
             continue
         mine = [h for h in holds if h["account"] == row["id"]]
         if agent == "claude":
-            reason = claude_reason(plan, model, [h["model"] for h in mine], five, week)
+            reason = claude_reason(plan, model, [h["model"] for h in mine], five, week, row)
         else:
             held = [f"{h['model']}:{h['effort']}" for h in mine]
             reason = codex_reason(row["plan"], plan, route, held, five, week)
@@ -386,16 +399,18 @@ def routes_for(role, named, tier=""):
     return routes
 
 
-def choose(cfg, routes, host, now, *, holds=None, prefer=None):
+def choose(cfg, routes, host, now, *, holds=None, prefer=None, avoid=()):
     reasons = []
     labels = [r["label"] + ": " for r in cfg.get("account", ()) if r.get("label")]
     for route in routes:
         options = {"holds": holds} if holds is not None else {}
+        if avoid:
+            options["avoid"] = avoid
         if prefer and route[:3] == prefer[0][:3]:
             options["preferred"] = prefer[1]
         row, why = pick(cfg, *route[:3], host, now, **options)
         if row:
-            return row, route, reasons
+            return row, seated(row, route), reasons
         # Account labels belong in internal diagnostics, not public issue comments.
         public = [next((r.removeprefix(label) for label in labels if r.startswith(label)), r) for r in why]
         reasons.append(f"{route_text(route)}: " + ", ".join(dict.fromkeys(public or ["no configured seat"])))
@@ -746,13 +761,15 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
             held = live_holds(host, path, reserved)
             if candidates is None:
                 candidates = routes_for(role, named, tier)
-            candidates = [candidate for candidate in candidates if model_name(candidate[1]) not in used]
-            row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer)
+            pairing = allow_named and named[1] == "claude-sonnet-5-5" and sonnet_only(used)
+            candidates = [candidate for candidate in candidates
+                          if model_name(candidate[1]) not in used or (pairing and candidate == named)]
+            row, route, reasons = choose(cfg, candidates, host, time.time(), holds=held, prefer=prefer, avoid=used)
             if row is None:
                 raise NoSeat(reasons)
             fallback = None
         agent = route[0]
-        if route != named and not earlier:
+        if route != seated(row, named) and not earlier:
             first = route_text(named) + ": "
             fallback = next((reason.removeprefix(first) for reason in reasons if reason.startswith(first)),
                             "reviewer model already used by the coder"

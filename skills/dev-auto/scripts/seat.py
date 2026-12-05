@@ -727,10 +727,10 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
         earlier = None
         if request:
             with edit_holds(requests_path) as requests:
-                earlier = requests.get(request)
+                recorded = requests.copy()
+            request = request(recorded) if callable(request) else request
+            earlier = recorded.get(request)
         if earlier and earlier.get("dispatch"):
-            if role == "reviewer":
-                raise ValueError(f"reviewer already started: {earlier['dispatch']}")
             return dict(earlier, route=tuple(earlier["route"]))
         named = route
         used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
@@ -833,7 +833,7 @@ def reviewer_base(repo, number, branch, body, sha):
 
 
 def review_request(repo, issue, branch, sha):
-    from sweep import REVIEW_REQUEST, REVIEW_VERDICT, github_state
+    from sweep import github_state
 
     workflow, event = github_poller.task_workflow(repo)
     runs = github_state("runs", repo=repo, sha=sha, event=event, workflow=workflow, waiting="1")
@@ -842,28 +842,37 @@ def review_request(repo, issue, branch, sha):
     if not run or (run["status"], run["conclusion"]) != ("completed", "success"):
         raise ValueError(f"Task CI is not green for {sha}")
 
+    def roadmap_comments():
+        page = 1
+        while True:
+            comments = github_state("comments", repo=repo, number=issue, page=page)
+            yield from comments
+            if len(comments) < 100:
+                break
+            page += 1
+
+    require_review_comment(roadmap_comments(), sha)
+
+
+def require_review_comment(comments, sha):
+    from sweep import REVIEW_REQUEST, REVIEW_VERDICT
+
     latest = None
-    page = 1
-    while True:
-        comments = github_state("comments", repo=repo, number=issue, page=page)
-        for entry in comments:
-            if entry["author_association"] not in ("OWNER", "MEMBER", "COLLABORATOR"):
-                continue
-            body = entry["body"].strip()
-            if match := REVIEW_REQUEST.fullmatch(body):
-                if latest is None or entry["id"] > latest[0]:
-                    latest = entry["id"], match[1]
-            if (verdict := REVIEW_VERDICT.fullmatch(body.split("\n", 1)[0].rstrip("\r"))) and verdict[2] == sha:
-                raise ValueError(f"{sha} already has a review verdict")
-        if len(comments) < 100:
-            break
-        page += 1
+    for entry in comments:
+        if entry["author_association"] not in ("OWNER", "MEMBER", "COLLABORATOR"):
+            continue
+        body = entry["body"].strip()
+        if match := REVIEW_REQUEST.fullmatch(body):
+            if latest is None or entry["id"] > latest[0]:
+                latest = entry["id"], match[1]
+        if (verdict := REVIEW_VERDICT.fullmatch(body.split("\n", 1)[0].rstrip("\r"))) and verdict[2] == sha:
+            raise ValueError(f"{sha} already has a review verdict")
     if not latest or latest[1] != sha:
         raise ValueError(f"no current trusted review request for {sha}")
 
 
 def reviewer_start(cfg, args, body, run):
-    from sweep import (OWNER, fleet_workers, recorded_coder_models, remember_coder_models,
+    from sweep import (OWNER, command, fleet_workers, recorded_coder_models, remember_coder_models,
                        review_route, section, task_identity, task_role, worker_settings)
 
     sha, sender, coder = args.review_sha, getattr(args, "from"), args.coder_dispatch
@@ -917,13 +926,30 @@ def reviewer_start(cfg, args, body, run):
         spec = (f"/goal Review {sha} and return its verdict.\n"
                 f"{role_prompt(selected[0], 'reviewer')}\n"
                 f"Review {repo}#{args.issue} at SHA {sha} against base {base}.\n"
-                f"Report the posted verdict to the Run and deliver it as worker_done to coder Dispatch {coder}.")
+                f"Send the posted verdict as status to run:{run_id}. Then send worker_done without a "
+                f"recipient to settle your task and notify your coordinator, coder Dispatch {coder}.")
         return ("--from", sender, "--run", run_id, "--worktree", "path:" + str(checkout),
                 "--task-title", f"#{args.issue} reviewer {sha}", "--spec", spec)
 
-    request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/{repo}/issues/{args.issue}/review/{sha}"))
+    def review_attempt(recorded):
+        issue_path = f"https://github.com/{repo}/issues/{args.issue}"
+        first = request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{issue_path}/review/{sha}"))
+        while previous := recorded.get(request, {}).get("dispatch"):
+            prior = run("orchestration", "worker-show", "--dispatch", previous, "--full")["dispatch"]
+            if prior["id"] != previous:
+                raise ValueError(f"reviewer Dispatch identity mismatch for {previous}")
+            if prior["status"] not in ("completed", "failed", "abandoned", "lost"):
+                raise ValueError(f"reviewer already started: {previous}")
+            request = str(uuid.uuid5(uuid.UUID(request), "replace:" + previous))
+        if request != first:
+            # The roadmap sample may predate a verdict written just before the reviewer settled.
+            pages = json.loads(command("gh", "api", "--paginate", "--slurp",
+                                       f"repos/{repo}/issues/{args.issue}/comments?per_page=100"))
+            require_review_comment((comment for page in pages for comment in page), sha)
+        return request
+
     receipt = start(cfg, "reviewer", args.issue, args.host, route, runtime=run, worker_args=worker_args,
-                    before_start=prepare, request=request, tier=section(body, "Tier"), coder_models=models)
+                    before_start=prepare, request=review_attempt, tier=section(body, "Tier"), coder_models=models)
     return route, receipt
 
 

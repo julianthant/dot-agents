@@ -189,11 +189,12 @@ python3 ~/.agents/skills/dev-auto/scripts/seat.py start --role reviewer --repo "
 Use your Dispatch and handle from the Orca preamble. The picker checks the live coder, its
 admitted claim, the published head and its green task CI. It reads the issue's Reviewer line
 and chooses a model different from the coder's. Record the reviewer Dispatch from the receipt.
-The picker checks for a live reviewer and reserves one launch request per SHA. On resume, reuse
-the recorded reviewer. If a launch receipt was lost, repeating the same command reconciles
-that request. An already-started or already-dispatched reply means to wait for that reviewer.
-If no seat is available, retry the same request when a seat frees up. Ask the Run if the
-reviewer has stopped without a verdict or if the receipt remains uncertain.
+The picker allows one live reviewer per SHA and assigns a stable launch request to each attempt.
+On resume, reuse the recorded reviewer. If a launch receipt was lost, repeat the command to
+reconcile the attempt. An already-started or already-dispatched reply means to wait for that
+reviewer. When the recorded Dispatch has settled without a verdict, repeat the command with the
+same SHA and issue comment to start a replacement. If no seat is available, use the same command
+when a seat frees up. Ask the Run if the receipt remains uncertain.
 
 The reviewer posts its verdict on the issue and sends it directly to your Dispatch. Keep your
 Dispatch active while you wait. Allow up to 30 minutes total, with waits of at most one minute

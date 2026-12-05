@@ -46,3 +46,15 @@ jobs:
           for path in legacy.toml.bak-1 project.sqlite3-wal seat.lock state.json roadmap/progress.md; do
             printf '%s\n' "$output" | grep -Fx "Tracked state: $path"
           done
+
+  skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python3 scripts/skills_index.py --check
+      - run: python3 -m unittest discover -s scripts
+      - run: python3 -m unittest discover -s skills/engineering/skills/scripts
+      - run: python3 -m unittest discover -s skills/fleet/expose/scripts

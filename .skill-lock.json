@@ -9,7 +9,8 @@
       "skillPath": "ci/SKILL.md",
       "skillFolderHash": "8e9883c95b587d5ea31c0d5c9ee83a5fcbca5dd1",
       "installedAt": "2026-11-19T20:28:54.184Z",
-      "updatedAt": "2026-11-19T20:28:54.184Z"
+      "updatedAt": "2026-11-19T20:28:54.184Z",
+      "localPath": "skills/testing/playwright-ci"
     },
     "playwright-cli": {
       "source": "testdino-hq/playwright-skill",
@@ -19,7 +20,8 @@
       "skillPath": "playwright-cli/SKILL.md",
       "skillFolderHash": "190f567147f9c6b2713cef1a0efdc61cf310e99d",
       "installedAt": "2026-11-19T20:28:54.185Z",
-      "updatedAt": "2026-11-19T20:28:54.185Z"
+      "updatedAt": "2026-11-19T20:28:54.185Z",
+      "localPath": "skills/testing/playwright-cli"
     },
     "playwright-core": {
       "source": "testdino-hq/playwright-skill",
@@ -29,7 +31,8 @@
       "skillPath": "core/SKILL.md",
       "skillFolderHash": "869cff65d704b1d7bc1a58e691b5acf41dd2d289",
       "installedAt": "2026-11-19T20:28:54.185Z",
-      "updatedAt": "2026-11-19T20:28:54.185Z"
+      "updatedAt": "2026-11-19T20:28:54.185Z",
+      "localPath": "skills/testing/playwright-core"
     },
     "playwright-frontend": {
       "source": "testdino-hq/playwright-skill",
@@ -39,7 +42,8 @@
       "skillPath": "frontend/SKILL.md",
       "skillFolderHash": "3e90eb07a208b6feaf1ee5974eec45006ae0324e",
       "installedAt": "2026-11-19T20:28:54.186Z",
-      "updatedAt": "2026-11-19T20:28:54.186Z"
+      "updatedAt": "2026-11-19T20:28:54.186Z",
+      "localPath": "skills/testing/playwright-frontend"
     },
     "playwright-migration": {
       "source": "testdino-hq/playwright-skill",
@@ -49,7 +53,8 @@
       "skillPath": "migration/SKILL.md",
       "skillFolderHash": "443da45c78aa901ed97d23bd3bf44baf4ca77a23",
       "installedAt": "2026-11-19T20:28:54.186Z",
-      "updatedAt": "2026-11-19T20:28:54.186Z"
+      "updatedAt": "2026-11-19T20:28:54.186Z",
+      "localPath": "skills/testing/playwright-migration"
     },
     "playwright-pom": {
       "source": "testdino-hq/playwright-skill",
@@ -59,7 +64,8 @@
       "skillPath": "pom/SKILL.md",
       "skillFolderHash": "b3d4f9180c9111f933916bb09b2a64520f7c75ed",
       "installedAt": "2026-11-19T20:28:54.186Z",
-      "updatedAt": "2026-11-19T20:28:54.186Z"
+      "updatedAt": "2026-11-19T20:28:54.186Z",
+      "localPath": "skills/testing/playwright-pom"
     },
     "playwright-qa": {
       "source": "testdino-hq/playwright-skill",
@@ -69,7 +75,8 @@
       "skillPath": "qa/SKILL.md",
       "skillFolderHash": "d118ee2d76cd1a84783402c03e163b3a7808f8cf",
       "installedAt": "2026-11-19T20:28:54.187Z",
-      "updatedAt": "2026-11-19T20:28:54.187Z"
+      "updatedAt": "2026-11-19T20:28:54.187Z",
+      "localPath": "skills/testing/playwright-qa"
     },
     "find-skills": {
       "source": "vercel-labs/skills",
@@ -79,7 +86,8 @@
       "skillPath": "skills/find-skills/SKILL.md",
       "skillFolderHash": "76a98a285cb0434f3d39e1a873823556330e398b",
       "installedAt": "2026-11-19T20:28:59.011Z",
-      "updatedAt": "2026-11-19T20:28:59.011Z"
+      "updatedAt": "2026-11-19T20:28:59.011Z",
+      "localPath": "skills/engineering/find-skills"
     }
   },
   "dismissed": {

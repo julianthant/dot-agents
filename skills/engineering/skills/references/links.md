@@ -44,7 +44,9 @@ Plugin and system caches are platform-owned; audit them only when a skill refere
 1. Back up affected paths into `~/.agents/backups/<timestamp>/` and commit the current state of
    `~/.agents` (a local git repository, no remote) before replacing or retiring anything.
 2. Create, edit, rename or retire skills in their bucket under `~/.agents/skills/` only; retire a
-   skill by moving it to `deprecated/`, then delete it in a later change. Update every router and
+   skill by moving it to `deprecated/`, then delete it in a later change. A skill installed with the `skills`
+   CLI lands flat in `~/.agents/skills/<name>/`: move it into its bucket and set its `localPath` in
+   `.skill-lock.json`. Update every router and
    reference that names a changed skill.
 3. Run `python3 scripts/link_skills.py` (dry run), then `--apply`. A real folder that shadows a
    shared skill needs `--replace --backup <dir>`.

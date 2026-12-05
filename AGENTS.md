@@ -59,8 +59,8 @@ operator's chat overrides both.
 
 - Browser work uses the `playwright-cli` skill; explain and ask before switching tools. Never use
   Chrome-extension automation or chrome-devtools.
-- Skills live once in `~/.agents/skills/`; edit them only there. Model routes belong in each
-  tool's own instructions, never in skills.
+- Skills live once in `~/.agents/skills/<bucket>/<name>/`; edit them only there. Model routes
+  belong in each tool's own instructions, never in skills.
 
 ## Security
 

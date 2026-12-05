@@ -3184,7 +3184,7 @@ with TemporaryDirectory() as tmp:
                     "dispatch": "ctx_existing"}
             assert list(sweep.pass_workers(options.run, options.workers)) == [{"dispatchId": "ctx_existing"}]
             calls.append((name, options.repo_path))
-            if name == "review":
+            if name == "close" and options.repo_path == args.repo_paths[0]:
                 raise sweep.OrcaError("private CLI error")
         return run
 
@@ -3193,7 +3193,7 @@ with TemporaryDirectory() as tmp:
             patch.object(sweep, "runtime", side_effect=lambda *a: (
                 {"run": {"id": args.run, "coordinator_handle": args.anchor}} if a[1] == "run-show"
                 else {"truncated": False, "terminals": [{"handle": args.anchor}]})), \
-            patch.object(sweep, "watch_tick", phase("watch")), patch.object(sweep, "review_tick", phase("review")), \
+            patch.object(sweep, "watch_tick", phase("watch")), \
             patch.object(sweep, "close_tick", phase("close")), patch.object(sweep, "fill_tick", phase("fill")), \
             patch.object(sweep, "full_run_tick", phase_full := Mock()), \
             patch.object(sweep, "signal_tick", phase_signal := Mock()), \
@@ -3203,12 +3203,12 @@ with TemporaryDirectory() as tmp:
         phase_full.assert_called_once_with()
         phase_signal.assert_called_once()
         status = json.loads((root / "tick.json").read_text())
-        assert status["lastRun"] and status["errors"] == [{"phase": "review", "error": "OrcaError"}], status
+        assert status["lastRun"] and status["errors"] == [{"phase": "close", "error": "OrcaError"}], status
         assert "private CLI error" in output.getvalue()
-        assert calls == [("watch", None), ("review", None), ("close", args.repo_paths[0]),
+        assert calls == [("watch", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"', '"audit"']
+            '"adopt"', '"state"', '"watch"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"full-run"', '"retro"', '"audit"']
         calls.clear()
         other_run = {"run": {"id": "run_other", "coordinator_handle": args.anchor}}
         with patch.object(sweep, "runtime", return_value=other_run):

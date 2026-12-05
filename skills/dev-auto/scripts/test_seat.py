@@ -45,6 +45,98 @@ assert x("plus", plus, M, [], 95, 0).startswith("5-hour 95%")
 # Operator 2026-11-28: Codex runs any effort until 100% weekly, one worker per account from one_ticket on.
 assert x("plus", plus, H, [], 0, 89) is None
 assert x("plus", plus, H, [], 0, 100) == "weekly 100%: limit reached"
+# A review goes through the same account picker as a coder start, under the claim of its sender.
+def test_coder_review_start():
+    sha = "a" * 40
+    claim_sha = "b" * 40
+    branch = "task/dev-auto/coder-starts-reviewer"
+    repo = "julianthant/dot-agents"
+    issue = 165
+    claim = pick.claim_line("dot-agents", issue, claim_sha)
+    body = (f"Branch: {branch}. PR into main.\n"
+            "Coder: codex / gpt-6.2-sol / high\n"
+            "Reviewer: codex / gpt-6.2-sol / xhigh")
+    coder = {"id": "coder-task", "spec": f"Role: $worker\n\n{claim}"}
+    reviewer = {"id": "review-task", "task_title": f"#165 reviewer {sha} 1",
+                "spec": f"Role: $reviewer\nReview {repo}#165 at SHA {sha} against base origin/main."}
+    dispatch = {"id": "coder-dispatch", "runId": "run", "taskId": coder["id"],
+                "status": "dispatched", "assigneeHandle": "coder-pane"}
+    worker = {"startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}
+    for scenario in ("wrong-issue", "missing-claim", "wrong-sender", "red-ci", "live-reviewer", "launch"):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            starts = []
+            args = ["start", "--role", "reviewer", "--repo", "dot-agents", "--issue", str(issue),
+                    "--claim", claim_sha, "--checkout", str(root), "--host", "local",
+                    "--from", "other-pane" if scenario == "wrong-sender" else "coder-pane",
+                    "--coder-dispatch", "coder-dispatch", "--review-sha", sha]
+            tasks = [{**coder, "spec": coder["spec"].replace("165", "166")} if scenario == "wrong-issue" else coder]
+            if scenario == "live-reviewer":
+                tasks.append(reviewer)
+
+            def runtime(*argv, **kwargs):
+                match argv[:2]:
+                    case "orchestration", "worker-show":
+                        return {"dispatch": dispatch, "worker": worker}
+                    case "orchestration", "task-list":
+                        return {"tasks": tasks}
+                    case "orchestration", "worker-list":
+                        return {"workers": [{"runId": "run", "taskId": reviewer["id"], "dispatchStatus": "dispatched"}],
+                                "page": {"hasMore": False}}
+                    case "account", "list":
+                        return {"claude": {"activeAccountId": "seat"}}
+                    case "orchestration", "worker-start":
+                        starts.append(argv)
+                        return {"dispatchId": "review-dispatch",
+                                "effects": [{"kind": "terminal", "role": "agent", "id": "review-pane"}]}
+                raise AssertionError(argv)
+
+            def roadmap(source, **kwargs):
+                if source == "runs":
+                    assert kwargs["sha"] == sha
+                    return [{"head_sha": sha, "head_branch": branch, "event": "pull_request",
+                             "path": ".github/workflows/tests.yml", "status": "completed",
+                             "conclusion": "failure" if scenario == "red-ci" else "success", "id": 2}]
+                assert source == "comments", source
+                return [{"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}]
+
+            git = Mock(side_effect=lambda *argv: {
+                ("rev-parse", "HEAD"): sha, ("branch", "--show-current"): branch,
+                ("ls-remote", "origin", f"refs/heads/{branch}"): f"{sha}\trefs/heads/{branch}\n",
+            }[argv])
+
+            with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+                  patch.object(pick, "live_handles", return_value=set()),
+                  patch.object(pick, "checkout_git", return_value=git),
+                  patch.object(pick, "owned_claim", return_value={"sha": claim_sha, "request": R1},
+                               side_effect=pick.ClaimTaken("claim missing") if scenario == "missing-claim" else None),
+                  patch.object(pick.account_usage, "load_config", return_value={}),
+                  patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
+                  patch.object(sweep, "runtime", side_effect=runtime),
+                  patch.object(sweep, "github_state", side_effect=roadmap),
+                  patch.object(sweep, "command", return_value=body),
+                  patch.object(sweep, "worker_settings"), patch.object(sweep, "project_meta"),
+                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
+                code = pick.main(args)
+                if scenario == "launch":
+                    assert code == 0, errors.getvalue()
+                    assert pick.main(args) == 1, "a second launch of the same SHA must be refused"
+                else:
+                    assert code == 1, errors.getvalue()
+            if scenario == "launch":
+                assert len(starts) == 1
+                argv = starts[0]
+                assert argv[argv.index("--agent") + 1] == "claude"
+                assert argv[argv.index("--worktree") + 1] == "path:" + str(root.resolve())
+                assert "--retry-request" in argv
+                spec = argv[argv.index("--spec") + 1]
+                assert f"Review {repo}#165 at SHA {sha} against base origin/main." in spec
+                assert "Dispatch coder-dispatch" in spec
+            else:
+                assert starts == [], scenario
+
+test_coder_review_start()
+
 # #89: at 10% weekly left or under, the Codex CLI swaps gpt-6.2-sol for GPT-6-Luna and the worker stalls.
 assert x("plus", plus, H, [], 0, 90) == "weekly 90%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"
 assert x("plus", plus, M, [M], 0, 98) == "weekly 98%: gpt-6.2-sol drops to GPT-6-Luna at 10% left"

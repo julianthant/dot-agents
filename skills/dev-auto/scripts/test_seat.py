@@ -128,6 +128,27 @@ with patch.object(pick, "windows", lambda cfg, row, now: use[row["id"]]):
     use["free"] = (95, 20)
     assert seat("gpt-6.2-sol")[0]["id"] == "lite"  # Pro Lite takes Sol coders once every Plus seat is full (operator 2026-12-02)
 
+# Operator 2026-12-05: julianhein.ais runs Fable low where a route asks for Opus; Opus medium stays on julianthant.
+F = "claude-fable-5-2"
+claude_rows = [dict(id="ais", label="ais", agent="claude", plan="pro", host="local", enabled=True, opus=2,
+                    opus_as=f"{F}/low"),
+               dict(id="thant", label="thant", agent="claude", plan="max", host="local", enabled=True, opus=24),
+               dict(id="plain", label="plain", agent="claude", plan="pro", host="local", enabled=True, opus=2)]
+only = lambda *ids, **extra: {"account": [dict(r, **extra) for r in claude_rows if r["id"] in ids]}
+opus_route = ("claude", O, "medium", None)
+with patch.object(pick, "windows", lambda cfg, row, now: (10, 10)):
+    assert pick.choose(only("ais"), [opus_route], "local", 0, holds=[])[:2] == (claude_rows[0], ("claude", F, "low", None))
+    assert pick.choose(only("thant"), [opus_route], "local", 0, holds=[])[:2] == (claude_rows[1], opus_route)
+    assert pick.pick(only("plain"), "claude", F, "low", "local", 0, holds=[]) == (None, ["plain: Fable runs only on Max"])
+    assert pick.pick(only("ais"), "claude", F, "low", "local", 0, holds=[])[0]["id"] == "ais"
+    # Fable counts against the row's own opus cap, and opus = 0 allows none.
+    fable = {"account": "ais", "model": F}
+    assert pick.pick(only("ais", opus=1), "claude", O, "medium", "local", 0, holds=[fable])[1] == ["ais: opus 1 of 1"]
+    assert pick.pick(only("plain", opus=0), "claude", O, "medium", "local", 0, holds=[])[1] == ["plain: opus 0 of 0"]
+    # A reviewer's Opus route skips a row that would run it as the coder's Fable.
+    row, route, _ = pick.choose(only("ais", "thant"), [opus_route], "local", 0, holds=[], avoid={F})
+    assert (row["id"], route) == ("thant", opus_route), route
+
 # A failed handoff survives hold cleanup and overrides lagging usage until the affected window resets.
 with TemporaryDirectory() as temp, patch.object(pick, "HOLDS", Path(temp) / "holds.json"):
     fleet = {"account": [dict(row, home="") for row in accounts["account"] if row["id"] != "lite"]}  # Plus-only: Pro Lite would take Sol first

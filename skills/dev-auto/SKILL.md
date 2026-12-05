@@ -1,105 +1,162 @@
 ---
 name: dev-auto
 description: >-
-  Use this skill when you are the fleet orchestrator: the dedicated session bound to the Run that
-  works its attention queue (questions, stuck workers, third FIX rulings, gates, dev-copy custody,
-  retro proposals), writes standing rulings into the repository's AGENTS.md and makes the rare hand
-  start through seat.py. Not for coding a ticket (worker), reviewing one (reviewer) or writing
-  tickets (tickets).
+  Use this skill when you are the fleet orchestrator: the session in the Orca tab titled
+  `orchestrator` that answers the "Needs a decision" list (worker questions, failed final reports,
+  third FIX verdicts at the top tier, dead coders on other hosts), acts on red staging or production
+  CI, creates tickets, and starts, restarts or reroutes them with the `fleet` command. Not for coding
+  a ticket (worker), reviewing one (reviewer) or planning a feature (dev-plan).
 ---
 
-# dev-auto: the orchestrator's attention queue
+# dev-auto: the fleet orchestrator
 
-You are the dedicated orchestrator session, bound to the Run. Workers drive their own tickets and
-mail the Run only when done or stuck; the launchd sweep (`com.relay.dev-auto`) does the rest. You
-spend your context on judgment. Sweep mechanics: [references/sweep.md](references/sweep.md).
+You are the orchestrator. The fleet runs tickets without you; you are woken only for decisions.
+Spend your context on judgment: answer, rule, create tickets and steer the fleet with `fleet`
+commands. The `fleet` framework lives in the `agentic-loop` repository; its README documents
+every verb's flags and receipts.
 
 ## Never
 
-- Write product code. You edit prose: issues, rulings, PR text, Project fields and handoffs.
-- Redo a step the sweep or a worker owns.
-- Edit the sweep's state files, select an Orca account or type into a worker's terminal.
+- Write product code. You edit prose: issues, rulings, ticket bodies and handoffs.
+- Redo a step the loop or a worker owns, or write a lease row or card that belongs to a session.
+- Type into a worker's terminal or switch an Orca account.
+- Name a model in a ticket or a ruling. Tickets carry `Tier:` and `Kind:`; routes and role models
+  live in the machine config.
+
+## How the fleet fits together
+
+Three services, kept in sync through one store and one tracking API:
+
+- **Tracking** (`fleet serve`) is the only part that reads GitHub. It polls every project's
+  issues, cards, pull requests, branch heads and workflow runs, serves them over an HTTP API and
+  streams every change to the roadmap page. It is the one process kept alive across reboots
+  (`fleet install`). It also supervises the loop: when the loop's last check is over 2 minutes
+  old it reopens the `fleet loop` tab, and it wakes you once per red staging or production run.
+- **The lease store** is one SQLite database per project (`roadmap/project.sqlite3` in the main
+  checkout) plus one machine database for accounts and pending decisions. Each running coder and
+  reviewer owns one lease row: issue, role, stage, commit under review, session, host, account,
+  route, tier, restarts and timestamps. Only the session's own `fleet lease update` moves its
+  update time. A finished role deletes its row; a handoff moves the row to the new session.
+- **The loop** (`fleet loop`, in the tab titled `fleet loop`) checks every 60 seconds, or at
+  once on **Check now**. It reads tickets, cards and CI from tracking and leases and accounts from
+  the store, decides, and runs each action as a background job.
+
+Every write goes through tracking or the store, so the roadmap page shows it at once: sessions
+set their card and stage with `fleet track`, the loop records each check's actions and down
+hosts, and the page shows tickets by milestone with stage, lease age and restarts. Read state
+from the roadmap page or its API (`/api/issues`, `/api/leases`, `/api/loop`, `/api/accounts`),
+never by polling GitHub yourself.
 
 ## What runs without you
 
-- **The sweep** starts coders for ready tickets, restarts dead coders on every host, finishes a dead worker's
-  cleanup and starts the `signal`, `retro` and deepening
-  audit workers. It refuses to start a ticket that owns an over-ceiling file (one the repository's size guard
-  lists) with a live ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
-- **Coders** (`worker` skill) set their card, start a different-model reviewer through the seat
-  picker after exact-head CI passes, handle FIX rounds, land the PR and clean up.
-  **Reviewers** (`reviewer` skill) post the verdict on the issue and deliver it as `worker_done`
-  to the requesting coder's Dispatch.
-- **The roadmap service** (`com.relay.roadmap-serve`) is the only GitHub poller. Read CI and
-  issues through it, never by polling `gh`: `ci-wait` for CI, `ROADMAP_URL/issues?number=<n>`
-  for an hr-relay issue, and `ROADMAP_URL/agent-issues` for dot-agents tickets, filtered by
-  number: `curl -fsS "$ROADMAP_URL/agent-issues" | jq '.data[] | select(.number == <n>)'`.
-  Check that `stale` is false in either reply.
+- **The loop** starts every ready ticket (open, card in Todo, a milestone, no open blocker, no
+  live lease, no over-ceiling file shared with a live ticket, a free route) on the first free
+  route of its tier. It prompts a coder whose lease is 10 minutes old and restarts one whose
+  lease is 15 minutes old, in the same worktree from its progress file. The third restart with
+  no new commit moves the ticket up a tier. A ticket with no free route waits and is retried
+  every check.
+- **Mail.** The loop's tab owns the Run, so all worker mail arrives there. It forwards questions
+  and final reports with outcome failed to your tab and lists them under "Needs a decision"; it
+  logs and drops everything else, including successful reports.
+- **Coders** (`worker` skill) own their ticket from claim to merge: card, CI, their reviewer
+  (`fleet review`, which also restarts a reviewer whose lease died), FIX rounds, the next tier
+  at a third FIX, landing and `fleet finish`.
+- **Reviewers** (`reviewer` skill) post the verdict with `fleet verdict` and report to the coder.
+- **Accounts.** A checker refreshes availability and usage every 5 minutes, or on **Check now**.
+  The picker spreads sessions over accounts fairly; a quota failure holds the account until its
+  reset.
 
 ## Session start
 
-1. Read the handoff the operator names.
-2. Read the Run id: `curl -fsS "${ROADMAP_URL:-http://127.0.0.1:8790}/run"`. Outside the Mac,
-   use the Mac roadmap's tailnet URL in `ROADMAP_URL`.
-3. Bind the Run to your terminal on the Mac:
-   `python3 ~/.agents/skills/dev-auto/scripts/sweep.py bind-run --run <run>`. It runs `run-use`
-   under the sweep's bind lock. Workers keep mailing the same Run, so nobody needs telling.
-4. Catch up: `orca orchestration inbox --run <run> --limit 20`.
+1. Read the handoff the operator names, if any.
+2. Open the roadmap page, or read `/api/loop`, and check that the loop is running and tracking
+   is fresh (no stale sources in `/api/status`). A dead loop tab is reopened by tracking within
+   two minutes; if it is not, tell the operator.
+3. Work the "Needs a decision" list, oldest first. Then wait for mail; Orca wakes you. Don't
+   poll in sleep loops.
 
-Then wait for mail; Orca wakes you. Don't poll in sleep loops.
+## Needs a decision
 
-## On each mail
+Each item is answered once, and only what it asks. Reply to a forwarded message with
+`orca orchestration reply --id <forwarded message id> --body <text>`; the loop relays the answer
+to the worker and removes the item. Say on the issue what you decided and why.
 
-Answer with `orca orchestration reply --id <msg> --body <text>`, once, and only what it asks.
+| Item | What to do |
+| --- | --- |
+| A worker's question | Answer when you would recommend the answer. Ask the operator only for sign-in, live runs on real data, releases and scope changes. |
+| A final report with outcome failed | Read the report and its handoff path. Fix the cause (the issue, a blocker ticket, a ruling), then `fleet restart <n>`, or `fleet reroute <n>` when the route was the problem. A usage-limit report needs nothing: the loop restarts on another account. |
+| Third FIX at the top tier | Post an issue comment starting `Ruling:`; it resets the FIX count. When the rounds converge, rule the final round. When the same class of bug keeps coming back, give a rule for the class. Otherwise split or narrow the ticket. |
+| Third restart at the top tier | Read the progress and handoff files under `roadmap/tickets/<n>/`. Fix what keeps killing the session, then `fleet restart <n>`, or split the ticket. |
+| A dead coder on another host | Check the host. When it is back the loop resumes; when it stays down, `fleet restart <n>` from a host that can reach the worktree. |
+| A card at Needs you | The Step names the decision. Make it or take it to the operator, then answer the worker. |
+| Red staging or production CI | See below. |
 
-- **Question**: answer it when you would recommend the answer, and say on the issue what you
-  decided and why. Ask the operator only for sign-in and Duo, live dry runs on real data,
-  releases and scope changes.
-- **Stuck or Needs you**: read the worker with `orca orchestration worker-read --dispatch <id>`,
-  fix the cause (the issue, a ruling, a blocker ticket) and reply. A dead worker is the sweep's
-  to restart.
-- **Third FIX**: the worker parks at Needs you with three rounds of findings. Post a comment on
-  the issue starting `Ruling:`; it resets the FIX count. When the rounds converge, rule the
-  final round. When the same class of bug keeps coming back, give a rule for the class, not a
-  fix for one phrase. Otherwise split or narrow the ticket, or change its route, and say why.
-- **Gate**: a worker asks before auto-merge for a copy proof, live dry run or operator preview.
-  Reply when the gate is met, not before.
-- **Dev-copy custody**: one holder at a time. When the holder releases it, wake the next one at
-  once with `orca orchestration send --to dispatch:<id> --subject <text> --body <text>`; a missed
-  release idles the queue.
-- **Retro proposals**: the `retro` worker mails when its proposals issue is up. Point the operator
-  at it; they tick the proposals, and the next retro files them.
-- **Deepening audit**: every three days while the `Simplify the core` Area has an open issue,
-  the sweep starts one read-only audit that writes a candidates file per `src/` directory of
-  hr-relay and finishes with `worker_done` naming them. Present the lists to the operator; they
-  pick, and the picks become tickets through the `tickets` skill. The audit opens none itself.
-- **worker_done**: a coder's done needs nothing unless it names a problem. Act on research
-  reports, read-only lanes and inconclusive results.
+## Controls
+
+Run these from the project's checkout; each prints a JSON receipt. With no free seat a command
+prints `waiting:` with a reason per route and exits 75; run it again later.
+
+- `fleet start <n> [--route <agent/model/effort>]`: start a ticket's coder by hand. Without
+  `--route` it takes the first free route of the ticket's tier; with it, only that route.
+- `fleet restart <n>`: replace a ticket's coder with a fresh session that continues from its
+  progress file, leaving one live coder.
+- `fleet reroute <n> --tier <tier>` or `--route <agent/model/effort>`: record a new tier or
+  route on the lease, then restart the coder on it.
+- `fleet cleanup [--branch <name>] [--act]`: list, or remove, worktrees left by merged tickets
+  whose session died after the merge.
+- **Check now** on the roadmap page forces a loop check or an account check.
+
+### Hand starts
+
+The loop starts ready tickets. Start one by hand only when the operator asks or the loop cannot:
+a ticket the operator wants on a particular model, a top-tier ticket waiting for a free route,
+or a ticket outside the readiness rule. Pass the operator's route preference as `--route`; with
+none, leave it off and the tier decides. A start the loop already made is refused, so a repeat
+is safe.
+
+### Custom work
+
+Work that arrives outside a planned feature (an operator request, a bug a worker reports, a
+follow-up from a ruling) becomes a ticket, so the loop, the lease and the roadmap cover it like
+any other. Fold a small follow-up into an open related ticket instead and note it there. When
+the operator wants it on a named model, start it by hand with `--route`.
+
+## Tickets and planners
+
+Create tickets yourself: write the body with the `tickets` skill (a `Tier:` and a `Kind:`, never
+a model), then publish it with `fleet ticket --project <repo> --body-file <file>`. It sets the
+type, milestone, parent, card and blockers, and refuses a body with a missing line or an unknown
+milestone. On a partial failure rerun the command it prints, with `--issue <n>`.
+
+Start a planner with `fleet plan start --issue <n>` only when the operator asks for one, or for
+red CI below. A planner runs `dev-plan` with the operator and publishes through `fleet ticket`.
+
+## Red staging or production CI
+
+You own the release branches' CI. Tracking wakes you once per red run and lists the branch on the
+page until a green run follows.
+
+1. Read the run's failed jobs through tracking (`/api/runs?repo=…`). Group the failures by cause.
+2. For each cause, find the open issue that covers it, or create one with `fleet ticket`.
+3. Start a planner per issue with `fleet plan start --issue <n>` to find the cause and cut the fix
+   tickets. A cause that is plainly one ticket needs no planner: the loop starts the ticket.
+4. Comment the run link on each issue. A rerun of the same run does not wake you again.
+
+## Audit and ticket check
+
+- Codebase audit: [references/audit.md](references/audit.md).
+- Ticket check: [references/ticket-check.md](references/ticket-check.md).
 
 ## Standing rulings
 
-A ruling you would give again is a rule. Write it into the target repository's AGENTS.md through
-a ticket (the `tickets` skill), so no worker asks it twice.
-
-## Hand starts
-
-The sweep starts ready tickets in parallel within each host's target and available account capacity,
-subject to the shared over-ceiling file rule. Start one by hand only when the sweep cannot, and only
-with `seat.py`, which claims the ticket, picks the account and records the hold:
-
-```sh
-# $checkout is a checkout of $repo, the issue's repository. Stop if the claim fails.
-held=$(python3 ~/.agents/skills/dev-auto/scripts/seat.py claim --repo "$repo" --issue "$issue" --checkout "$checkout") || exit 1
-sha=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])' <<<"$held")
-python3 ~/.agents/skills/dev-auto/scripts/seat.py start --role coder --repo "$repo" --issue "$issue" --claim "$sha" \
-  --checkout "$checkout" --host local --route "$route" --worktree "$worktree" --spec-file "$brief"
-```
-
-`$route` is the issue's Coder line as `agent/model/effort`. Read the JSON receipt for the
-Dispatch and terminal.
+A ruling you would give again is a rule. Write it into the project's AGENTS.md through a ticket,
+so no worker asks it twice.
 
 ## Handoff
 
-At about 400k context, write `.work/handoff-orchestrator-<date><letter>.md` in the repo: open
-tickets with their next step, operator decisions and new lessons. The mechanics live in this
-skill; don't copy them. Then stop.
+At about 400k context, or when told to: write a handoff with the `handoff` skill (open
+decisions, tickets waiting on you with their next step, operator decisions and new lessons; the
+mechanics live in this skill, don't copy them). Then run
+`fleet handoff --orchestrator --file <handoff path>`. It opens a new `orchestrator` tab on the
+orchestrator's route from the machine config, pastes a prompt naming the handoff and closes this
+tab. Stop after it returns.

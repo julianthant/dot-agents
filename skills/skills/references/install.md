@@ -7,4 +7,4 @@ name.
   then follows [links](links.md).
 - A plugin stays in the owning agent's plugin system; installing or enabling it needs its own
   explicit authorization.
-- After installation, classify exposure and dependencies before claiming the menu is simplified.
+- After installation, classify exposure and dependencies before saying the menu is simplified.

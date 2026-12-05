@@ -74,6 +74,13 @@ Usage-dependent and weighted account caps are not in Fleet yet
 - The API token was shown in terminal output during the WSL setup. Rotate it by
   changing the private file on both hosts and running `fleet install` again.
 
+## Legacy state cleanup
+
+The tracked sweep and roadmap implementation is retired. CI rejects tracked
+databases, locks, backups, runtime directories and JSON outside the source
+file list. Keep live project state in the ignored `roadmap/` directory and
+keep machine configuration and rollback backups in their private directories.
+
 ## Roll back
 
 While the legacy code is still present, drain Fleet workers and pause manual starts.

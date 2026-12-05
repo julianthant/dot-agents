@@ -15,9 +15,10 @@ for task PRs and main pushes, and has one integration branch, `main`.
    host to `mac` and confirm `fleet accounts check` records configured accounts and
    that the required routes have usable seats. Retain the original files in place.
 3. Save the installed `com.relay.dev-auto` and `com.relay.roadmap-serve` plists to
-   a private backup directory. Unload the sweep first, then the old roadmap.
-   The old roadmap uses Fleet's default port. Fast-forward the dot-agents skills
-   checkout to deploy the merged Fleet skills.
+   a private backup directory. Save the current skills revision there with
+   `git -C "$dot_agents_root" rev-parse HEAD > "$backup/legacy-skills-revision"`.
+   Unload the sweep first, then the old roadmap, which uses Fleet's default port.
+   Fast-forward the dot-agents skills checkout to deploy the merged Fleet skills.
 4. Run `fleet install "$dot_agents_root" "$hr_relay_root"` with the configured
    project checkouts and run the bootstrap command it prints. Check both projects in
    `/api/projects`, the loop's last check in `/api/loop`, and the `fleet loop` tab.
@@ -33,9 +34,14 @@ for task PRs and main pushes, and has one integration branch, `main`.
 
 While the legacy code is still present, drain Fleet workers and pause manual starts.
 Run `fleet uninstall` and the bootout command it prints, then close the `fleet loop`
-tab. Restore the saved plists to the user LaunchAgents directory and load the old
-roadmap before the sweep. Use `agents` for the LaunchAgents directory and `backup`
-for the private backup directory.
+tab. Use `agents` for the user LaunchAgents directory and `backup` for the private
+backup directory. Restore the saved skills revision from a shell outside that
+checkout. Git stops on conflicting local changes. Resolve those before loading
+the old roadmap and sweep.
+
+```sh
+git -C "$dot_agents_root" switch --detach "$(cat "$backup/legacy-skills-revision")"
+```
 
 ```sh
 domain="gui/$(id -u)"
@@ -46,8 +52,7 @@ done
 ```
 
 Check that both legacy entries are running and the old roadmap returns fresh data
-before resuming starts. Restore the matching legacy skill instructions before
-dispatching legacy workers. Keep Fleet's databases and ticket handoffs available.
+before resuming starts. Keep Fleet's databases and ticket handoffs available.
 
 [config]: https://github.com/julianthant/agentic-loop/blob/main/docs/config/README.md
 [install]: https://github.com/julianthant/agentic-loop/blob/main/INSTALL.md#6-confirm-the-service-the-loop-and-the-page-main-host

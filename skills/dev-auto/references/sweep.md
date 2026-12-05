@@ -16,9 +16,6 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   A ticket that owns an over-ceiling file with a live ticket is skipped, with a
   reason naming the live issue and the file. The over-ceiling files are those
   `source-size-ceilings.json` lists on the ticket's base ref.
-- **Review.** Read the Reviewing card and the issue's `Review request: <sha>`.
-  Check task CI for the current branch head and start a reviewer in the coder's
-  worktree on a different model. The reviewer publishes and delivers the verdict.
 - **Goals.** Coder and reviewer briefs start with a `/goal` line followed by the `Role:` line.
   Hand starts through `seat.py start --spec-file` keep the file's own
   leading `/goal` and `Role:` lines and add whichever is missing.
@@ -26,7 +23,7 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   confirms the session goal from the brief before starting the task. A session without a goal
   tool continues without one.
 - **Watch.** Use Orca liveness and the execution host's terminal inventory to restart a dead
-  worker in its worktree. Ask for operator attention when a retained terminal's liveness
+  coder in its worktree. Ask for operator attention when a retained terminal's liveness
   remains unverifiable for 30 minutes. A confirmed usage limit restarts
   the worker on another available account without using the same-commit restart
   allowance. A second stop at the same commit without a confirmed limit waits
@@ -48,9 +45,12 @@ a plain shell anchor holds the Run until the orchestrator binds it again.
   `deepening/<date>/` in the state directory and opens no tickets. `deepening.json`
   holds the last start.
 
-The sweep retains one SQLite database, `starts.sqlite`, for pending review
-starts, coder models observed at green review requests, restart receipts
-and partial cleanup. The roadmap shows workers from Project Agent, Agent state
+Coders own their review requests, including those they resume after a restart. The seat picker
+uses the coder's Dispatch and admitted claim to validate the request and reserves one launch
+per issue and SHA. The reviewer delivers its verdict to the coder and the Run.
+
+The sweep retains one SQLite database, `starts.sqlite`, for restart receipts and partial cleanup.
+The seat picker also uses it to record coder models observed at green review requests. The roadmap shows workers from Project Agent, Agent state
 and Step. Workers update Agent state and Step when their values change. Workers and reviewers
 read fresh issue, PR, comments and CI data through the roadmap. The roadmap displays
 `Needs you` as `Waiting for the operator` and keeps the

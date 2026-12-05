@@ -22,14 +22,14 @@ spend your context on judgment. Sweep mechanics: [references/sweep.md](reference
 
 ## What runs without you
 
-- **The sweep** starts ready tickets, starts a different-model reviewer for each
-  `Review request: <sha>` comment, restarts dead workers on every host, finishes a dead worker's
+- **The sweep** starts coders for ready tickets, restarts dead coders on every host, finishes a dead worker's
   cleanup, dispatches the development full run and starts the `signal`, `retro` and deepening
   audit workers. It refuses to start a ticket that owns an over-ceiling file (one the repository's size guard
   lists) with a live ticket (the `tickets` skill's T3) and logs a `skip` naming both issues.
-- **Workers** (`worker` skill) set their card, run FIX rounds from the reviewer's verdict, land
-  their PR and clean up. **Reviewers** (`reviewer` skill) post the verdict on the issue and send
-  it to the Run as their `worker_done`; the sweep relays it to the coder.
+- **Coders** (`worker` skill) set their card, start a different-model reviewer through the seat
+  picker after exact-head CI passes, handle FIX rounds, land the PR and clean up.
+  **Reviewers** (`reviewer` skill) post the verdict on the issue, report it to the Run and
+  deliver it as `worker_done` to the requesting coder's Dispatch.
 - **The roadmap service** (`com.relay.roadmap-serve`) is the only GitHub poller. Read CI and
   issues through it, never by polling `gh`: `ci-wait` for CI, `ROADMAP_URL/issues?number=<n>`
   for an hr-relay issue, and `ROADMAP_URL/agent-issues` for dot-agents tickets, filtered by

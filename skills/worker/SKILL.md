@@ -14,7 +14,7 @@ the Run. Mail it with no `--to` for a question, a park or a stop.
 
 ## Never
 
-- Start workers, switch the selected Orca account or bind yourself to a Run.
+- Start workers except your ticket reviewer through the seat picker, switch the selected Orca account or bind yourself to a Run.
 - Edit another worktree, the main checkout or the live `~/.agents` checkout.
 - Force-push or push `main`, `staging` or `development`.
 - Merge a PR by hand outside the dot-agents procedure in Land.
@@ -177,17 +177,35 @@ On a green SHA, set the card to **Reviewing** and post a comment containing only
 comment result is ambiguous, read the issue comments to recover the URL. If you still
 cannot confirm the post, ask the orchestrator (see Questions).
 
-The sweep starts the reviewer and relays its verdict to your Dispatch. Keep your Dispatch
-active while you wait. Allow up to 30 minutes total, with waits of at most 10 minutes each:
+Read fresh issue comments before starting. If the current SHA already has a trusted verdict,
+continue with it. Otherwise start one reviewer for the request from your ticket worktree:
 
 ```sh
-orca orchestration check --terminal <your handle> --wait --timeout-ms 600000
+python3 ~/.agents/skills/dev-auto/scripts/seat.py start --role reviewer --repo "$repo" \
+  --issue "$issue" --claim "$claim_sha" --review-sha "$sha" --checkout "$PWD" \
+  --from "$worker_handle" --coder-dispatch "$worker_dispatch"
 ```
 
-Use only a verdict for your current SHA. If the wait expires, or you resume while Reviewing,
-read the issue comments for the verdict. If the wait expires without a verdict, ask the
-orchestrator to check the existing request. Post another request for the same SHA only after
-the orchestrator confirms the previous attempt failed and the issue still has no verdict for it.
+Use your Dispatch and handle from the Orca preamble. The picker checks the live coder, its
+admitted claim, the published head and its green task CI. It reads the issue's Reviewer line
+and chooses a model different from the coder's. Record the reviewer Dispatch from the receipt.
+The picker checks for a live reviewer and reserves one launch request per SHA. On resume, reuse
+the recorded reviewer. If a launch receipt was lost, repeating the same command reconciles
+that request. An already-started or already-dispatched reply means to wait for that reviewer.
+If no seat is available, retry the same request when a seat frees up. Ask the Run if the
+reviewer has stopped without a verdict or if the receipt remains uncertain.
+
+The reviewer posts its verdict on the issue and sends it directly to your Dispatch. Keep your
+Dispatch active while you wait. Allow up to 30 minutes total, with waits of at most one minute
+each:
+
+```sh
+orca orchestration check --terminal <your handle> --wait --timeout-ms 60000
+```
+
+Use only a verdict for your current SHA. Between waits and on resume, read the issue comments
+for the verdict. If the total wait expires without a verdict, ask the Run to check the existing
+review request and include its Dispatch if known. Keep the existing request for that SHA.
 
 ## FIX rounds
 

@@ -43,6 +43,8 @@ operator's chat overrides both.
 
 ## Testing
 
+- Tests, typecheck and lint never run on the Mac (a hook refuses them): they run in CI or on the WSL
+  host. Push and read CI with `fleet watch ci`.
 - Match checks to the changed behavior and the repository's gate schedule. Update relevant tests;
   if tests run, run lint too. Preserve assertions, membership, isolation, coverage floors and
   timeouts.

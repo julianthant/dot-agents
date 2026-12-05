@@ -91,6 +91,7 @@ Then, in this order:
    ```
 
    Send it once. If the send fails, follow the printed recovery, including its
-   retry request ID for a timeout. Keep Orca diagnostics in scratch.
+   retry request ID for a timeout. If it still fails, stop; the issue comment is the verdict
+   the coder reads. Keep Orca diagnostics in scratch.
 
 Keep the verdict file in your scratch directory, never in the worktree.

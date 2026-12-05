@@ -927,25 +927,19 @@ with patch.object(sweep, "command", side_effect=lambda *a: issue_page(rows if "s
 check.assertEqual([row["branch"] for row in parsed], ["task/dashboard-frontend-speed/clock-tick-in-leaves",
                   "task/driver-reads/crm-sso-route-recovery", "task/tests/explicit"])
 
-review_base_row = issue_row(507, "tests / explicit target",
-                            "Branch: `task/tests/explicit` from feature/tests. PR into `development`.")
-review_base_ticket, = sweep.tickets(rows=[review_base_row])
-assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr-relay", review_base_ticket, "a" * 40, "coder")
-native_row = issue_row(508, "fleet / explicit target", "Branch: `task/fleet/explicit`. PR into main.")
-with patch.object(sweep, "github_state", return_value=[native_row]):
-    native_ticket, = sweep.agent_tickets()
-for agent, skill_lines in (("codex", ["Role: $reviewer", "/reviewer"]),
-                           ("claude", ["/reviewer", "Role: $reviewer"])):
-    spec = sweep.reviewer_spec("julianthant/dot-agents", native_ticket, "a" * 40, "coder", agent)
-    assert spec.splitlines()[:3] == [f"/goal Review {'a' * 40} and return its verdict.", *skill_lines]
-    assert "against base origin/main." in spec
-legacy_ticket, = sweep.tickets(rows=[issue_row(509, "tests / legacy target")])
+review_branch = "task/tests/explicit"
+review_sha = "a" * 40
+assert pick.reviewer_base("hr-relay", 507, review_branch,
+                          "Branch: `task/tests/explicit` from feature/tests. PR into `development`.",
+                          review_sha) == "origin/development"
+assert pick.reviewer_base("dot-agents", 508, "task/fleet/explicit",
+                          "Branch: `task/fleet/explicit`. PR into main.", review_sha) == "origin/main"
 legacy_prs = [{"head": {"sha": sha * 40, "repo": {"full_name": repo}}, "base": {"ref": ref}}
               for sha, repo, ref in (("a", "julianthant/hr-relay", "development"),
                                      ("b", "julianthant/hr-relay", "feature/tests"),
                                      ("a", "fork/hr-relay", "feature/tests"))]
 with patch.object(sweep, "command", return_value=json.dumps([legacy_prs])):
-    assert "against base origin/development." in sweep.reviewer_spec("julianthant/hr-relay", legacy_ticket, "a" * 40, "coder")
+    assert pick.reviewer_base("hr-relay", 509, "task/tests/legacy-target", "", review_sha) == "origin/development"
 
 research_body = ("Branch: none (read-only).\nReviewer: none (the orchestrator checks the report)\n"
                  "Coder: grok / grok-4.7 / xhigh\nOwned paths: none.\n")
@@ -1308,232 +1302,7 @@ for host in ("local", "Juzzark-WSL"):
     check.assertEqual([event[1]["branch"] for event in events], ["task/demo/open", "task/demo/unknown"])
 check.assertEqual([t["number"] for t, a, _ in plan if a], [484])
 
-# A task report needs the current remote branch SHA and its own successful task workflow.
-review_ticket = {"number": 41, "branch": "task/ui/header", "repo": "hr-relay"}
 sha = "a" * 40
-def fallback_ci(head, conclusion):
-    with patch.object(sweep, "command", side_effect=[
-        head, sweep.OrcaError("check runs unavailable"),
-        json.dumps([{"headSha": head, "headBranch": "task/ui/header", "status": "completed",
-                     "conclusion": conclusion}])]) as git:
-        result = sweep.review_ci(review_ticket, sha)
-        check.assertEqual(git.call_count, 3 if head == sha else 1)
-        return result
-assert fallback_ci(sha, "success") is True
-assert fallback_ci(sha, "failure") is False
-assert fallback_ci("b" * 40, "success") is None
-
-# A green check for a different workflow or event must not satisfy dot-agents task CI.
-agent_ticket = dict(review_ticket, repo="dot-agents")
-agent_checks = json.dumps([{"check_runs": [{
-    "head_sha": sha,
-    "details_url": "https://github.com/julianthant/dot-agents/actions/runs/42/job/43",
-}]}])
-for workflow, event, expected in (("tests.yml", "pull_request", True), ("tests.yml", "push", None),
-                                  ("unrelated.yml", "pull_request", None)):
-    run = json.dumps({"head_sha": sha, "head_branch": agent_ticket["branch"], "event": event,
-                      "path": f".github/workflows/{workflow}", "status": "completed", "conclusion": "success"})
-    with patch.object(sweep, "command", side_effect=[sha, agent_checks, run, "[]"]) as git:
-        assert sweep.review_ci(agent_ticket, sha) is expected
-        assert git.call_count == (3 if expected else 4)
-
-
-def review_fixture():
-    ticket = dict(review_ticket, body="Reviewer: claude / claude-sonnet-5-5 / medium", item="card",
-                  base="origin/development", route=("codex", "gpt-6.2-sol", "medium", None))
-    state = {"coder": "coder", "expected": "coder", "path": "/fixture", "model": "gpt-6.2-sol",
-                 "agent": "coder gpt-6.2-sol medium @seat", "history": [], "stage": "Coding"}
-    return ticket, state
-
-
-
-def check_worker_review_request(conclusion, *, verdict=False, lost=False, rerequest=False, no_seat=False,
-                                followup=None, skip_case=None, search_lag=False):
-    ticket, _ = review_fixture()
-    head = [sha]
-    # #89: the card and the Coder: line name a first coder (Opus) that never asked for review; only the
-    # committing coder's model (gpt-6.2-sol) and recorded models may keep a reviewer model out.
-    ticket.update(body="Branch: `task/ui/header`. PR into development.\n"
-                       "Coder: claude / claude-opus-5-5 / medium\n"
-                       "Reviewer: codex / gpt-6.2-sol / medium\nTier: backend",
-                  agent="coder claude-opus-5-5 medium @seat", route=("claude", "claude-opus-5-5", "medium", None),
-                  stage="Reviewing")
-    args = SimpleNamespace(issue=None, coder=None)
-    comments = [{"id": 123, "body": f"Review request: {sha}", "created_at": "2026-12-01T19:00:00Z",
-                 "author_association": "OWNER"}]
-    if verdict:
-        comments.append(dict(comments[0], id=124, body=f"REVIEW VERDICT: FIX {sha}\n1. Fix the evidence."))
-    tasks = [{"id": "task", "title": "#41 coder", "task_title": "#41 coder"}]
-    workers = [{"dispatchId": "coder", "taskId": "task", "runId": "run", "dispatchStatus": "dispatched",
-                "agentTerminalHandle": "coder-pane", "projection": {"liveness": {"verdict": "live"}}}]
-    starts, notices = [], []
-    coder = "coder"
-
-    def enter_followup():
-        nonlocal coder
-        coder = "followup-coder"
-        title = f"REVIEW VERDICT: FIX {sha}" if followup == "recorded" else "Apply review feedback"
-        tasks[0] = {"id": "followup-task", "task_title": title}
-        workers[0].update(dispatchId=coder, taskId="followup-task")
-
-    if followup == "card":
-        enter_followup()
-        ticket["agent"] = "coder codex/gpt-6.2-sol/medium @seat · reviewer claude-opus-5-5 medium @other"
-        tasks.extend([{"id": "review-parent", "task_title": "#41 reviewer"},
-                      {"id": "review-followup", "task_title": "Continue the task"}])
-        workers.append(dict(workers[0], dispatchId="review-followup", taskId="review-followup",
-                            projection={"workspace": {"id": "tree"}, "liveness": {"verdict": "live"}}))
-    if skip_case == "no review request":
-        comments.clear()
-    elif skip_case == "no reviewer route":
-        ticket["body"] = "Reviewer: none\nTier: UI, simple"
-    elif skip_case:
-        workers.clear()
-
-    def orca(*argv):
-        match argv[:2]:
-            case "orchestration", "task-list":
-                assert argv[2:] == ("--run", "run", "--full")
-                return {"tasks": tasks}
-            case "orchestration", "worker-list":
-                return {"workers": workers, "page": {"hasMore": False}}
-            case "orchestration", "dispatch-show":
-                worker = next((w for w in workers if w["taskId"] == argv[3]), None)
-                return {"dispatch": {"id": worker["dispatchId"], "status": "dispatched"} if worker else None}
-            case "orchestration", "worker-show":
-                if argv[3] == "review-followup":
-                    return {"dispatch": {"id": argv[3], "runId": "run", "taskId": "review-followup",
-                                         "status": "dispatched", "followUpOf": "review-predecessor"},
-                            "worker": {"worktreeId": "tree"}}
-                if argv[3] == "review-predecessor":
-                    return {"dispatch": {"id": argv[3], "runId": "run", "taskId": "review-parent", "status": "completed"}}
-                assert argv[3] == coder, argv
-                active = workers[0]
-                worker = {"worktreeId": "tree"}
-                if coder == "coder":
-                    worker["startOptions"] = {"launch": {"effective": {"model": "gpt-6.2-sol"}}}
-                return {"dispatch": {"id": coder, "runId": "run", "taskId": active["taskId"],
-                                     "status": "dispatched", "assigneeHandle": "coder-pane"},
-                        "worker": worker}
-            case "worktree", "show":
-                return {"worktree": {"id": "tree", "path": "/fixture", "branch": ticket["branch"]}}
-            case "account", "list":
-                return {"claude": {"activeAccountId": "seat"}, "codex": {"activeAccountId": "seat"}}
-            case "orchestration", "worker-start":
-                starts.append(argv)
-                assert argv[argv.index("--from") + 1] == "supervisor"
-                assert argv[argv.index("--model") + 1] != "gpt-6.2-sol"
-                spec = argv[argv.index("--spec") + 1]
-                assert {"Role: $reviewer", "/reviewer"} <= set(spec.splitlines())
-                assert all(value in spec for value in ("julianthant/hr-relay#41", head[0],
-                                                       "origin/development", "Dispatch " + coder))
-                if lost:
-                    raise sweep.OrcaError("lost reviewer receipt")
-                tasks.append({"id": f"review-task{len(starts)}", "task_title": argv[argv.index("--task-title") + 1],
-                              "spec": spec})
-                workers.append(dict(workers[0], dispatchId=f"reviewer{len(starts)}", taskId=f"review-task{len(starts)}"))
-                return full_start("reviewer", "reviewer-pane")
-        raise AssertionError(argv)
-
-    def github(*argv):
-        if argv[:2] == ("git", "-C"):
-            return "https://github.com/julianthant/hr-relay.git"
-        if "repos/julianthant/hr-relay/issues/41/comments?per_page=100" in argv:
-            return json.dumps([comments])
-        if argv[:4] == ("gh", "api", "-X", "POST"):
-            notices.append(argv[-1].removeprefix("body="))
-            return ""
-        if "repos/julianthant/hr-relay/issues/41/comments" in argv:
-            return "125" if notices else ""
-        if argv[:3] == ("gh", "api", f"repos/julianthant/hr-relay/git/matching-refs/heads/{ticket['branch']}"):
-            return head[0]
-        if argv[:5] == ("gh", "api", "--paginate", "--slurp",
-                        f"repos/julianthant/hr-relay/commits/{head[0]}/check-runs?filter=all&per_page=100"):
-            if not search_lag or conclusion is None:
-                return '[{"check_runs": []}]'
-            return json.dumps([{"check_runs": [{
-                "head_sha": head[0],
-                "status": "in_progress" if conclusion == "pending" else "completed",
-                "conclusion": None if conclusion == "pending" else conclusion,
-                "details_url": "https://github.com/julianthant/hr-relay/actions/runs/42/job/43",
-            }]}])
-        if search_lag and argv[:3] == ("gh", "api", "repos/julianthant/hr-relay/actions/runs/42"):
-            return json.dumps({"head_sha": head[0], "head_branch": ticket["branch"],
-                               "status": "in_progress" if conclusion == "pending" else "completed",
-                               "conclusion": None if conclusion == "pending" else conclusion,
-                               "path": ".github/workflows/development.yml", "event": "push"})
-        if argv[:3] == ("gh", "run", "list"):
-            if search_lag:
-                return "[]"
-            return json.dumps([{"headSha": head[0], "headBranch": ticket["branch"], "status": "completed",
-                                "conclusion": conclusion}])
-        raise AssertionError(argv)
-
-    with TemporaryDirectory() as tmp, sqlite3.connect(":memory:") as db, ExitStack() as stack:
-        stack.enter_context(patch.object(sweep, "tickets", return_value=[ticket]))
-        stack.enter_context(patch.object(sweep, "supervisor", return_value=(["--from", "supervisor"], "run")))
-        stack.enter_context(patch.object(sweep, "runtime", side_effect=orca))
-        stack.enter_context(patch.object(sweep, "command", side_effect=github))
-        stack.enter_context(patch.object(sweep, "worker_settings"))
-        card_write = stack.enter_context(patch.object(sweep, "review_card"))
-        stack.enter_context(patch.object(pick, "STATE", sweep.Path(tmp)))
-        stack.enter_context(patch.object(pick, "HOLDS", sweep.Path(tmp) / "holds.json"))
-        stack.enter_context(patch.object(pick, "pick", return_value=(None, ["full"]) if no_seat else
-                                         ({"id": "seat", "label": "seat"}, [])))
-        seat_start = stack.enter_context(patch.object(sweep.fleet_seat, "start", wraps=sweep.fleet_seat.start))
-        logs = stack.enter_context(patch.object(sweep, "log"))
-        if lost:
-            with check.assertRaisesRegex(sweep.OrcaError, "lost reviewer receipt"):
-                sweep.review_tick(args, db)
-        else:
-            sweep.review_tick(args, db)
-        sweep.review_tick(args, db)
-        sweep.review_tick(args, db)
-        if rerequest:
-            comments.append(dict(comments[0], id=124, body=f"REVIEW VERDICT: FIX {sha}"))
-            sweep.review_tick(args, db)
-            head[0] = "c" * 40
-            if followup == "recorded":
-                enter_followup()
-            comments.append(dict(comments[0], id=125, body=f"Review request: {head[0]}"))
-            sweep.review_tick(args, db)
-            comments.append(dict(comments[0], id=126, body=f"REVIEW VERDICT: PUSH {head[0]}"))
-            sweep.review_tick(args, db)
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
-        assert "reviews" not in tables and "review_mail" not in tables
-        # #89: the coder's model is recorded once it asks for review on a green SHA, never at its start.
-        recorded_models = sweep.recorded_coder_models(db, "julianthant/hr-relay", 41)
-        # A green request that waits for a seat still records it, so a manual reviewer start excludes it.
-        assert recorded_models == (["gpt-6.2-sol"] if starts or no_seat else []), recorded_models
-        assert all(set(call.kwargs["coder_models"]) == {"gpt-6.2-sol"} for call in seat_start.call_args_list)
-        assert no_seat or len(seat_start.call_args_list) == len(starts)
-        assert card_write.call_count == (0 if lost else len(starts))
-        not_green = conclusion in ("failure", "pending")
-        expected_skip = (skip_case or ("already reviewed" if verdict else None)
-                         or ("Task CI is not green for this SHA" if not_green else None)
-                         or ("CI unknown" if conclusion is None else None))
-        if expected_skip:
-            assert [args[1]["reason"] for args, _ in logs.call_args_list if args[0] == "review skip"] == [expected_skip] * 3
-    assert len(starts) == (1 + rerequest if conclusion == "success" and not (verdict or no_seat or skip_case) else 0)
-    assert not no_seat or seat_start.call_args_list, "the green request never reached seat choice"
-    assert len(notices) == (1 if not_green or no_seat else 0)  # a seat wait posts its notice
-    if notices and not no_seat:
-        assert sha in notices[0] and "not green" in notices[0]
-
-
-check_worker_review_request("success")
-check_worker_review_request("success", search_lag=True)
-check_worker_review_request("pending", search_lag=True)
-check_worker_review_request(None, search_lag=True)
-check_worker_review_request("success", no_seat=True)
-check_worker_review_request("failure")
-check_worker_review_request("success", verdict=True)
-check_worker_review_request("success", lost=True)
-check_worker_review_request("success", rerequest=True)
-check_worker_review_request("success", rerequest=True, followup="recorded")
-check_worker_review_request("success", followup="card")
-for reason in ("no review request", "no reviewer route", "no live coder found for the issue worktree"):
-    check_worker_review_request("success", skip_case=reason)
 
 
 def close_fixture(tmp, *, liveness="exited", settled=False, claim_failure=None, comment_lost=False,
@@ -2477,48 +2246,6 @@ with TemporaryDirectory() as tmp:
 
 
 class SweepCleanPassAcceptance(TestCase):
-    def test_review_skips_missing_worktrees_for_settled_or_unclaimed_dispatches(self):
-        ticket, _ = review_fixture()
-        task = {"id": "task", "task_title": "#41 coder"}
-        worker = {"dispatchId": "coder", "runId": "run", "taskId": "task", "dispatchStatus": "dispatched",
-                  "projection": {"workspace": {"id": "missing"}}}
-        show = {"dispatch": {"id": "coder", "status": "completed"}}
-        missing = sweep.OrcaError('orca worktree failed: {"error":{"code":"selector_not_found"}}')
-        with patch.object(sweep, "watch_host_call", side_effect=missing) as lookup, \
-                patch.object(sweep, "watch_show", return_value=show), \
-                patch.object(pick, "read_claims", return_value={41: sha}) as claims:
-            self.assertIsNone(sweep.find_review_coder("run", ticket, [task], [worker]))
-            claims.assert_not_called()
-            show["dispatch"]["status"] = "dispatched"
-            with self.assertRaisesRegex(sweep.OrcaError, "selector_not_found"):
-                sweep.find_review_coder("run", ticket, [task], [worker])
-            claims.return_value = {}
-            self.assertIsNone(sweep.find_review_coder("run", ticket, [task], [worker]))
-            claims.side_effect = sweep.OrcaError("claim lookup unavailable")
-            with self.assertRaisesRegex(sweep.OrcaError, "claim lookup unavailable"):
-                sweep.find_review_coder("run", ticket, [task], [worker])
-            lookup.side_effect = sweep.OrcaError("worktree lookup unavailable")
-            with self.assertRaisesRegex(sweep.OrcaError, "worktree lookup unavailable"):
-                sweep.find_review_coder("run", ticket, [task], [worker])
-
-    def test_review_checks_missing_followup_worktree_against_its_own_issue(self):
-        ticket, _ = review_fixture()
-        tasks = [{"id": "task", "task_title": "New messages"},
-                 {"id": "parent", "task_title": "Earlier follow-up", "spec": "Issue julianthant/hr-relay#1085."}]
-        worker = {"dispatchId": "coder", "runId": "run", "taskId": "task", "dispatchStatus": "dispatched",
-                  "projection": {"workspace": {"id": "missing"}}}
-        show = {"dispatch": {"id": "coder", "status": "dispatched", "followUpOf": "prior"}}
-        prior = {"dispatch": {"id": "prior", "status": "completed", "runId": "run", "taskId": "parent"}}
-        missing = sweep.OrcaError('orca worktree failed: {"error":{"code":"selector_not_found"}}')
-        with patch.object(sweep, "watch_host_call", side_effect=missing), \
-                patch.object(sweep, "watch_show", return_value=show), \
-                patch.object(sweep, "inspect_worker", return_value=prior), \
-                patch.object(pick, "read_claims", return_value={41: sha}) as claims:
-            self.assertIsNone(sweep.find_review_coder("run", ticket, tasks, [worker]))
-            claims.return_value = {1085: sha}
-            with self.assertRaisesRegex(sweep.OrcaError, "for claimed issue julianthant/hr-relay#1085"):
-                sweep.find_review_coder("run", ticket, tasks, [worker])
-
     def test_close_cleans_contained_branch_and_resumes_after_removal(self):
         with TemporaryDirectory() as tmp:
             close_fixture(tmp, merged=False, contained=True, claim_failure="retry", ticks=2)
@@ -2570,6 +2297,15 @@ class WatchAcceptance(TestCase):
         self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), [
             {"issue": 553, "dispatch": "ctx_coder", "superseded by": "ctx_newer"},
         ])
+
+    def test_watch_leaves_a_stopped_reviewer_for_the_coder(self):
+        f = self.fleet
+        f.ticket["stage"] = "Reviewing"
+        f.title = "#553 reviewer"
+        f.spec = "Role: $reviewer\nReview julianthant/hr-relay#553 at SHA " + sha
+        f.screen = CODEX_AT_LIMIT
+        self.assertNotIn(self.start, f.tick())
+        self.assertEqual(json.loads(f.lines[0].split(None, 1)[1]), "no action")
 
     def test_watch_checks_claim_before_skipping_missing_worktree(self):
         f = self.fleet
@@ -3184,7 +2920,7 @@ with TemporaryDirectory() as tmp:
                     "dispatch": "ctx_existing"}
             assert list(sweep.pass_workers(options.run, options.workers)) == [{"dispatchId": "ctx_existing"}]
             calls.append((name, options.repo_path))
-            if name == "review":
+            if name == "close" and options.repo_path == args.repo_paths[0]:
                 raise sweep.OrcaError("private CLI error")
         return run
 
@@ -3193,7 +2929,7 @@ with TemporaryDirectory() as tmp:
             patch.object(sweep, "runtime", side_effect=lambda *a: (
                 {"run": {"id": args.run, "coordinator_handle": args.anchor}} if a[1] == "run-show"
                 else {"truncated": False, "terminals": [{"handle": args.anchor}]})), \
-            patch.object(sweep, "watch_tick", phase("watch")), patch.object(sweep, "review_tick", phase("review")), \
+            patch.object(sweep, "watch_tick", phase("watch")), \
             patch.object(sweep, "close_tick", phase("close")), patch.object(sweep, "fill_tick", phase("fill")), \
             patch.object(sweep, "signal_tick", phase_signal := Mock()), \
             redirect_stdout(io.StringIO()) as output:
@@ -3201,12 +2937,12 @@ with TemporaryDirectory() as tmp:
         roster.assert_called_once_with(args.run, read=sweep.watch_runtime)
         phase_signal.assert_called_once()
         status = json.loads((root / "tick.json").read_text())
-        assert status["lastRun"] and status["errors"] == [{"phase": "review", "error": "OrcaError"}], status
+        assert status["lastRun"] and status["errors"] == [{"phase": "close", "error": "OrcaError"}], status
         assert "private CLI error" in output.getvalue()
-        assert calls == [("watch", None), ("review", None), ("close", args.repo_paths[0]),
+        assert calls == [("watch", None), ("close", args.repo_paths[0]),
                          ("close", args.repo_paths[1]), ("fill", args.repo_paths[0]), ("fill", args.repo_paths[1])]
         assert [line.split(None, 2)[2] for line in output.getvalue().splitlines() if line.startswith("phase start")] == [
-            '"adopt"', '"state"', '"watch"', '"review"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"retro"', '"audit"']
+            '"adopt"', '"state"', '"watch"', '"close"', '"close"', '"fill"', '"fill"', '"signal"', '"retro"', '"audit"']
         calls.clear()
         other_run = {"run": {"id": "run_other", "coordinator_handle": args.anchor}}
         with patch.object(sweep, "runtime", return_value=other_run):
@@ -3316,7 +3052,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     launch.assert_called_once()
     check.assertIn('"host": "local", "active": 0, "target": 1', output.getvalue())
     check.assertNotIn("ticket target reached", output.getvalue())
-    check.assertEqual(shared, ["issues", "issues", "issues", "issues", "heads", "full-runs"])
+    check.assertEqual(shared, ["issues", "issues", "issues", "heads", "full-runs"])
     check.assertEqual(network, [
         ("gh", "api", "graphql", "-f", "query=" + sweep.ISSUES_QUERY % "", "-f", "states=OPEN"),
         ("git", "-C", str(repo), "ls-remote", "--heads", "origin", "refs/heads/development",
@@ -3455,7 +3191,7 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     stack.enter_context(patch.object(pick.account_usage, "load_config", return_value={}))
     stack.enter_context(patch.object(sweep, "watch_tick", side_effect=watch_with_takeover))
     stack.enter_context(patch.object(sweep, "fill_tick", side_effect=fill_with_takeover))
-    for phase in ("review_tick", "close_tick", "signal_tick", "retro_tick", "audit_tick"):
+    for phase in ("close_tick", "signal_tick", "retro_tick", "audit_tick"):
         stack.enter_context(patch.object(sweep, phase))
     output = stack.enter_context(redirect_stdout(io.StringIO()))
     CLAIMS.clear()
@@ -3732,7 +3468,7 @@ def check_anchor(scenario):
         stack.enter_context(patch.object(sweep, "SNAPSHOT", root / "issues.json"))
         stack.enter_context(patch.object(sweep, "runtime", side_effect=rpc))
         stack.enter_context(patch.object(sweep, "watch_tick", side_effect=lambda opts, db: watched.append(opts.anchor)))
-        for phase in ("review_tick", "close_tick", "fill_tick", "signal_tick"):
+        for phase in ("close_tick", "fill_tick", "signal_tick"):
             stack.enter_context(patch.object(sweep, phase))
         output = stack.enter_context(redirect_stdout(io.StringIO()))
         if scenario == "bind-operator":
@@ -3893,7 +3629,6 @@ with TemporaryDirectory() as tmp, ExitStack() as stack:
     sweep.fill_tick(args)
     assert edits == ["needs-you", "progress", "coding", "research grok-4.7 xhigh @Grok"]
     ticket.update(agent="research grok-4.7 xhigh @Grok", status="In Progress", stage="Coding")
-    sweep.review_tick(args, db)
     sweep.fill_tick(args)
     assert operations.count(("orchestration", "worker-start")) == 1
     assert len(tasks) == 1

@@ -2,6 +2,7 @@
 
   seat.py claim --issue N [--repo dot-agents] [--checkout PATH]
   seat.py start --role coder --issue N --claim SHA --host local --route codex/gpt-6.2-sol/high --spec-file PATH
+  seat.py start --role reviewer --issue N --claim SHA --review-sha HEAD --coder-dispatch ID --from HANDLE
   seat.py due [--host H]
 
 `claim` publishes the ticket's claim ref and prints its admitted SHA after confirming the issue is open.
@@ -31,6 +32,7 @@ from functools import cache, partial
 from pathlib import Path
 
 import account_usage
+import github_poller
 
 HERE = Path(__file__).resolve().parent
 LIMITS = HERE.parent / "limits.toml"
@@ -741,20 +743,28 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
                 else:
                     requests.pop(retry_request, None)
             return receipt
-        earlier = (account_usage.load_json(requests_path) or {}).get(request) if request else None
+        # The host lock also covers the later reservation of this attempt.
+        earlier = None
+        if request:
+            with edit_holds(requests_path) as requests:
+                recorded = requests.copy()
+            request = request(recorded) if callable(request) else request
+            earlier = recorded.get(request)
         if earlier and earlier.get("dispatch"):
             return dict(earlier, route=tuple(earlier["route"]))
         named = route
+        used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
         if earlier:
             if earlier["host"] != host:
                 raise ValueError(f"request {request} started on {earlier['host']}")
             row, route, fallback = dict(id=earlier["account"], label=earlier["label"]), tuple(earlier["route"]), \
                 earlier["fallback"]
+            if model_name(route[1]) in used:
+                raise ValueError("the pending reviewer uses a model that has coded this issue")
         else:
             held = live_holds(host, path, reserved)
             if candidates is None:
                 candidates = routes_for(role, named, tier)
-            used = {model_name(model) for model in coder_models} if role == "reviewer" else set()
             pairing = allow_named and named[1] == "claude-sonnet-5-5" and sonnet_only(used)
             candidates = [candidate for candidate in candidates
                           if model_name(candidate[1]) not in used or (pairing and candidate == named)]
@@ -818,6 +828,153 @@ def start(cfg, role, issue, host, route, *, runtime, worker_args, holds_path=Non
         return receipt
 
 
+def reviewer_base(repo, number, branch, body, sha):
+    from sweep import OWNER, command, section
+
+    branch_line = section(body, "Branch")
+    if expected := re.search(r"\btask/[\w-]+/[\w-]+", branch_line):
+        if expected[0] != branch:
+            raise ValueError(f"#{number}: checkout must be on {expected[0]}")
+    if repo == "dot-agents" or "dot-agents" in branch_line:
+        return "origin/main"
+    if target := re.search(r"\bPR into\s+`?(?:origin/)?([\w./-]+)", branch_line, re.I):
+        return "origin/" + target[1].rstrip(".")
+    if "development" in branch_line and "feature/" not in branch_line:
+        return "origin/development"
+    if not branch_line:
+        slug = f"{OWNER}/{repo}"
+        pages = json.loads(command("gh", "api", "--method", "GET", "--paginate", "--slurp",
+                                   f"repos/{slug}/pulls", "-f", "state=open", "-f", f"head={OWNER}:{branch}"))
+        bases = {pr["base"]["ref"] for page in pages for pr in page
+                 if pr["head"]["sha"] == sha and (pr["head"]["repo"] or {}).get("full_name") == slug}
+        if len(bases) > 1:
+            raise ValueError(f"#{number}: multiple PR bases for {sha}")
+        if bases:
+            return "origin/" + bases.pop()
+    return "origin/feature/" + branch.split("/")[1]
+
+
+def review_request(repo, issue, branch, sha):
+    from sweep import github_state
+
+    workflow, event = github_poller.task_workflow(repo)
+    runs = github_state("runs", repo=repo, sha=sha, event=event, workflow=workflow, waiting="1")
+    run = max((run for run in runs if (run["head_sha"], run["head_branch"], run["event"]) == (sha, branch, event)
+               and github_poller.workflow_matches(run, workflow)), key=github_poller.run_order, default=None)
+    if not run or (run["status"], run["conclusion"]) != ("completed", "success"):
+        raise ValueError(f"Task CI is not green for {sha}")
+
+    def roadmap_comments():
+        page = 1
+        while True:
+            comments = github_state("comments", repo=repo, number=issue, page=page)
+            yield from comments
+            if len(comments) < 100:
+                break
+            page += 1
+
+    require_review_comment(roadmap_comments(), sha)
+
+
+def require_review_comment(comments, sha):
+    from sweep import REVIEW_REQUEST, REVIEW_VERDICT
+
+    latest = None
+    for entry in comments:
+        if entry["author_association"] not in ("OWNER", "MEMBER", "COLLABORATOR"):
+            continue
+        body = entry["body"].strip()
+        if match := REVIEW_REQUEST.fullmatch(body):
+            if latest is None or entry["id"] > latest[0]:
+                latest = entry["id"], match[1]
+        if (verdict := REVIEW_VERDICT.fullmatch(body.split("\n", 1)[0].rstrip("\r"))) and verdict[2] == sha:
+            raise ValueError(f"{sha} already has a review verdict")
+    if not latest or latest[1] != sha:
+        raise ValueError(f"no current trusted review request for {sha}")
+
+
+def reviewer_start(cfg, args, body, run):
+    from sweep import (OWNER, command, fleet_workers, recorded_coder_models, remember_coder_models,
+                       review_route, section, task_identity, task_role, worker_settings)
+
+    sha, sender, coder = args.review_sha, getattr(args, "from"), args.coder_dispatch
+    checkout = args.checkout.resolve()
+    git = checkout_git(checkout, args.repo)
+    held = owned_claim(git, args.issue, args.claim, repo=args.repo)
+    show = run("orchestration", "worker-show", "--dispatch", coder, "--full")
+    dispatch = show["dispatch"]
+    if (os.environ.get("ORCA_TERMINAL_HANDLE", sender) != sender or
+            (dispatch["id"], dispatch["assigneeHandle"], dispatch["status"]) != (coder, sender, "dispatched")):
+        raise ValueError("review start must come from the live coder Dispatch")
+    run_id = dispatch["runId"]
+    tasks = run("orchestration", "task-list", "--run", run_id, "--full")["tasks"]
+    task = next((task for task in tasks if task["id"] == dispatch["taskId"]), {})
+    if task_role(task) != "coder" or last_spec_line(task.get("spec")) != claim_line(args.repo, args.issue, held["sha"]):
+        raise ClaimTaken("coder Dispatch does not own this issue's claim")
+    options = (show.get("worker") or {}).get("startOptions") or {}
+    model = (((options.get("launch") or {}).get("effective")) or {}).get("model")
+    if not model:
+        raise ValueError("coder Dispatch has no confirmed model")
+
+    branch = git("branch", "--show-current").strip()
+    if not re.fullmatch(r"task/[\w-]+/[\w-]+", branch):
+        raise ValueError("review requires the ticket's task branch")
+    base = reviewer_base(args.repo, args.issue, branch, body, sha)
+    ref = "refs/heads/" + branch
+    if git("rev-parse", "HEAD").strip() != sha or git("ls-remote", "origin", ref).split() != [sha, ref]:
+        raise ValueError(f"{sha} is not the current local and published head of {branch}")
+    review_request(args.repo, args.issue, branch, sha)
+    if not (route := review_route(body)):
+        raise ValueError("issue has no reviewer route")
+    repo = f"{OWNER}/{args.repo}"
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(STATE / "starts.sqlite")) as db, db:
+        remember_coder_models(db, repo, args.issue, model)
+        models = recorded_coder_models(db, repo, args.issue)
+
+    def prepare(_row, selected, _reason):
+        current = run("orchestration", "task-list", "--run", run_id, "--full")["tasks"]
+        matching = {task["id"] for task in current if task_role(task) == "reviewer"
+                    and task_identity(task) == (args.issue, args.repo)
+                    and re.search(rf"\b{sha}\b", task.get("spec") or "")}
+        if matching and any(worker["runId"] == run_id and worker["taskId"] in matching
+                            and worker["dispatchStatus"] == "dispatched"
+                            for worker in fleet_workers(run_id, read=run)):
+            raise ValueError(f"a reviewer is already dispatched for {sha}")
+        owned_claim(git, args.issue, args.claim, repo=args.repo)
+        worker_settings(checkout, selected)
+
+    def worker_args(selected):
+        spec = (f"/goal Review {sha} and return its verdict.\n"
+                f"{role_prompt(selected[0], 'reviewer')}\n"
+                f"Review {repo}#{args.issue} at SHA {sha} against base {base}.\n"
+                f"Send worker_done without a recipient to settle your task and notify your coordinator, "
+                f"coder Dispatch {coder}; the issue comment is the durable verdict.")
+        return ("--from", sender, "--run", run_id, "--worktree", "path:" + str(checkout),
+                "--task-title", f"#{args.issue} reviewer {sha}", "--spec", spec)
+
+    def review_attempt(recorded):
+        issue_path = f"https://github.com/{repo}/issues/{args.issue}"
+        first = request = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{issue_path}/review/{sha}"))
+        while previous := recorded.get(request, {}).get("dispatch"):
+            prior = run("orchestration", "worker-show", "--dispatch", previous, "--full")["dispatch"]
+            if prior["id"] != previous:
+                raise ValueError(f"reviewer Dispatch identity mismatch for {previous}")
+            if prior["status"] not in ("completed", "failed", "abandoned", "lost"):
+                raise ValueError(f"reviewer already started: {previous}")
+            request = str(uuid.uuid5(uuid.UUID(request), "replace:" + previous))
+        if request != first:
+            # The roadmap sample may predate a verdict written just before the reviewer settled.
+            pages = json.loads(command("gh", "api", "--paginate", "--slurp",
+                                       f"repos/{repo}/issues/{args.issue}/comments?per_page=100"))
+            require_review_comment((comment for page in pages for comment in page), sha)
+        return request
+
+    receipt = start(cfg, "reviewer", args.issue, args.host, route, runtime=run, worker_args=worker_args,
+                    before_start=prepare, request=review_attempt, tier=section(body, "Tier"), coder_models=models)
+    return route, receipt
+
+
 LIM = tomllib.loads(LIMITS.read_text())
 
 
@@ -839,13 +996,15 @@ def main(argv=None):
     take = cmds.add_parser("claim")
     launch = cmds.add_parser("start")
     launch.add_argument("--role", required=True, choices=ROLES)
-    launch.add_argument("--claim", help="the claim commit this coder start owns")
+    launch.add_argument("--claim", help="the claim commit the coder owns")
+    launch.add_argument("--review-sha", help="the green exact head to review")
+    launch.add_argument("--coder-dispatch", help="the requesting coder Dispatch")
     for sub in (take, launch):
         sub.add_argument("--issue", required=True, type=int)
         sub.add_argument("--repo", choices=("hr-relay", "dot-agents"), default="hr-relay")
         sub.add_argument("--checkout", type=Path, default=Path("."), help="a checkout of --repo whose origin holds claims")
-    launch.add_argument("--host", required=True)
-    launch.add_argument("--route", required=True)
+    launch.add_argument("--host", default="local")
+    launch.add_argument("--route")
     brief = launch.add_mutually_exclusive_group()
     brief.add_argument("--task")
     brief.add_argument("--spec-file")
@@ -869,12 +1028,10 @@ def main(argv=None):
         return 0 if ready and seat else 1
     if args.issue < 1:
         p.error("--issue needs a positive issue number")
-    from sweep import (OWNER, PROJECT, SONNET_ADVISOR, OrcaError, card_agent, coder_route, command, github_state, project_meta,
-                      recorded_coder_models, review_route, runtime, section, ui_advisor_route)
+    from sweep import OWNER, PROJECT, OrcaError, card_agent, command, github_state, project_meta, runtime, section
     run = partial(runtime, pin_local=False)
     repo = f"{OWNER}/{args.repo}"
     actor = ("--from", getattr(args, "from")) if getattr(args, "from", None) else ()
-    db_path = STATE / "starts.sqlite"
 
     @cache
     def agent_card():
@@ -908,30 +1065,37 @@ def main(argv=None):
             print(json.dumps({"ref": claim_ref(args.issue), "sha": held["sha"], "request": held["request"]}))
             return 0
         line = claim_line(args.repo, args.issue, held["sha"])
-    route = tuple(args.route.split("/"))
-    if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", "antigravity", *SLOT_AGENTS):
-        launch.error("--route needs agent/model/effort")
+    if args.role == "reviewer":
+        if not args.claim or not args.coder_dispatch or not actor or not re.fullmatch(r"[0-9a-f]{40}", args.review_sha or ""):
+            launch.error("reviewer requires --claim, --coder-dispatch, --from and a full lowercase --review-sha")
+        if args.host != "local":
+            launch.error("start the reviewer from the ticket worktree on its own execution host")
+        if any((args.route, args.task, args.spec_file, args.worktree, args.retry_of, args.retry_request, args.run,
+                args.replaces, args.keep_open, args.abandon_previous)):
+            launch.error("reviewer route, Run, worktree, brief and launch request come from the coder's review request")
+        route = None
+    else:
+        route = tuple((args.route or "").split("/"))
+        if len(route) != 3 or not all(route) or route[0] not in ("codex", "claude", "antigravity", *SLOT_AGENTS):
+            launch.error("--route needs agent/model/effort")
     if args.abandon_previous and (not args.retry_of or args.retry_request):
         launch.error("--abandon-previous needs --retry-of for a new attempt")
-    if route[0] == "antigravity":
+    if route and route[0] == "antigravity":
         route = (*route[:2], "-")
     worker_args = []
     for flag in ("task", "spec-file", "worktree", "retry-of", "from", "run"):
         if value := getattr(args, flag.replace("-", "_")):
             worker_args.extend(("--" + flag, value))
-    if not args.task:
+    if not args.task and args.role != "reviewer":
         worker_args.extend(("--task-title", f"#{args.issue} {args.role}"))
         spec = f"Work as the {args.role} for issue {repo}#{args.issue}. Read the issue and follow its brief."
-        if args.role in ("coder", "reviewer"):
+        if args.role == "coder":
             if args.spec_file:
                 at = worker_args.index("--spec-file")
                 del worker_args[at:at + 2]
                 spec = sys.stdin.read() if args.spec_file == "-" else Path(args.spec_file).read_text()
-            if args.role == "coder":
-                goal, skill = f"/goal Implement {repo}#{args.issue}.", "worker"
-                spec = spec.rstrip("\n") + f"\n\n{line}\n"
-            else:
-                goal, skill = f"/goal Review {repo}#{args.issue} and return the verdict.", "reviewer"
+            goal, skill = f"/goal Implement {repo}#{args.issue}.", "worker"
+            spec = spec.rstrip("\n") + f"\n\n{line}\n"
             role = None
             # A spec file's own leading lines win, in either order.
             for _ in range(2):
@@ -950,14 +1114,9 @@ def main(argv=None):
         worker_args.append("--keep-open")
     @cache
     def bound_run():
+        if args.role == "reviewer":
+            return run("orchestration", "worker-show", "--dispatch", args.coder_dispatch, "--full")["dispatch"]["runId"]
         return args.run or run("orchestration", "run-current", *actor).get("runId")
-
-    def coder_history():
-        if not db_path.exists():
-            return []
-        # Only models recorded at a green report count: a start, a card or a Coder: line never does (#89).
-        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
-            return recorded_coder_models(db, repo, args.issue)
 
     def notify(note, request):
         run_id = bound_run()
@@ -985,21 +1144,14 @@ def main(argv=None):
         body = ""
         if args.role != "research" and not args.retry_request:
             body = command("gh", "api", f"repos/{repo}/issues/{args.issue}", "--jq", ".body // \"\"")
-        models = []
-        allow_named = False
-        if args.role in ("coder", "reviewer") and not args.retry_request:
-            models = coder_history()
-        if args.role == "reviewer" and not args.retry_request:
-            coder = coder_route(body)
-            if coder == SONNET_ADVISOR and re.search(r"(?i)\bReviewer:", body):
-                named = review_route(body)
-                allow_named = named and named[:3] == route and ui_advisor_route(body, coder, named, models)
-        receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
-                        before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
-                        request=request if args.role == "coder" else None, replaces=args.replaces,
-                        admission=(git, args.repo, "origin", held["sha"]) if args.role == "coder" else None,
-                        task_spec=task_spec,
-                        tier=section(body, "Tier"), coder_models=models, allow_named=allow_named)
+        if args.role == "reviewer":
+            route, receipt = reviewer_start(cfg, args, body, run)
+        else:
+            receipt = start(cfg, args.role, args.issue, args.host, route, runtime=run, worker_args=worker_args,
+                            before_start=abandon if args.abandon_previous else None, retry_request=args.retry_request,
+                            request=request if args.role == "coder" else None, replaces=args.replaces,
+                            admission=(git, args.repo, "origin", held["sha"]) if args.role == "coder" else None,
+                            task_spec=task_spec, tier=section(body, "Tier"))
     except NoSeat as exc:
         if args.role != "research":
             try:
@@ -1017,12 +1169,14 @@ def main(argv=None):
     print(json.dumps({k: receipt[k] for k in ("label", "route", "dispatch", "terminal")}))
     if args.role != "research":
         try:
-            if note := fallback_note(route, receipt["route"], receipt.get("fallback")):
+            note = fallback_note(route, receipt["route"], receipt.get("fallback"))
+            if note or args.role == "reviewer":
                 meta, item, text = agent_card()
                 if item:
                     agent = card_agent(text, args.role == "reviewer", receipt["label"], receipt["route"])
                     command("gh", "project", "item-edit", "--project-id", meta["id"], "--id", item["id"],
                             "--field-id", meta["fields"]["Agent"]["id"], "--text", agent)
+            if note:
                 comment_once(command, repo, args.issue, note, receipt["dispatch"])
             clear_wait(repo, args.issue, args.role)
         except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:

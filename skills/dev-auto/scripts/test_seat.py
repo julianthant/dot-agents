@@ -101,7 +101,7 @@ with TemporaryDirectory() as temp:
           redirect_stdout(io.StringIO()) as output):
         rate_file = root / "rate-limits.json"
         rate_file.write_text(json.dumps({"saved_at": 2, "rate_limits": {"five_hour": {"used_percentage": 5}}}))
-        assert pick.main(["start", "--role", "reviewer", "--issue", "42", "--host", "local",
+        assert pick.main(["start", "--role", "loop_worker", "--issue", "42", "--host", "local",
                                 "--route", f"claude/{S}/medium", "--task", "fixture-task"]) == 0
         assert len(starts) == 1 and starts[0][3:5] == ("--task", "fixture-task")
         assert json.loads(output.getvalue()) == {"label": "Fixture", "route": ["claude", S, "medium"],
@@ -561,53 +561,132 @@ for live, coder, expected in ((0, "other", GEMINI), (3, "other", REVIEW_SOL),
         if live:
             assert "3 of 3 sessions" in receipt["fallback"], receipt
 
-# #89: only a model observed at a green review request is excluded by a manual reviewer start.
-import sqlite3
-for recorded in (False, True):
-    with TemporaryDirectory() as temp:
-        root = Path(temp)
-        body = "Coder: claude / claude-opus-5-5 / medium\nReviewer: claude / claude-opus-5-5 / medium\nTier: hard"
-        item = {"id": "card", "project": {"number": 5, "owner": {"login": "julianthant"}},
-                "agent": {"text": "coder claude/claude-opus-5-5/medium @seat"}}
-        snapshot = {"open": [{"number": 57, "projectItems": {"nodes": [item]}}]}
-        with sqlite3.connect(root / "starts.sqlite") as db:
-            if recorded:
-                sweep.remember_coder_models(db, "julianthant/hr-relay", 57, "claude-opus-5-5")
-        expected = ("codex", "gpt-6.2-astra", "medium") if recorded else ("claude", "claude-opus-5-5", "medium")
-        edits = []
-        def gh(*args):
-            if args[:3] == ("gh", "api", "repos/julianthant/hr-relay/issues/57"):
+# A review goes through the same account picker as a coder start, under the claim of its sender.
+def test_coder_review_start():
+    sha = "a" * 40
+    claim_sha = "b" * 40
+    branch = "task/dev-auto/coder-starts-reviewer"
+    repo = "julianthant/dot-agents"
+    issue = 165
+    claim = pick.claim_line("dot-agents", issue, claim_sha)
+    body = (f"Branch: {branch}. PR into main.\n"
+            "Coder: codex / gpt-6.2-sol / high\n"
+            "Reviewer: codex / gpt-6.2-sol / xhigh")
+    coder = {"id": "coder-task", "spec": f"Role: $worker\n\n{claim}"}
+    reviewer = {"id": "review-task", "task_title": f"#165 reviewer {sha} 1",
+                "spec": f"Role: $reviewer\nReview {repo}#165 at SHA {sha} against base origin/main."}
+    dispatch = {"id": "coder-dispatch", "runId": "run", "taskId": coder["id"],
+                "status": "dispatched", "assigneeHandle": "coder-pane"}
+    worker = {"startOptions": {"launch": {"effective": {"model": "gpt-6.2-sol"}}}}
+    for scenario in ("wrong-issue", "missing-claim", "wrong-sender", "stale-head", "red-ci",
+                     "older-green", "verdict-exists", "live-reviewer", "launch", "replace-settled"):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            starts = []
+            reviewer_status = {}
+            verdict_posted = False
+            args = ["start", "--role", "reviewer", "--repo", "dot-agents", "--issue", str(issue),
+                    "--claim", claim_sha, "--checkout", str(root), "--host", "local",
+                    "--from", "other-pane" if scenario == "wrong-sender" else "coder-pane",
+                    "--coder-dispatch", "coder-dispatch", "--review-sha", sha]
+            tasks = [{**coder, "spec": coder["spec"].replace("165", "166")} if scenario == "wrong-issue" else coder]
+            if scenario == "live-reviewer":
+                tasks.append(reviewer)
+
+            def runtime(*argv, **kwargs):
+                match argv[:2]:
+                    case "orchestration", "worker-show":
+                        target = argv[argv.index("--dispatch") + 1]
+                        if target == dispatch["id"]:
+                            return {"dispatch": dispatch, "worker": worker}
+                        return {"dispatch": {"id": target, "status": reviewer_status[target]}}
+                    case "orchestration", "task-list":
+                        return {"tasks": tasks}
+                    case "orchestration", "worker-list":
+                        return {"workers": [{"runId": "run", "taskId": reviewer["id"], "dispatchStatus": "dispatched"}],
+                                "page": {"hasMore": False}}
+                    case "account", "list":
+                        return {"claude": {"activeAccountId": "seat"}}
+                    case "orchestration", "worker-start":
+                        starts.append(argv)
+                        worker_dispatch = f"review-dispatch-{len(starts)}"
+                        reviewer_status[worker_dispatch] = "dispatched"
+                        return {"dispatchId": worker_dispatch,
+                                "effects": [{"kind": "terminal", "role": "agent", "id": f"review-pane-{len(starts)}"}]}
+                raise AssertionError(argv)
+
+            request_comment = {"body": f"Review request: {sha}", "author_association": "OWNER", "id": 1}
+            verdict_comment = {**request_comment, "body": f"REVIEW VERDICT: PUSH {sha}", "id": 2}
+
+            def github(*argv):
+                if f"repos/{repo}/issues/{issue}/comments?per_page=100" in argv:
+                    return json.dumps([[request_comment, verdict_comment] if verdict_posted else [request_comment]])
                 return body
-            edits.append(args)
-            return ""
 
-        def launch(*args, **kwargs):
-            if args[:2] == ("account", "list"):
-                return {"codex": {"activeAccountId": "seat"}, "claude": {"activeAccountId": "seat"}}
-            if args[:2] == ("orchestration", "run-current"):
-                return {"runId": "run"}
-            if args[:2] == ("orchestration", "task-list"):
-                return CLAIMED(57, "coder")
-            task = args[args.index("--task") + 1]
-            assert args[args.index("--model") + 1] == ("claude-opus-5-5" if task == "coder" else expected[1]), args
-            return {"dispatchId": task, "effects": [{"kind": "terminal", "role": "agent", "id": "term-" + task}]}
+            def roadmap(source, **kwargs):
+                if source == "runs":
+                    assert kwargs["sha"] == sha
+                    current = {"head_sha": sha, "head_branch": branch, "event": "pull_request",
+                               "path": ".github/workflows/tests.yml", "status": "completed",
+                               "conclusion": "failure" if scenario in ("red-ci", "older-green") else "success",
+                               "id": 2}
+                    if scenario == "older-green":
+                        return [{**current, "id": 1, "conclusion": "success"}, current]
+                    return [current]
+                if source == "agent-issues":
+                    return []
+                assert source == "comments", source
+                return [request_comment, verdict_comment] if scenario == "verdict-exists" else [request_comment]
 
-        with (patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
-              patch.object(pick, "live_handles", return_value=set()), patch("sweep.runtime", side_effect=launch),
-              patch("sweep.command", side_effect=gh), patch("sweep.github_state", return_value=snapshot),
-              patch("sweep.project_meta", return_value={"id": "project", "fields": {"Agent": {"id": "a"}}}),
-              patch.object(pick.account_usage, "load_config", return_value={}),
-              patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
-              patch.object(pick, "checkout_git"), patch.object(pick, "owned_claim", return_value={"sha": "c1", "request": R1}),
-              redirect_stdout(io.StringIO()) as output):
-            assert pick.main(["start", "--role", "coder", "--issue", "57", "--claim", "c1", "--host", "local",
-                              "--route", "claude/claude-opus-5-5/medium", "--task", "coder"]) == 0
-            assert pick.main(["start", "--role", "reviewer", "--issue", "57", "--host", "local",
-                              "--route", "claude/claude-opus-5-5/medium", "--task", "review"]) == 0
-        assert json.loads(output.getvalue().splitlines()[-1])["route"] == list(expected)
-        assert bool(edits) == recorded, edits
-        if recorded:
-            assert edits[-1][-1].splitlines()[0].endswith("reviewer model already used by the coder)")
+            git = Mock(side_effect=lambda *argv: {
+                ("rev-parse", "HEAD"): sha, ("branch", "--show-current"): branch,
+                ("ls-remote", "origin", f"refs/heads/{branch}"):
+                    f"{'c' * 40 if scenario == 'stale-head' else sha}\trefs/heads/{branch}\n",
+            }[argv])
+
+            with (patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "coder-pane"}),
+                  patch.object(pick, "STATE", root), patch.object(pick, "HOLDS", root / "holds.json"),
+                  patch.dict(pick.LIM["chains"], reviewer=["claude/claude-sonnet-5-5/medium"]),
+                  patch.object(pick, "live_handles", return_value=set()),
+                  patch.object(pick, "checkout_git", return_value=git),
+                  patch.object(pick, "owned_claim", return_value={"sha": claim_sha, "request": R1},
+                               side_effect=pick.ClaimTaken("claim missing") if scenario == "missing-claim" else None),
+                  patch.object(pick.account_usage, "load_config", return_value={}),
+                  patch.object(pick, "pick", return_value=({"id": "seat", "label": "seat"}, [])),
+                  patch.object(sweep, "runtime", side_effect=runtime),
+                  patch.object(sweep, "github_state", side_effect=roadmap),
+                  patch.object(sweep, "command", side_effect=github),
+                  patch.object(sweep, "worker_settings"), patch.object(sweep, "project_meta"),
+                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
+                code = pick.main(args)
+                if scenario in ("launch", "replace-settled"):
+                    assert code == 0, errors.getvalue()
+                    assert pick.main(args) == 1, "a live reviewer must prevent a duplicate launch"
+                    if scenario == "replace-settled":
+                        reviewer_status["review-dispatch-1"] = "failed"
+                        verdict_posted = True
+                        assert pick.main(args) == 1, "a recently posted verdict must prevent a replacement"
+                        assert len(starts) == 1
+                        verdict_posted = False
+                        assert pick.main(args) == 0, errors.getvalue()
+                        assert pick.main(args) == 1, "the live replacement must prevent a duplicate launch"
+                else:
+                    assert code == 1, errors.getvalue()
+            if scenario in ("launch", "replace-settled"):
+                assert len(starts) == (2 if scenario == "replace-settled" else 1), starts
+                assert len({argv[argv.index("--retry-request") + 1] for argv in starts}) == len(starts)
+                argv = starts[-1]
+                assert argv[argv.index("--agent") + 1] == "claude"
+                assert argv[argv.index("--worktree") + 1] == "path:" + str(root.resolve())
+                assert "--retry-request" in argv
+                spec = argv[argv.index("--spec") + 1]
+                assert f"Review {repo}#165 at SHA {sha} against base origin/main." in spec
+                assert "coder-dispatch" in spec
+                assert "issue comment is the durable verdict" in spec
+            else:
+                assert starts == [], scenario
+
+test_coder_review_start()
 
 # A configured wait stops at that point even if a later entry would have capacity.
 with TemporaryDirectory() as temp:
@@ -805,10 +884,6 @@ with TemporaryDirectory() as temp:
         spec_file = root / "brief.txt"
         spec_file.write_text(custom)
         assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
-        reviewer = ["start", "--role", "reviewer", "--issue", "58", "--host", "local",
-                    "--route", "codex/gpt-6.2-sol/high"]
-        with patch("sys.stdin", io.StringIO(custom)):
-            assert pick.main([*reviewer, "--spec-file", "-"]) == 0
         # A file's own /goal and Role lines stay; only a missing one is added.
         own_goal, role = "/goal Land julianthant/hr-relay#58 by its ruling.", "Role: Custom worker instructions."
         for head in (f"{own_goal}\n{role}\n", f"{own_goal}\n\n{role}\n", f"{role}\n{own_goal}\n",
@@ -816,20 +891,13 @@ with TemporaryDirectory() as temp:
             spec_file.write_text(head + custom)
             assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
         for agent_route in ("claude/claude-sonnet-5-5/high", "cursor/grok-4.7-high/high"):
-            for start_args in ([*coder[:-1], agent_route, "--claim", held["sha"]], [*reviewer[:-1], agent_route]):
-                assert pick.main(start_args) == 0
-        for start_args, prefix, goal, heading, ending in (
-            ([*coder, "--claim", held["sha"]], "/worker\n",
-             "/goal Implement julianthant/hr-relay#58.", "/worker", f"\n{line}\n"),
-            (reviewer, f"{own_goal}\n/reviewer\n", own_goal, "/reviewer", ""),
-            (reviewer, f"{own_goal}\n/reviewer\nRole: $reviewer\n", own_goal, "/reviewer\nRole: $reviewer", ""),
-        ):
-            spec_file.write_text(prefix + custom)
-            assert pick.main([*start_args, "--spec-file", str(spec_file)]) == 0
-            args = starts.pop()["worker_args"]
-            assert args[args.index("--spec") + 1] == f"{goal}\n{heading}\n{custom}{ending}"
+            assert pick.main([*coder[:-1], agent_route, "--claim", held["sha"]]) == 0
+        spec_file.write_text("/worker\n" + custom)
+        assert pick.main([*coder, "--claim", held["sha"], "--spec-file", str(spec_file)]) == 0
+        args = starts.pop()["worker_args"]
+        assert args[args.index("--spec") + 1] == f"/goal Implement julianthant/hr-relay#58.\n/worker\n{custom}\n{line}\n"
     replacement = str(uuid.uuid5(uuid.UUID(held["request"]), "retry:done-dispatch"))
-    assert len(starts) == 15, starts
+    assert len(starts) == 12, starts
     assert [k["request"] for k in starts[:4]] == [
         held["request"], str(uuid.uuid5(uuid.UUID(held["request"]), "retry:old-dispatch")), replacement, replacement], starts
     assert [k["replaces"] for k in starts[2:4]] == ["done-dispatch"] * 2
@@ -837,24 +905,18 @@ with TemporaryDirectory() as temp:
         brief = launch["worker_args"][launch["worker_args"].index("--spec") + 1]
         assert brief.splitlines()[:3] == ["/goal Implement julianthant/hr-relay#58.", "Role: $worker", "/worker"]
         assert pick.last_spec_line(brief) == line
-    for launch, goal, skill, ending in (
-        (starts[4], "/goal Implement julianthant/hr-relay#58.", "worker", f"\n{line}\n"),
-        (starts[5], "/goal Review julianthant/hr-relay#58 and return the verdict.", "reviewer", ""),
-    ):
-        args = launch["worker_args"]
-        assert "--spec-file" not in args
-        assert args[args.index("--spec") + 1] == f"{goal}\nRole: ${skill}\n/{skill}\n{custom}{ending}"
-    for launch, goal, heading in zip(starts[6:11], (*[own_goal] * 4, "/goal Implement julianthant/hr-relay#58."),
+    args = starts[4]["worker_args"]
+    assert "--spec-file" not in args
+    assert args[args.index("--spec") + 1] == (
+        f"/goal Implement julianthant/hr-relay#58.\nRole: $worker\n/worker\n{custom}\n{line}\n")
+    for launch, goal, heading in zip(starts[5:10], (*[own_goal] * 4, "/goal Implement julianthant/hr-relay#58."),
                                      (*[role] * 3, "Role: $worker\n/worker", role)):
         args = launch["worker_args"]
         assert args[args.index("--spec") + 1] == f"{goal}\n{heading}\n{custom}\n{line}\n"
-    for launch, skill, slash_first in zip(starts[11:], ("worker", "reviewer") * 2, (True, True, False, False)):
+    for launch, headings in zip(starts[10:], (("/worker", "Role: $worker"), ("Role: $worker", "/worker"))):
         args = launch["worker_args"]
-        goal, first, second, *_ = args[args.index("--spec") + 1].splitlines()
-        assert goal == ("/goal Implement julianthant/hr-relay#58." if skill == "worker"
-                        else "/goal Review julianthant/hr-relay#58 and return the verdict.")
-        slash, dollar = f"/{skill}", f"Role: ${skill}"
-        assert (first, second) == ((slash, dollar) if slash_first else (dollar, slash))
+        assert args[args.index("--spec") + 1].splitlines()[:3] == [
+            "/goal Implement julianthant/hr-relay#58.", *headings]
     # A checkout of another repository cannot claim for this one.
     with TestCase().assertRaisesRegex(ValueError, "not a checkout of julianthant/dot-agents"):
         pick.checkout_git(root / "relay", "dot-agents")

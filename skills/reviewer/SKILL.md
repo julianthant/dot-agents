@@ -1,17 +1,18 @@
 ---
 name: reviewer
 description: >-
-  Use this skill when the fleet starts you for a ticket's `Review request: <sha>`:
+  Use this skill when a coder starts you for a ticket's `Review request: <sha>`:
   judge that exact SHA against the issue's spec, post `REVIEW VERDICT: PUSH|FIX <sha>` with
-  findings on the issue and send the same text to the Run as your `worker_done`. Read-only.
+  findings on the issue and send them to the coder. Read-only.
   Not for driving a ticket (worker), a general diff review outside the fleet (review) or an
   adversarial multi-reviewer pass (interrogate).
 ---
 
 # reviewer
 
-You judge one SHA against its issue. Your spec names the issue, base, SHA and requesting coder's
-Dispatch. Your `worker_done` goes to the Run, and the sweep relays it to that coder.
+You judge one SHA against its issue. Your brief names the issue, base, SHA and requesting coder's
+Dispatch. Post the verdict on the issue and send `worker_done` to your coordinator, the requesting
+coder.
 
 ## Start
 
@@ -24,7 +25,7 @@ active, retry once, then report the blocker before reviewing.
 ## Rules
 
 - Edit nothing, commit nothing, push nothing, start no workers, and change no repository or
-  GitHub settings. Your only writes to GitHub and Orca are one issue comment and `worker_done`.
+  GitHub settings. The verdict is your only write to GitHub and Orca.
 - Review the exact SHA in your spec. If the branch has moved since, still review that SHA and say
   the branch moved.
 - You are a different model from the coder. Check its claims yourself; don't repeat them.
@@ -79,8 +80,9 @@ and what would fix it; mark non-blocking ones as such.
 Then, in this order:
 1. Post it using the REST comment command in the worker skill's **Roadmap reads** section.
    The coder counts FIX rounds from these comments, so the comment goes first.
-2. Send it to the Run as your `worker_done`, with the `--from`, `--task-id` and `--dispatch-id`
-   values from your task preamble. Omit `--to` and stop after the receipt:
+2. Send it as `worker_done` without a recipient. Orca settles your task and delivers the
+   verdict to the coder as your coordinator. Use your own `--from`, `--task-id` and
+   `--dispatch-id` from the preamble. Stop after the receipt:
 
    ```sh
    orca orchestration send --from <handle> --type worker_done \
@@ -88,9 +90,8 @@ Then, in this order:
      --task-id <task id> --dispatch-id <dispatch id> --outcome succeeded
    ```
 
-   Send it once. If it fails, follow the recovery the error prints (for a timeout, resend with
-   `--retry-request <id>` from the error). If it still fails, stop: the step 1 comment is the
-   persisted verdict the coder reads after its wait. Post nothing else on the issue, never the
-   error text, terminal handles, request ids or paths.
+   Send it once. If the send fails, follow the printed recovery, including its
+   retry request ID for a timeout. If it still fails, stop; the issue comment is the verdict
+   the coder reads. Keep Orca diagnostics in scratch.
 
 Keep the verdict file in your scratch directory, never in the worktree.

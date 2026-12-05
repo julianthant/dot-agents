@@ -46,11 +46,10 @@ normalised text and that test file.
 
 ## 3. Match each group or file it
 
-List the open Bugs once:
-
-```sh
-gh issue list -R <repo> --search "type:Bug" --state open --limit 200 --json number,title,body
-```
+Read a fresh tracking sample from `GET /api/issues?repo=<owner/repo>` on `FLEET_API_URL`
+with the configured credentials. Use open issues with `type.name` equal to `Bug`. For a
+new hr-relay Bug, take the milestone from the newest open Bug by `created_at`. Use
+`Staging cut` if that Bug has no open milestone or there are no open Bugs.
 
 A group **matches** an open Bug when the Bug's stated coverage includes the group's cause: its
 Outcome, Now and Work name the same shared source, fixture class or error, including coverage
@@ -64,7 +63,7 @@ Then:
 - **No match**: file one Bug for the group. Never file two Bugs for one group, and never fold two
   groups into one Bug.
 
-A new Bug follows the ticket format of the `tickets` skill:
+Use this template for a new signal Bug.
 
 ```
 Outcome: the staging push full run is green on <tests>.
@@ -77,25 +76,41 @@ Acceptance:
 - [ ] <tests> pass in the staging push full run.
 
 Stop when: the PR is merged.
-Owned paths: <the shared source and the failing test files>
+Blocked by: <#n of the confirmed causing issue if open, or none>
+Branch: `task/tests/<short-cause>`. PR into development.
+Owned paths: <exact repo-relative source path>, <exact repo-relative test path>
 Checks: <the commands that run those tests>
+Milestone: <selected open milestone title>
+Skills: worker, <other skills needed for the fix>
+Kind: backend
 Coder: <route>
 Reviewer: <route>
-Tier: backend
+Tier: backend, <easy or hard>
 ```
 
-Take the routes from the operator's instructions for a backend fix of that size. Title it
-`tests / <short-cause>: <what is red>`. Create it, then set its type:
+List all owned files on the one `Owned paths:` line, separated by commas. Use a glob only
+when the fix owns the whole directory. List any additional fix skills after `worker`. Choose
+`easy` or `hard` and fill in both routes from the operator's instructions for that size.
+Title the Bug `tests / <short-cause>: <what is red>`.
+If a known PR introduced the failure, name its ticket under `Now` even if it has closed.
+
+### Publish and verify the Bug
 
 ```sh
-gh issue create -R <repo> --title "<title>" --body-file <file>
+gh issue create -R <repo> --title "<title>" --body-file <body-file> --milestone "<milestone title>"
 gh api -X PATCH repos/<repo>/issues/<n> -f type=Bug
+fleet ticket --project <repo> --body-file <ticket-file> --issue <n>
 ```
 
-Add it to the Project as the `tickets` skill publishes a ticket. When the ticket whose change
-caused the group is known (its PR landed between the last green full run and this run and touched
-the shared source), add the edge with the `tickets` skill's `dependencies/blocked_by` call and name
-that ticket under `Now`. Leave the edge out when the cause is a guess.
+Use the same milestone title in the body and in `--milestone`. For `<ticket-file>`, put
+`# <title>` above the same body as in `<body-file>`. Use the created issue number with
+`--issue` so Fleet adds the existing Bug to the Project in Todo and sets any declared blocker.
+If a step fails after creation, repair the existing issue by number.
+
+Before `worker_done`, read the issue back from `GET /api/issues?repo=<owner/repo>&number=<n>`.
+Confirm the saved `Blocked by:`, `Branch:`, `Owned paths:`, `Coder:`, `Reviewer:` and
+`Tier:` lines match the filled template. Confirm the saved milestone, Bug type, Project
+card and any blocker link. Correct discrepancies and read the issue back again.
 
 ## 4. Finish
 

@@ -31,9 +31,8 @@
 - The coder requests review with `fleet review <sha>` after green task CI. Green task CI clears
   review for UI tickets.
 - Fleet applies the machine config's account limits. Message a worker only when it must act.
-- Context: at 300k a hook tells a Claude worker to hand off: finish the step, run `/handoff`,
-  report its path and stop. Codex, Cursor and Grok workers compact themselves and are never
-  replaced for context.
+- Context: at 350k the Claude worker hook prompts the session to finish its step, write a
+  handoff file and run `fleet handoff --file <handoff-file>` to continue on the same lease.
 - Goals: Claude, Codex and Grok worker prompts start with `/goal <goal line>`; the orchestrator's prompt has no goal. Cursor prompts start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
 - Reading: grep first, then Read only the needed range with `offset`/`limit`. Do not re-read an
   unchanged file already in context. Send "where is X / what does Y do" lookups to `scout` and keep

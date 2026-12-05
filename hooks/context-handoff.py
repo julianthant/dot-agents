@@ -41,7 +41,7 @@ def main():
     if not os.environ.get("ORCA_TERMINAL_HANDLE"):
         return
     d = json.load(sys.stdin)
-    limit = int(os.environ.get("HANDOFF_AT_TOKENS", "300000"))
+    limit = int(os.environ.get("HANDOFF_AT_TOKENS", "350000"))
     marker = (
         Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
         / f"context-handoff-{d['session_id']}"
@@ -55,8 +55,9 @@ def main():
     except FileExistsError:
         return
     msg = (
-        "Context limit reached. Finish your current step, run /handoff, "
-        "report the handoff path with worker_done, then stop."
+        "Context limit reached. Finish your current step, write a handoff file, "
+        "then run `fleet handoff --file <handoff path>`: it starts your "
+        "successor on the same lease and stops this session."
     )
     out = {
         "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}

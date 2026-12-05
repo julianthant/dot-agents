@@ -45,7 +45,7 @@ class HandoffTest(unittest.TestCase):
         use = {
             "input_tokens": 10,
             "cache_read_input_tokens": 250000,
-            "cache_creation_input_tokens": 49990,
+            "cache_creation_input_tokens": 99990,
         }
         small = {"input_tokens": 1}
         lines = [
@@ -59,17 +59,17 @@ class HandoffTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_fires_once_at_300k(self):
+    def test_fires_once_at_350k(self):
         out = json.loads(run("context-handoff.py", self.payload, **self.env))
         message = out["hookSpecificOutput"]["additionalContext"]
         for instruction in (
-            "Finish",
-            "/handoff",
-            "handoff path",
-            "worker_done",
-            "stop",
+            "Finish your current step",
+            "write a handoff file",
+            "fleet handoff --file <handoff path>",
+            "same lease and stops this session",
         ):
             self.assertIn(instruction, message)
+        self.assertNotIn("worker_done", message)
         self.assertEqual(run("context-handoff.py", self.payload, **self.env), "")
 
     def test_ignored_outside_live_dispatch(self):
@@ -81,11 +81,16 @@ class HandoffTest(unittest.TestCase):
                 )
 
     def test_below_limit(self):
+        transcript = Path(self.payload["transcript_path"])
+        at_limit = transcript.read_text()
+        transcript.write_text(at_limit.replace("99990", "99989"))
+        self.assertEqual(run("context-handoff.py", self.payload, **self.env), "")
+        transcript.write_text(at_limit)
         self.assertEqual(
             run(
                 "context-handoff.py",
                 self.payload,
-                HANDOFF_AT_TOKENS="300001",
+                HANDOFF_AT_TOKENS="350001",
                 **self.env,
             ),
             "",

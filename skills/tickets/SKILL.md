@@ -2,8 +2,8 @@
 name: tickets
 description: >-
   Use this skill when a spec, plan or conversation has to be split into work for other agents:
-  tracer-bullet vertical slices with blocking edges, each published as a GitHub issue that
-  carries its brief, the skills its worker loads, the coder and reviewer routes and the tier. Use it
+  tracer-bullet vertical slices with blocking edges, each published with `fleet ticket` as a GitHub
+  issue that carries its brief, the skills its worker loads, its milestone, tier and kind. Use it
   whenever work is handed to other sessions, even if the user only says "break this up"; not for
   writing the spec (spec) or doing the work.
 metadata:
@@ -17,9 +17,10 @@ metadata:
 
 Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
 
-Publish one unassigned GitHub issue per ticket in the target repository and track it in
-`julianthant`'s HR Relay Roadmap (Project 5). The orchestrator session (the `dev-auto` skill) and
-its sweep run the published work.
+Publish each ticket with `fleet ticket`, which creates a Task issue in its milestone, attaches it to
+its parent when specified, adds its board card in Todo and sets its blockers. The loop starts each ready ticket on
+the first free route of its tier; the orchestrator (the `dev-auto` skill) handles what the loop
+cannot.
 
 ## Process
 
@@ -46,6 +47,9 @@ Break the work into **tracer bullet** tickets.
 - Each slice cuts a narrow but COMPLETE path through every layer (schema, API, UI, tests): vertical, NOT a horizontal slice of one layer
 - A completed slice is demoable or verifiable on its own
 - Each slice is sized to fit in a single fresh context window
+- Size every slice as focused work of uniform, predictable difficulty: break the work down until
+  each ticket fits the `normal` tier. Name `hard` or `top` only for a real edge case that cannot be
+  split further, and say why in the brief
 - Any prefactoring should be done first
 
 </vertical-slice-rules>
@@ -65,7 +69,7 @@ hr-relay a file is over its ceiling when the size guard lists it in
 - **T2, reading budget.** A coder reads at most 4,000 lines of source. A ticket inside a larger
   file names the symbols it changes and the one internal module it extracts.
 - **T3, no shared oversized file.** Two open tickets never own the same file over its size
-  ceiling: give it to one ticket and let the others own what it extracts. The sweep refuses to
+  ceiling: give it to one ticket and let the others own what it extracts. The loop refuses to
   start a ticket while a live ticket owns such a file with it. Ready tickets can run in parallel
   within host targets and available account capacity. When a smaller shared file causes a conflict,
   the coder whose PR merges second resolves it.
@@ -90,10 +94,11 @@ Each ticket names its files and symbols, reads under 4,000 lines and carries the
 picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-queue.ts`, and
 `run-queue-projection.ts` stays under the ceiling (T3).
 
-For each ticket also choose the skills its worker needs, the coder and reviewer routes, and the
-tier. Tickets that can run at the same time may share files at or below their size ceilings.
-Give each over-ceiling file to one ticket (T3). Group tickets into waves based on their blockers
-and assign each wave Start and Target dates.
+For each ticket also choose the skills its worker needs, its tier and kind, and its milestone.
+Name no model: the tier picks the coder and reviewer. Tickets that can run at the same time may
+share files at or below their size ceilings. Give each over-ceiling file to one ticket (T3). Every
+ticket has a milestone; group tickets into open milestones of the target repository by their
+blockers.
 
 ### 5. Check move feasibility
 
@@ -117,8 +122,8 @@ Present the proposed breakdown as a numbered list. For each ticket, show:
 - **Title**: `<feature> / <lane>`
 - **Blocked by**: which other tickets (if any) must complete first
 - **What it delivers**: the end-to-end behaviour this ticket makes work
-- **Skills, coder, reviewer, tier**
-- **Area and wave**: the Project Area for roadmap grouping and the wave's Start and Target dates
+- **Skills, tier, kind**
+- **Milestone and parent**: the open milestone and the parent issue, if any
 
 Ask the user:
 
@@ -131,33 +136,21 @@ Repeat the feasibility check for any move, split or extraction changed during th
 
 ### 7. Publish the GitHub issues
 
-Read the Project ID with `gh project view 5 --owner julianthant --format json` and the live field
-and Area option IDs with `gh project field-list 5 --owner julianthant --format json`. Use the
-approved Area and wave dates for each ticket.
+Write each approved ticket to a file that starts with `# <title>` followed by the body below, and
+publish it, starting with blockers:
 
-1. Create the approved issues in the target repo, starting with blockers. Use `gh issue create --repo "$repo" --title
-   "$title" --body-file "$body_file"`, with the body below. Keep each issue's URL and number.
-2. Add each issue to the Project using `gh project item-add 5 --owner julianthant --url
-   "$issue_url" --format json --jq .id`. Set each field in a separate `gh project item-edit`
-   call with `--project-id`, `--id` (the returned item ID), and `--field-id`. Use
-   `--single-select-option-id` for Area and `--date YYYY-MM-DD` for Start and Target.
-3. For each blocker, read its numeric REST ID with `gh api
-   "repos/$blocker_repo/issues/$blocker_number" --jq .id`. Set the dependency on the
-   **dependent** issue with `gh api -X POST "repos/$repo/issues/$issue_number/dependencies/blocked_by"
-   -F "issue_id=$blocker_id"`.
-4. Read back Area, Start, and Target in the Project and the dependencies from each issue's
-   `dependencies/blocked_by` endpoint. Report issue URLs and the verified blocking edges. If
-   publishing fails partway through, report what succeeded and resume from the existing issue
-   URLs after checking their state.
+```sh
+fleet ticket --project <owner/name> --body-file <file>
+```
 
-For example, if `Import / Preview` is issue `#42` in wave 1 and `Import / Save` is issue `#43`
-in wave 2, set each item's Area and its wave's dates in Project 5. Post to
-`issues/43/dependencies/blocked_by` with the REST `.id` from `issues/42`. The resulting link
-shows `#43` as blocked by `#42`.
+It prints the new issue's `number` and `url`. It refuses a body whose label lines are missing,
+empty or repeated, and an unknown milestone, parent or blocker, before anything is written. A ticket
+it refused is fixed and published again. When it fails partway, it reports what it created and the
+`--issue <n>` rerun that resumes; run that. Report each issue's URL and its blockers.
 
-The sweep can start any ticket whose blockers are all complete. For a linear chain that means top to bottom.
+The loop can start any ticket whose blockers are all complete. For a linear chain that means top to bottom.
 
-Do NOT close or modify any parent issue.
+Leave the parent issue's content and state as they are.
 
 <issue-body-template>
 
@@ -167,23 +160,24 @@ Owned paths: the repo-relative paths this worker may change.
 Always allowed (no question): lowering or removing a source-size ceiling entry to the measured size; one docs/guard-inventory.json row for a new architecture test; naming a new test file after the tracked module stem the layout guard requires; the doc entry that describes the changed behavior; import-only edits in files that import a moved name. List each in the PR body.
 Branch: `task/<feature>/<lane>`
 Checks: the commands that prove the outcome.
+Milestone: <open milestone title>
+Parent: <owner/name#n, or none>
+Blocked by: <comma-separated owner/name#n or #n, or none>
 Do not touch: paths, systems and decisions outside this ticket. It never overrides the Always allowed line.
 Acceptance:
 - [ ] Criterion 1
 - [ ] Criterion 2
 
 Skills: a, b, c
-Coder: <approved route>
-Reviewer: <approved route, or none>
-Tier: <tier>
+Tier: normal | hard | top
+Kind: backend | ui
 Gate: none | copy proof | live dry run | operator preview
-Drive: worker
 
 </issue-body-template>
 
-`Gate:` names what must happen before auto-merge; a gated worker asks the orchestrator first. Add
-`Drive: worker` only to pilot tickets that the `worker` skill drives to auto-merge; leave the line
-out otherwise.
+Each label line occurs once. A `ui` ticket starts on its tier's Claude model and has no reviewer;
+green task CI clears it. Use `Gate:` to name any proof or approval the worker must obtain from
+the orchestrator before merging.
 
 A feature's last ticket, or a separate ticket, covers opening the feature's pull request only when the plan needs a worker for it.
 

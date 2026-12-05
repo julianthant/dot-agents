@@ -1,7 +1,7 @@
 ---
 name: signal
 description: >-
-  Use this skill when the tick started you for a red development full run: given a run id and
+  Use this skill when the sweep started you for a red staging push full run: given a run id and
   its repository, group the run's failures by root cause, comment the run on the open Bug that
   already covers each group or file one new Bug per uncovered group, and report the Bugs you
   touched. Not for fixing the failures (the Bugs' coders do that), red task CI on one branch
@@ -12,7 +12,7 @@ description: >-
 
 Input: a run id, its attempt and its repository, such as run `46625022677` attempt `1` in
 `julianthant/hr-relay`. GitHub keeps the run id across reruns, so read only that attempt: a
-manual rerun's logs are not the run the tick dispatched. You change no repository files and make
+manual rerun has a separate attempt and log. You change no repository files and make
 no branches, commits or PRs; you only read logs and write issues.
 
 ## 1. Read the failures
@@ -67,14 +67,14 @@ Then:
 A new Bug follows the ticket format of the `tickets` skill:
 
 ```
-Outcome: the development full run is green on <tests>.
+Outcome: the staging push full run is green on <tests>.
 
 Now (full run <run> attempt <attempt> at <short sha>, <date>):
 - <shared source>:<line>: `<first error line>` in <test files> (<jobs>); the class it covers.
 Job logs: `gh run view <run> --attempt 1 --job <id> -R <repo> --log-failed`.
 
 Acceptance:
-- [ ] <tests> pass in the development full run.
+- [ ] <tests> pass in the staging push full run.
 
 Stop when: the PR is merged.
 Owned paths: <the shared source and the failing test files>

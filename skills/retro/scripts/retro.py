@@ -165,14 +165,14 @@ def main(argv=None):
     t.add_argument("source", type=int, help="the previous retro issue number")
     t.add_argument("item", type=int)
     r = sub.add_parser("rates", help="review and checkability counts by reviewer route")
-    r.add_argument("repositories", nargs="+")
+    r.add_argument("repositories", help="comma-separated repository names")
     r.add_argument("start")
     r.add_argument("end")
     a = p.parse_args(argv)
     result = (repos() if a.cmd == "repos" else findings(a.repo, a.start, a.end) if a.cmd == "findings"
               else filed(a.repo, a.source, a.item) if a.cmd == "filed" else None)
     if a.cmd == "rates":
-        display_rates(a.repositories[:-2], a.repositories[-2], a.repositories[-1])
+        display_rates(a.repositories.split(","), a.start, a.end)
     else:
         print(json.dumps(result, indent=1))
 

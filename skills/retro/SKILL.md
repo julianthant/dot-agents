@@ -70,7 +70,7 @@ window, with their `Retro:` and `REVIEW VERDICT: FIX` comments. Dates can be pas
 ```sh
 ~/.agents/skills/retro/scripts/retro.py repos
 ~/.agents/skills/retro/scripts/retro.py findings <repo> <start> <end>
-~/.agents/skills/retro/scripts/retro.py rates <repo> [<repo> ...] <start> <end>
+~/.agents/skills/retro/scripts/retro.py rates <repo,repo,...> <start> <end>
 ```
 
 `repos` pages through every Project 5 item, and `findings` through the repository's whole

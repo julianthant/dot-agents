@@ -43,16 +43,16 @@ live-run id or state, custody) or you make a decision.
   the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
   old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. If a
   review is pending and the row disappears, read the issue comments for a verdict before retrying.
-  A live lease means review is still in progress.
+  A reviewer lease younger than 900 seconds whose session was stopped is not a review in progress.
+  Rerun `fleet review <full-sha>` once Fleet allows it, and report a refusal then with `fleet ask`.
 - Use `fleet watch -- <command>` for long commands. End the turn after starting a watcher and
   resume on its message or a lease prompt. Read the command's output and exit status before
   claiming a result.
 - Use `fleet ask "<evidence, decision needed and recommendation>"` for a decision the ticket
-  leaves open, including a necessary edit outside owned paths. Track Needs you when the
-  operator must act. Record the blocker and end the turn until the reply. Keep renewing the
-  lease when prompted.
-- When the advisor workflow is available, run `fleet close-spawned <n>` after successfully
-  releasing the advisor.
+  leaves open, including a necessary edit outside owned paths. Record the blocker and end the
+  turn until the reply. Keep renewing the lease.
+- While waiting for an answer, keep the current stage and put `Waiting on: operator` in the Step.
+  Never track Needs you: the loop holds that ticket, stops its coder and deletes the lease.
 
 ## Code and CI
 
@@ -73,33 +73,38 @@ correct the cause and watch the new SHA. Record inherited failures and their evi
 
 ## Follow-up Bugs
 
-When the brief or a ruling calls for a follow-up Bug, include its outcome, current evidence,
-acceptance criteria, stop condition and checks. Use these fields for the follow-up.
+When the brief or a ruling calls for a follow-up Bug, write this file. The lines are the `tickets`
+skill's body lines. Name no model: the tier picks the coder and reviewer.
 
 ```
-Blocked by: <#n of the confirmed blocker if open, or none>
-Branch: `task/<area>/<short-cause>`. PR into <target branch>.
+# <feature> / <lane>: <outcome in one line>
+
+Outcome: <behaviour the fix makes work, with the current evidence>
+Stop when: <the point at which the worker is done>
 Owned paths: <exact repo-relative source path>, <exact repo-relative test path>
-Milestone: <selected open milestone title>
+Branch: `task/<feature>/<lane>`
+Checks: <commands that prove the outcome>
+Milestone: <open milestone title>
+Parent: none
+Blocked by: none
+Do not touch: <paths, systems and decisions outside this ticket>
+Acceptance:
+- [ ] <criterion>
+
 Skills: worker, <other skills needed for the fix>
+Tier: normal
 Kind: backend
-Coder: <route>
-Reviewer: <route>
-Tier: backend, <easy or hard>
+Gate: none
 ```
 
-List the exact owned paths on one line, separated by commas. Use a glob only for ownership of
-the whole directory. Use the target repository's PR base and an open milestone. For hr-relay,
-use the newest open Bug's milestone, with `Staging cut` as the fallback. Choose the kind,
-tier and routes that fit the fix and the operator's instructions.
+Set `Tier:` to `normal` or `hard` (no coder starts on `top`), `Kind:` to `backend` or `ui`, `Gate:`
+to a value the `tickets` skill lists, and `Blocked by:` to the confirmed open blockers. List owned
+paths on one line, separated by commas, with a glob only for ownership of a whole directory. For
+hr-relay, use the newest open Bug's milestone, with `Staging cut` as the fallback.
 
-Create the issue with its milestone and set its GitHub type to Bug. Run
-`fleet ticket --project <repo> --body-file <ticket-file> --issue <n>` for the existing issue
-to set its Project card and any declared blocker. Put `# <title>` above the issue body in
-the ticket file. Before reporting the Bug, read it
-back from tracking and confirm the saved `Blocked by:`, `Branch:`, `Owned paths:`, `Coder:`,
-`Reviewer:` and `Tier:` lines, the milestone, the Bug type, the Project card and any blocker
-link. Correct discrepancies and read the issue back again.
+Publish with `fleet ticket --project <owner/name> --body-file <file>`. It creates a Task, so set
+the issue's GitHub type to Bug afterwards. Before reporting the Bug, read it back from tracking
+and confirm the body lines, milestone, Bug type, Project card and any blocker link.
 
 ## Check acceptance evidence before closing
 
@@ -119,18 +124,22 @@ until every required result is posted.
 ## Review and land
 
 1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,
-   retry at the next renewal. For a UI ticket, Fleet reports that green task CI clears review.
+   retry at the next renewal. While the reviewer lease exists, read its `session.route` from
+   tracking and record it in `progress.md` with the SHA. For a UI ticket, Fleet reports that green task CI clears review.
    For other tickets, end the turn while the reviewer works. Confirm the verdict in tracking
    for your current SHA before acting. After either verdict, run `fleet close-spawned <n>`
    to close the finished reviewer terminal.
 2. On FIX, track Fixing, address the blocking findings and respond to the non-blocking ones.
-   Push the fixes and repeat CI and review. At the third FIX on the current tier since the
-   last ruling, run `fleet review <full-sha>` before another fix round. Exit 3 names the next
-   tier or confirms Fleet asked for a decision at the top tier. If Fleet names a tier, save a
-   handoff with all three findings and use `fleet ask` to request the orchestrator's
-   `fleet reroute` to that tier. End the turn and renew when prompted until the successor
-   takes over or the orchestrator replies. At the top tier, track Needs you and wait for the
-   decision already requested.
+   Push the fixes and repeat CI and review.
+
+   When fixes keep failing on the same problem, and at the latest at the third FIX since the
+   last FIX ruling, run `fleet escalate <n> --reason "<one line>"`. On exit 75, retry at the next
+   renewal. Wait for the `Diagnosis:` comment and follow its fix plan. After the first Diagnosis,
+   each distinct head with a FIX or red task CI counts as failed. After two, a normal coder's next
+   `fleet review` or `fleet escalate` hands the worktree to a hard coder, so bring `progress.md`
+   up to date before either command. A hard coder keeps the ticket, and Fleet raises a decision
+   for the orchestrator. Release the advisor with `fleet escalate <n> --done`, then run
+   `fleet close-spawned <n>`.
 3. Land only with green task CI and PUSH on the same PR head, or green CI alone when Fleet
    clears review. Use `fleet ask` for any required gate and wait for clearance. Track Merging,
    confirm the PR head still matches. Carry any post-merge checks from the verdict into the issue
@@ -140,8 +149,9 @@ until every required result is posted.
    before merging.
 4. If the issue stayed open for post-merge evidence, apply the acceptance evidence check before
    closing it. Confirm the merge and issue closure in tracking. Post one close comment with this
-   exact first line: `Review cost: <route>, <n> FIX rounds`. Copy the value of the issue's
-   `Reviewer:` line verbatim, or use `none` and zero rounds if no reviewer ran. Count the
+   exact first line: `Review cost: <route>, <n> FIX rounds`. The route is that of the reviewer
+   lease that posted the last verdict, as recorded from tracking, or `none` with zero rounds if no
+   reviewer ran. Count the
    ticket's trusted FIX verdicts across all rounds. Keep the literal `FIX rounds` for every count.
 
    Example: `Review cost: claude / claude-opus-5-5 / medium, 1 FIX rounds`

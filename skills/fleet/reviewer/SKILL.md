@@ -45,6 +45,7 @@ Use PUSH only when no blocker remains. Fleet supplies the marker, SHA and tier.
 Run either `fleet verdict PUSH --body-file <findings-file>` or
 `fleet verdict FIX --body-file <findings-file>`. This is your only report. Fleet posts the
 verdict, notifies the coder and removes your reviewer lease. Stop after success.
+The coder closes your terminal.
 
 ## Handoff
 

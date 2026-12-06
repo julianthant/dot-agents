@@ -57,9 +57,13 @@ live-run id or state, custody) or you make a decision.
 ## Code and CI
 
 Write a failing regression test for new or changed behavior. Preserve existing assertions,
-coverage and timeouts. Never run tests, typecheck or lint on the Mac: push and read them in CI with
-`fleet watch ci`, or run them on the WSL host. Run other checks according to the repo and ticket. Stage exact paths, commit
+coverage and timeouts. Run other checks according to the repo and ticket. Stage exact paths, commit
 by logical step, and self-review against the brief before publishing.
+
+Run tests, typecheck, and lint in CI by default. The Mac hook blocks local runs.
+WSL is a test host only. To run checks there, a coder must first acquire a Fleet slot with
+`fleet test-slot take --host wsl`. If it exits 75, all slots are taken. Use CI in that case.
+Run `fleet test-slot release` when the WSL run ends, including on failure or cancellation.
 
 Update from the base as the repository requires and push only the authorized task branch.
 Open or update its draft PR with the PR skill. Track CI running and start

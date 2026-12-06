@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse test, typecheck and lint runs on macOS; they run in CI or on WSL."""
+"""Refuse test, typecheck, and lint runs on macOS."""
 
 import importlib.util
 import json
@@ -12,8 +12,8 @@ spec = importlib.util.spec_from_file_location("ci_wait", Path(__file__).with_nam
 ci_wait = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_wait)
 
-REASON = ("Tests, typecheck and lint run in CI or on WSL only. "
-          "Push and read CI with fleet watch ci, or run it on the WSL host.")
+REASON = ("Run tests, typecheck, and lint in CI by default. Follow CI with fleet watch ci. "
+          "See the Testing section in the shared AGENTS.md for the WSL test-slot procedure.")
 TOOLS = {"vitest", "tsc", "oxlint", "eslint", "knip", "jscpd"}
 SCRIPT = re.compile(r"(?:test|typecheck|lint|check)", re.I)
 PACKAGE = {"npm", "pnpm", "yarn", "bun"}

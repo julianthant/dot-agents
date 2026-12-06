@@ -1,0 +1,13 @@
+{
+  "name": "dot-agents",
+  "owner": {
+    "name": "dot-agents"
+  },
+  "plugins": [
+    {
+      "name": "dot-agents",
+      "source": "./",
+      "description": "Fleet, engineering, testing, UI and writing skills shared by every coding agent on one machine."
+    }
+  ]
+}

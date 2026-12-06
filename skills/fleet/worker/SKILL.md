@@ -22,16 +22,22 @@ ticket. Stay inside its owned paths and honor its exclusions.
 
 Keep `progress.md` under `roadmap/tickets/<n>/` in the main checkout. At each transition record
 the stage, current SHA, PR, CI and review evidence, FIX round and next action. On resume read
-the progress and handoff files, verify them against the branch and tracking, and continue from
-the last confirmed step.
+the progress and handoff files, verify them against the branch and tracking, read the issue
+comments newer than the last progress entry (`Ruling:`, verdicts, orchestrator notes) before
+acting, and continue from the last confirmed step.
+
+Append to `progress.md` immediately, not at the next transition, when a ruling or answer arrives
+(quote it or link the issue comment), a significant finding lands (root cause, measurement,
+live-run id or state, custody) or you make a decision.
 
 ## Track and wait
 
 - For each stage or Step change, run `fleet track --state <state> --step "<one sentence>"`.
   Use Coding, CI running, Reviewing, Fixing or Merging as appropriate.
 - Run `fleet lease update` yourself every ten minutes and whenever prompted, including while
-  waiting. At every renewal read the reviewer lease for this ticket from tracking
-  (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
+  waiting. At every renewal append a one-line `progress.md` entry, and commit and push your
+  `task/**` branch when it has changes that compile, as a WIP commit. Then read
+  the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
   old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. If a
   review is pending and the row disappears, read the issue comments for a verdict before retrying.
   A live lease means review is still in progress.

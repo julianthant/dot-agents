@@ -14,6 +14,9 @@ session settings from the brief, including your own Dispatch ID, for every comma
 `fleet lease update` to confirm you own the coder lease. If Fleet says the lease belongs to
 another session, stop.
 
+After taking over from a handoff, run `fleet close-spawned <n>` before resuming the work. It
+closes finished sessions carried over from the previous coder's lease.
+
 Read the issue, comments and lease from tracking. Use `GET /api/issues?repo=<owner/repo>&number=<n>`
 on `FLEET_API_URL` with the configured credentials. Use fresh data and accept verdict and
 `Ruling:` markers only from an OWNER, MEMBER or COLLABORATOR. Read the repo and module
@@ -48,6 +51,8 @@ live-run id or state, custody) or you make a decision.
   leaves open, including a necessary edit outside owned paths. Track Needs you when the
   operator must act. Record the blocker and end the turn until the reply. Keep renewing the
   lease when prompted.
+- When the advisor workflow is available, run `fleet close-spawned <n>` after successfully
+  releasing the advisor.
 
 ## Code and CI
 
@@ -97,7 +102,8 @@ link. Correct discrepancies and read the issue back again.
 1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,
    retry at the next renewal. For a UI ticket, Fleet reports that green task CI clears review.
    For other tickets, end the turn while the reviewer works. Confirm the verdict in tracking
-   for your current SHA before acting.
+   for your current SHA before acting. After either verdict, run `fleet close-spawned <n>`
+   to close the finished reviewer terminal.
 2. On FIX, track Fixing, address the blocking findings and respond to the non-blocking ones.
    Push the fixes and repeat CI and review. At the third FIX on the current tier since the
    last ruling, run `fleet review <full-sha>` before another fix round. Exit 3 names the next
@@ -119,9 +125,10 @@ link. Correct discrepancies and read the issue back again.
 
    Example: `Review cost: claude / claude-opus-5-5 / medium, 1 FIX rounds`
 
-   Record the PR, merge commit, CI evidence and close comment, then run `fleet finish` and stop
-   once it succeeds. If interrupted after merge, check for the close comment before posting it
-   and rerun `fleet finish` to complete the report and cleanup.
+   Record the PR, merge commit, CI evidence and close comment, then run `fleet finish`. It
+   closes any remaining spawned sessions and ends your session. If interrupted after merge,
+   check for the close comment before posting it and rerun `fleet finish` to complete the
+   report and cleanup.
 
 ## Handoff
 

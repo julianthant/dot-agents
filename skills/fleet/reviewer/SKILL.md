@@ -19,6 +19,9 @@ lease. If resuming, read the prior handoff and continue from its verified state.
 repository instructions and inspect `git diff origin/<base>...<sha>` at the assigned SHA,
 even if the branch moved. Leave the coder's worktree untouched.
 
+Before reviewing, read every earlier `REVIEW VERDICT:` and `Ruling:` comment on the issue from an
+OWNER, MEMBER or COLLABORATOR. Confirm each earlier blocker is fixed and say so in the findings.
+
 ## Check and wait
 
 - Check every acceptance item, owned path, repository rule and required evidence. Check that
@@ -30,6 +33,11 @@ even if the branch moved. Leave the coder's worktree untouched.
   for a watcher. Reply to lease prompts by running the update and resume the outstanding step.
 
 ## Verdict
+
+Report every blocker you find in one pass. When a blocker is an instance of a class (the same
+state, lifecycle or contract), search the diff for the other instances, name the class and list
+them together. A conflict with the moved base branch is a blocker only when it breaks the reviewed
+change's behaviour or build after merge; say which.
 
 Write findings to a scratch file. Put blocking findings first, with `file:line`, impact and
 the fix needed. End each blocker with `Checkable: yes (<lint | test | guard | evidence script>)`

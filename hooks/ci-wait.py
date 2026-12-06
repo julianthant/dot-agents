@@ -74,6 +74,12 @@ def shell_source(command):
 
 
 def gh_commands(command):
+    for words in shell_commands(command):
+        if PurePosixPath(words[0]).name in ("gh", "gh.exe"):
+            yield words[1:]
+
+
+def shell_commands(command):
     # shortcut: handles direct shell invocations, use a shell parser if the fleet needs to inspect embedded programs.
     words = []
     redirect = False
@@ -94,8 +100,8 @@ def gh_commands(command):
                                      "then", "else", "do", "while", "until", "{")
                          or re.match(r"[A-Za-z_][A-Za-z_0-9]*=", words[0])):
             words.pop(0)
-        if words and PurePosixPath(words[0]).name in ("gh", "gh.exe"):
-            yield words[1:]
+        if words:
+            yield words
         words = []
 
 

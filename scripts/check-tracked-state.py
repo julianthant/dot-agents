@@ -11,6 +11,7 @@ SOURCE_JSON = {
     ".claude-plugin/plugin.json",
     ".skill-lock.json",
     "hooks/ci-wait.json",
+    "hooks/no-local-tests.json",
     "skills/engineering/analyze/evals/evals.json",
     "skills/engineering/discuss/evals/evals.json",
     "skills/engineering/skills/evals/evals.json",

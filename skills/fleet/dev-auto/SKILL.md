@@ -122,22 +122,26 @@ during the loop's own start can make a second coder.
 A card with no lease that is already eligible in Todo belongs to the loop: leave it. The one repair
 for any other open card with no lease:
 
-1. Establish that every earlier start has settled: no hand start or card edit is under way, and any
-   Orca request made for it was refused with no worker, or its worker is stopped and its terminal
-   released. `/api/loop` lists only what the last check reported, so it does not prove this. When
-   unsure, pause the loop, confirm the old loop process has exited and check the request's receipt
-   on its host. If settlement still cannot be shown, or a lease appears, leave the card untouched
-   and, with no lease, take it to the operator.
-2. Write through `POST /api/cards?repo=<owner/name>&number=<n>`, keeping Status out of Todo until
-   the end. For a card already in Todo, first send `{"field": "status", "value": null}`.
-3. Send `{"field": "agent", "value": null}`, unless the Agent text begins `claim `: keep a claim as
-   it is, so the loop replays that start.
-4. Send `{"field": "stage", "value": null}`.
-5. Send `{"field": "status", "value": "Todo"}` last: it alone makes the card eligible. Resume the
-   loop if paused and let it start the ticket.
+1. Secure the card against dispatch until your first write is confirmed. A Status other than Todo
+   already does. For a Todo card, pause the loop, confirm the replacement loop is paused and the old
+   one has stopped, and rule out hand starts and other edits. An intentional hold already in effect
+   serves instead only while it stays in force until non-Todo Status is confirmed. An open blocker,
+   a busy owned path or an empty loop report guarantees nothing.
+2. Then establish that every earlier start and card write has settled: an Orca request made for the
+   ticket was refused with no worker, or its worker is stopped and its terminal released. Re-read
+   the card and leases. With an unknown outcome or a lease, write nothing and leave it to its owner
+   or the operator.
+3. Write through `POST /api/cards?repo=<owner/name>&number=<n>`. For a Todo card, first send
+   `{"field": "status", "value": null}` and confirm it before lifting the resolved hold.
+4. With Status out of Todo, send `{"field": "agent", "value": null}` unless the Agent text begins
+   `claim ` (keep a claim as it is, so the loop replays that start), then
+   `{"field": "stage", "value": null}`. Leave unrelated holds in place.
+5. Send `{"field": "status", "value": "Todo"}` last, resume the loop if paused and let it start the
+   ticket.
 
-After a failed or unanswered write, read the card and leases again before retrying. Leases of closed
-tickets are the loop's to clear.
+If the reply to the final write is lost, read Status and leases. Todo, a new claim or a lease ends
+the repair, even Todo with neither yet. Still not Todo: retry only after steps 1 and 2 hold again.
+Leases of closed tickets are the loop's to clear.
 
 ### Custom work
 

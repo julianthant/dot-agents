@@ -33,13 +33,40 @@ Append to `progress.md` immediately, not at the next transition, when a ruling o
 (quote it or link the issue comment), a significant finding lands (root cause, measurement,
 live-run id or state, custody) or you make a decision.
 
+## Push hold after advice
+
+Apply this before every push, including a renewal WIP push. It starts at your first Diagnosis.
+
+Failed heads are distinct SHAs counted from the first `Diagnosis:` in your current tier's window
+whose round matches an advice `Escalation` and whose `Tier:` is the next advisor tier. A
+`Transition: hard` entry is a handoff, not advice. A head fails on a FIX for your current tier
+posted after that Diagnosis, or on task CI: for the configured task workflow on the pushed branch
+and SHA, take the latest attempt (run number, attempt, then creation time) first, and count it only
+if it completed in failure, timeout or startup failure and started (or, with no start time, was
+created) at or after the Diagnosis. A queued, running or green latest attempt replaces an older red
+one. A push drops the old SHA's CI result; its FIX stays counted. Any `Ruling:` clears this count
+until a new Diagnosis; the three-FIX count resets only on `Resets: FIX count`.
+
+Keep the pushed head in place while you still need fresh tracking to learn whether its CI or
+verdict is the second failure, and while a second failure awaits promotion or the hard-tier
+decision. Keep renewing, recording progress and committing locally. A stale or unclear head, run,
+command result or lease means refresh tracking and hold.
+
+- Normal coder with two failed heads: update `progress.md` and run
+  `fleet review <current-pushed-sha>`. Name the pushed SHA: `fleet escalate` uses local HEAD, which
+  can miss a red pushed head. On exit 75, hold the same SHA and retry at renewal. A handoff, or a
+  coder lease owned by the hard coder, ends your turn. Push again only when fresh evidence shows
+  promotion is no longer due, or the operator resolved the hold, and you still own the lease.
+- Hard coder with two failed heads: hold until Fleet shows the after-advice decision, or fresh
+  evidence or a ruling resolves the hold.
+
 ## Track and wait
 
 - For each stage or Step change, run `fleet track --state <state> --step "<one sentence>"`.
   Use Coding, CI running, Reviewing, Fixing or Merging as appropriate.
 - Run `fleet lease update` yourself every ten minutes and whenever prompted, including while
-  waiting. At every renewal append a one-line `progress.md` entry, and commit and push your
-  `task/**` branch when it has changes that compile, as a WIP commit. Then read
+  waiting. At every renewal append a one-line `progress.md` entry, and commit changes that
+  compile as a WIP commit; push your `task/**` branch unless the push hold applies. Then read
   the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
   old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. While a
   reviewer lease exists, record its `session.route` as in Review and land step 1. If a
@@ -66,12 +93,12 @@ WSL is a test host only. To run checks there, a coder must first acquire a Fleet
 `fleet test-slot take --host wsl`. If it exits 75, all slots are taken. Use CI in that case.
 Run `fleet test-slot release` when the WSL run ends, including on failure or cancellation.
 
-Update from the base as the repository requires and push only the authorized task branch.
+Update from the base as the repository requires and push only the authorized task branch, subject
+to the push hold.
 Open or update its draft PR with the PR skill. Track CI running and start
 `fleet watch ci <full-sha>`. End the turn and verify the project's task workflow succeeded
-for that exact SHA when the watcher reports. On red CI, run the promotion check in Review and land
-step 2 before changing the head, then inspect the job logs, track Fixing, correct the cause and
-watch the new SHA. Record inherited failures and their evidence.
+for that exact SHA when the watcher reports. On red CI, apply the push hold, then inspect the job logs, track Fixing,
+correct the cause and watch the new SHA. Record inherited failures and their evidence.
 
 ## Follow-up Bugs
 
@@ -132,8 +159,8 @@ until every required result is posted.
    For other tickets, end the turn while the reviewer works. Confirm the verdict in tracking
    for your current SHA before acting. After either verdict, run `fleet close-spawned <n>`
    to close the finished reviewer terminal.
-2. On FIX, track Fixing, address the blocking findings and respond to the non-blocking ones.
-   Push the fixes and repeat CI and review.
+2. On FIX, apply the push hold first. Then track Fixing, address the blocking findings, respond
+   to the non-blocking ones, push the fixes and repeat CI and review.
 
    When fixes keep failing on the same problem, and at the latest at the third distinct head with
    a FIX on your current tier since the last FIX ruling (a `Ruling:` with `Resets: FIX count` as
@@ -141,16 +168,6 @@ until every required result is posted.
    renewal. Wait for a `Diagnosis:` comment only when the command says it started or asked an
    advisor, then follow its fix plan. Release the advisor with `fleet escalate <n> --done`, then
    run `fleet close-spawned <n>`.
-
-   Promotion check: after the first Diagnosis, a head fails when it gets a FIX on your tier or when
-   the latest completed task CI run on it, still the pushed head, ends in failure, timeout or
-   startup failure. Each SHA counts once, and any `Ruling:` clears the count until a new
-   Diagnosis. A normal coder at the second failed head brings `progress.md` up to date and runs
-   `fleet review <that-sha>` before pushing anything else: a later push drops an earlier red result.
-   A handoff message, or a coder lease that moved to a hard coder, ends your turn. On exit 75, keep
-   that head and retry at the next renewal. If tracking is stale, read it again before pushing. A
-   hard coder keeps the ticket and Fleet raises a decision for the orchestrator; when the second
-   failure is red CI, leave the head in place until that decision appears.
 3. Land only with green task CI and PUSH on the same PR head, or green CI alone when Fleet
    clears review. Use `fleet ask` for any required gate and wait for clearance. Track Merging,
    confirm the PR head still matches. Carry any post-merge checks from the verdict into the issue

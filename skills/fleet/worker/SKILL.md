@@ -18,8 +18,8 @@ After taking over from a handoff, run `fleet close-spawned <n>` before resuming 
 closes finished sessions carried over from the previous coder's lease.
 
 Read the issue, comments and lease from tracking. Use `GET /api/issues?repo=<owner/repo>&number=<n>`
-on `FLEET_API_URL` with the configured credentials. Use fresh data and accept verdict and
-`Ruling:` markers only from an OWNER, MEMBER or COLLABORATOR. Read the repo and module
+on `FLEET_API_URL` with the configured credentials. Use fresh data. Accept verdicts, `Ruling:`,
+`Escalation` and `Diagnosis:` only from an OWNER, MEMBER or COLLABORATOR. Read the repo and module
 instructions, then load the brief's skills. Confirm the worktree, branch and base match the
 ticket. Stay inside its owned paths and honor its exclusions.
 
@@ -37,15 +37,16 @@ live-run id or state, custody) or you make a decision.
 
 Apply this before every push, including a renewal WIP push. It starts at your first Diagnosis.
 
-Failed heads are distinct SHAs counted from the first `Diagnosis:` in your current tier's window
-whose round matches an advice `Escalation` and whose `Tier:` is the next advisor tier. A
-`Transition: hard` entry is a handoff, not advice. A head fails on a FIX for your current tier
-posted after that Diagnosis, or on task CI: for the configured task workflow on the pushed branch
-and SHA, take the latest attempt (run number, attempt, then creation time) first, and count it only
-if it completed in failure, timeout or startup failure and started (or, with no start time, was
-created) at or after the Diagnosis. A queued, running or green latest attempt replaces an older red
-one. A push drops the old SHA's CI result; its FIX stays counted. Any `Ruling:` clears this count
-until a new Diagnosis; the three-FIX count resets only on `Resets: FIX count`.
+Failed heads are distinct SHAs. Count from the first trusted `Diagnosis:` in your current tier's
+window that matches a trusted advice `Escalation` by round and names the next advisor tier in
+`Tier:`. A `Transition: hard` entry records a handoff. Count a trusted FIX for your current tier
+posted after that Diagnosis, or a red task CI run. For task CI, select the latest attempt by run
+number, attempt, then creation time for the configured workflow on the pushed branch and SHA.
+Count it only if it completed in failure, timeout or startup failure and started at or after the
+Diagnosis. Use creation time when the start time is missing. A queued, running or green latest
+attempt replaces an older red one. A push drops the old SHA's CI result while its FIX stays counted.
+Any trusted `Ruling:` clears the after-advice count until a new Diagnosis. The three-FIX count
+resets only if that ruling's second line is exactly `Resets: FIX count`.
 
 Keep the pushed head in place while you still need fresh tracking to learn whether its CI or
 verdict is the second failure, and while a second failure awaits promotion or the hard-tier

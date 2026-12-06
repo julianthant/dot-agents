@@ -122,11 +122,13 @@ during the loop's own start can make a second coder.
 A card with no lease that is already eligible in Todo belongs to the loop: leave it. The one repair
 for any other open card with no lease:
 
-1. Secure the card against dispatch until your first write is confirmed. A Status other than Todo
-   already does. For a Todo card, pause the loop, confirm the replacement loop is paused and the old
-   one has stopped, and rule out hand starts and other edits. An intentional hold already in effect
-   serves instead only while it stays in force until non-Todo Status is confirmed. An open blocker,
-   a busy owned path or an empty loop report guarantees nothing.
+1. Coordinate exclusive access to this ticket for the repair. Rule out hand starts and competing
+   edits from before step 2 through confirmation of the final write. `fleet start` works while the
+   loop is paused and ignores the card's Status and holds. Keep the card ineligible for loop starts
+   until the final write. If Status is Todo, pause the loop and confirm the replacement is paused
+   and the previous dispatcher has stopped, or keep an existing intentional hold in force until
+   non-Todo Status is confirmed. An open blocker can close and a busy path can clear during repair.
+   An empty loop report covers only the last check.
 2. Then establish that every earlier start and card write has settled: an Orca request made for the
    ticket was refused with no worker, or its worker is stopped and its terminal released. Re-read
    the card and leases. With an unknown outcome or a lease, write nothing and leave it to its owner
@@ -134,13 +136,15 @@ for any other open card with no lease:
 3. Write through `POST /api/cards?repo=<owner/name>&number=<n>`. For a Todo card, first send
    `{"field": "status", "value": null}` and confirm it before lifting the resolved hold.
 4. With Status out of Todo, send `{"field": "agent", "value": null}` unless the Agent text begins
-   `claim ` (keep a claim as it is, so the loop replays that start), then
-   `{"field": "stage", "value": null}`. Leave unrelated holds in place.
-5. Send `{"field": "status", "value": "Todo"}` last, resume the loop if paused and let it start the
-   ticket.
+   `claim ` (keep a claim as it is, so the loop replays that start). Send
+   `{"field": "stage", "value": null}` only if Stage is stale or its hold is resolved. Leave
+   unrelated holds in place.
+5. Send `{"field": "status", "value": "Todo"}` last. Once the outcome is confirmed, end the repair,
+   resume the loop if paused and let it start the ticket.
 
-If the reply to the final write is lost, read Status and leases. Todo, a new claim or a lease ends
-the repair, even Todo with neither yet. Still not Todo: retry only after steps 1 and 2 hold again.
+If the reply to the final write is lost, keep exclusive access and read fresh Status and leases.
+Todo, a new claim or a lease confirms the repair is over, even Todo with neither yet. If Status is
+still out of Todo, retry only after the previous write has settled and steps 1 and 2 hold again.
 Leases of closed tickets are the loop's to clear.
 
 ### Custom work

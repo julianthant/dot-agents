@@ -487,7 +487,7 @@ module.exports = defineConfig({
 });
 ```
 
-**Related**: [core/configuration.md](configuration.md), [ci/ci-github-actions.md](~/.agents/skills/playwright-ci/ci-github-actions.md)
+**Related**: [core/configuration.md](configuration.md), [ci/ci-github-actions.md](~/.agents/skills/testing/playwright-ci/ci-github-actions.md)
 
 ---
 
@@ -933,7 +933,7 @@ For CI pipelines, always include the install step:
   run: npx playwright install --with-deps
 ```
 
-**Related**: [ci/ci-github-actions.md](~/.agents/skills/playwright-ci/ci-github-actions.md), [ci/docker-and-containers.md](~/.agents/skills/playwright-ci/docker-and-containers.md)
+**Related**: [ci/ci-github-actions.md](~/.agents/skills/testing/playwright-ci/ci-github-actions.md), [ci/docker-and-containers.md](~/.agents/skills/testing/playwright-ci/docker-and-containers.md)
 
 ---
 
@@ -1340,7 +1340,7 @@ module.exports = defineConfig({
 });
 ```
 
-**Related**: [ci/ci-github-actions.md](~/.agents/skills/playwright-ci/ci-github-actions.md), [ci/docker-and-containers.md](~/.agents/skills/playwright-ci/docker-and-containers.md)
+**Related**: [ci/ci-github-actions.md](~/.agents/skills/testing/playwright-ci/ci-github-actions.md), [ci/docker-and-containers.md](~/.agents/skills/testing/playwright-ci/docker-and-containers.md)
 
 ---
 
@@ -1579,7 +1579,7 @@ test('multi-user test', async ({ browser }) => {
 });
 ```
 
-**Related**: [ci/parallel-and-sharding.md](~/.agents/skills/playwright-ci/parallel-and-sharding.md), [core/multi-user-and-collaboration.md](multi-user-and-collaboration.md)
+**Related**: [ci/parallel-and-sharding.md](~/.agents/skills/testing/playwright-ci/parallel-and-sharding.md), [core/multi-user-and-collaboration.md](multi-user-and-collaboration.md)
 
 ---
 
@@ -1680,7 +1680,7 @@ await expect(page.getByRole('progressbar')).toBeHidden();
 await expect(page.getByRole('main')).toBeVisible();
 ```
 
-**Related**: [core/locators.md](locators.md), [core/assertions-and-waiting.md](assertions-and-waiting.md), [migration/from-selenium.md](~/.agents/skills/playwright-migration/from-selenium.md)
+**Related**: [core/locators.md](locators.md), [core/assertions-and-waiting.md](assertions-and-waiting.md), [migration/from-selenium.md](~/.agents/skills/testing/playwright-migration/from-selenium.md)
 
 ---
 

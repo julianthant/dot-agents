@@ -1071,5 +1071,5 @@ Skip pages where functional assertions already cover the key elements. A `toHave
 - [core/assertions-and-waiting.md](assertions-and-waiting.md) -- `toHaveScreenshot()` is a web-first assertion and follows the same retry semantics
 - [core/configuration.md](configuration.md) -- global screenshot config, project setup, `snapshotPathTemplate`
 - [core/mobile-and-responsive.md](mobile-and-responsive.md) -- responsive viewport testing patterns
-- [ci/docker-and-containers.md](~/.agents/skills/playwright-ci/docker-and-containers.md) -- Docker setup for consistent rendering
-- [ci/ci-github-actions.md](~/.agents/skills/playwright-ci/ci-github-actions.md) -- CI pipeline configuration for visual tests
+- [ci/docker-and-containers.md](~/.agents/skills/testing/playwright-ci/docker-and-containers.md) -- Docker setup for consistent rendering
+- [ci/ci-github-actions.md](~/.agents/skills/testing/playwright-ci/ci-github-actions.md) -- CI pipeline configuration for visual tests

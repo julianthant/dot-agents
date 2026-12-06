@@ -50,6 +50,19 @@ class SkillsIndexTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("README.md is stale", out)
 
+    def test_flat_or_missing_skill_reference_fails(self) -> None:
+        root = repo()
+        (root / "skills" / "ui" / "ui" / "notes.md").write_text(
+            "See ~/.agents/skills/fleet/worker/SKILL.md and ~/.agents/skills/<bucket>/<name>/.\n"
+        )
+        self.assertEqual(check(root), (0, ""))
+        (root / "skills" / "fleet" / "worker" / "SKILL.md").write_text(
+            "---\nname: worker\ndescription: Does worker. More.\n---\nRead ~/.agents/skills/worker/SKILL.md.\n"
+        )
+        code, out = check(root)
+        self.assertEqual(code, 1)
+        self.assertIn("skills/fleet/worker/SKILL.md: ~/.agents/skills/worker/SKILL.md does not exist", out)
+
     def test_bad_header_fails(self) -> None:
         root = repo()
         skill(root, "fleet", "broken", "no frontmatter\n")

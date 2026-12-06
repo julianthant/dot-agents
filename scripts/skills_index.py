@@ -3,7 +3,8 @@
 
 --check fails when a SKILL.md header does not parse, its name differs from its folder, it is over
 SIZE_CAP bytes, a skill sits outside skills/<bucket>/<name>/, the plugin manifest drifts from the
-buckets or VERSION, or README.md differs from what this script writes.
+buckets or VERSION, a skill file names a ~/.agents/skills/ path that does not exist in this repo,
+or README.md differs from what this script writes.
 """
 
 import argparse
@@ -27,6 +28,8 @@ BUCKETS = {
 }
 PLUGIN_BUCKETS = ["fleet", "engineering", "testing", "ui", "writing"]
 SIZE_CAP = 16 * 1024
+SKILL_REF = re.compile(r"~/\.agents/skills/([A-Za-z0-9_./-]+)")
+REF_SUFFIXES = {".md", ".py", ".mjs", ".sh"}
 
 
 def skill_files(root: Path) -> list[Path]:
@@ -61,8 +64,20 @@ def readme(root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def problems(root: Path) -> list[str]:
+def broken_references(root: Path) -> list[str]:
     found = []
+    for path in sorted((root / "skills").rglob("*")):
+        if path.suffix not in REF_SUFFIXES or not path.is_file():
+            continue
+        for ref in SKILL_REF.findall(path.read_text(errors="ignore")):
+            target = ref.rstrip(".")
+            if target and not (root / "skills" / target).exists():
+                found.append(f"{path.relative_to(root).as_posix()}: ~/.agents/skills/{target} does not exist")
+    return found
+
+
+def problems(root: Path) -> list[str]:
+    found = broken_references(root)
     for path in skill_files(root):
         folder = path.parent
         rel = folder.relative_to(root).as_posix()

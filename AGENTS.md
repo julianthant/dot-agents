@@ -69,5 +69,11 @@ operator's chat overrides both.
 - Public repositories and PRs carry no account emails, local paths, terminal handles, secrets or
   personal data.
 - Keep existing AGENTS.md / CLAUDE.md twins byte-identical; do not create missing twins unasked.
-  Put lessons in their linked ledger, not in instruction files. Keep comments sparse: current
-  behavior or constraints only.
+  Put lessons in their linked ledger, not in instruction files.
+- Write no comments. When you touch a file, delete the comments in it. Keep a one-line comment
+  only for a verified fact the code cannot show (an external system's contract, a vendor or
+  platform quirk, or a required ordering), and name where you verified it in the PR body. Before
+  deleting a comment that states required behaviour, enforce that behaviour with a test, type or
+  lint rule in the same PR. Tool directives (lint and type suppressions with their reason,
+  shebangs) are not comments. Reviewers flag every added or kept comment that is not one of these
+  exceptions.

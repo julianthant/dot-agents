@@ -119,12 +119,24 @@ during the loop's own start can make a second coder.
 
 ### Stranded tickets
 
-The one repair is for an open ticket confirmed stranded: no lease in `/api/leases`, no start for
-it running in `/api/loop`, and an Agent text that does not begin `claim `. Through
-`POST /api/cards?repo=<owner/name>&number=<n>`, send in this order
-`{"field": "agent", "value": null}`, `{"field": "stage", "value": null}` and
-`{"field": "status", "value": "Todo"}`, then let the loop start it. A `claim ` text is a start
-Fleet replays: leave the Agent field, and clear only `stage` if it is Needs you. Leases of closed
+A card with no lease that is already eligible in Todo belongs to the loop: leave it. The one repair
+for any other open card with no lease:
+
+1. Establish that every earlier start has settled: no hand start or card edit is under way, and any
+   Orca request made for it was refused with no worker, or its worker is stopped and its terminal
+   released. `/api/loop` lists only what the last check reported, so it does not prove this. When
+   unsure, pause the loop, confirm the old loop process has exited and check the request's receipt
+   on its host. If settlement still cannot be shown, or a lease appears, leave the card untouched
+   and, with no lease, take it to the operator.
+2. Write through `POST /api/cards?repo=<owner/name>&number=<n>`, keeping Status out of Todo until
+   the end. For a card already in Todo, first send `{"field": "status", "value": null}`.
+3. Send `{"field": "agent", "value": null}`, unless the Agent text begins `claim `: keep a claim as
+   it is, so the loop replays that start.
+4. Send `{"field": "stage", "value": null}`.
+5. Send `{"field": "status", "value": "Todo"}` last: it alone makes the card eligible. Resume the
+   loop if paused and let it start the ticket.
+
+After a failed or unanswered write, read the card and leases again before retrying. Leases of closed
 tickets are the loop's to clear.
 
 ### Custom work

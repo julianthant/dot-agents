@@ -69,8 +69,9 @@ Run `fleet test-slot release` when the WSL run ends, including on failure or can
 Update from the base as the repository requires and push only the authorized task branch.
 Open or update its draft PR with the PR skill. Track CI running and start
 `fleet watch ci <full-sha>`. End the turn and verify the project's task workflow succeeded
-for that exact SHA when the watcher reports. On red CI, inspect the job logs, track Fixing,
-correct the cause and watch the new SHA. Record inherited failures and their evidence.
+for that exact SHA when the watcher reports. On red CI, run the promotion check in Review and land
+step 2 before changing the head, then inspect the job logs, track Fixing, correct the cause and
+watch the new SHA. Record inherited failures and their evidence.
 
 ## Follow-up Bugs
 
@@ -137,12 +138,19 @@ until every required result is posted.
    When fixes keep failing on the same problem, and at the latest at the third distinct head with
    a FIX on your current tier since the last FIX ruling (a `Ruling:` with `Resets: FIX count` as
    its second line), run `fleet escalate <n> --reason "<one line>"`. On exit 75, retry at the next
-   renewal. Wait for the `Diagnosis:` comment and follow its fix plan. After the first Diagnosis,
-   each distinct head with a FIX or red task CI counts as failed. After two, a normal coder's next
-   `fleet review` or `fleet escalate` hands the worktree to a hard coder, so bring `progress.md`
-   up to date before either command. A hard coder keeps the ticket, and Fleet raises a decision
-   for the orchestrator. Release the advisor with `fleet escalate <n> --done`, then run
-   `fleet close-spawned <n>`.
+   renewal. Wait for a `Diagnosis:` comment only when the command says it started or asked an
+   advisor, then follow its fix plan. Release the advisor with `fleet escalate <n> --done`, then
+   run `fleet close-spawned <n>`.
+
+   Promotion check: after the first Diagnosis, a head fails when it gets a FIX on your tier or when
+   the latest completed task CI run on it, still the pushed head, ends in failure, timeout or
+   startup failure. Each SHA counts once, and any `Ruling:` clears the count until a new
+   Diagnosis. A normal coder at the second failed head brings `progress.md` up to date and runs
+   `fleet review <that-sha>` before pushing anything else: a later push drops an earlier red result.
+   A handoff message, or a coder lease that moved to a hard coder, ends your turn. On exit 75, keep
+   that head and retry at the next renewal. If tracking is stale, read it again before pushing. A
+   hard coder keeps the ticket and Fleet raises a decision for the orchestrator; when the second
+   failure is red CI, leave the head in place until that decision appears.
 3. Land only with green task CI and PUSH on the same PR head, or green CI alone when Fleet
    clears review. Use `fleet ask` for any required gate and wait for clearance. Track Merging,
    confirm the PR head still matches. Carry any post-merge checks from the verdict into the issue

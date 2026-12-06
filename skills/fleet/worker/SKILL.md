@@ -41,7 +41,8 @@ live-run id or state, custody) or you make a decision.
   waiting. At every renewal append a one-line `progress.md` entry, and commit and push your
   `task/**` branch when it has changes that compile, as a WIP commit. Then read
   the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
-  old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. If a
+  old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. While a
+  reviewer lease exists, record its `session.route` as in Review and land step 1. If a
   review is pending and the row disappears, read the issue comments for a verdict before retrying.
   A reviewer lease younger than 900 seconds whose session was stopped is not a review in progress.
   Rerun `fleet review <full-sha>` once Fleet allows it, and report a refusal then with `fleet ask`.
@@ -124,16 +125,18 @@ until every required result is posted.
 ## Review and land
 
 1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,
-   retry at the next renewal. While the reviewer lease exists, read its `session.route` from
-   tracking and record it in `progress.md` with the SHA. For a UI ticket, Fleet reports that green task CI clears review.
+   retry at the next renewal. After every start or replacement of a reviewer, and at each renewal
+   while its lease exists, read its `session.route` from tracking and record it in `progress.md`
+   with the SHA and Dispatch ID. For a UI ticket, Fleet reports that green task CI clears review.
    For other tickets, end the turn while the reviewer works. Confirm the verdict in tracking
    for your current SHA before acting. After either verdict, run `fleet close-spawned <n>`
    to close the finished reviewer terminal.
 2. On FIX, track Fixing, address the blocking findings and respond to the non-blocking ones.
    Push the fixes and repeat CI and review.
 
-   When fixes keep failing on the same problem, and at the latest at the third FIX since the
-   last FIX ruling, run `fleet escalate <n> --reason "<one line>"`. On exit 75, retry at the next
+   When fixes keep failing on the same problem, and at the latest at the third distinct head with
+   a FIX on your current tier since the last FIX ruling (a `Ruling:` with `Resets: FIX count` as
+   its second line), run `fleet escalate <n> --reason "<one line>"`. On exit 75, retry at the next
    renewal. Wait for the `Diagnosis:` comment and follow its fix plan. After the first Diagnosis,
    each distinct head with a FIX or red task CI counts as failed. After two, a normal coder's next
    `fleet review` or `fleet escalate` hands the worktree to a hard coder, so bring `progress.md`
@@ -151,7 +154,8 @@ until every required result is posted.
    closing it. Confirm the merge and issue closure in tracking. Post one close comment with this
    exact first line: `Review cost: <route>, <n> FIX rounds`. The route is that of the reviewer
    lease that posted the last verdict, as recorded from tracking, or `none` with zero rounds if no
-   reviewer ran. Count the
+   reviewer ran. If that lease was gone before you could read it, use the model `fleet review`
+   printed for it and say on the second line that the route was not captured. Count the
    ticket's trusted FIX verdicts across all rounds. Keep the literal `FIX rounds` for every count.
 
    Example: `Review cost: claude / claude-opus-5-5 / medium, 1 FIX rounds`

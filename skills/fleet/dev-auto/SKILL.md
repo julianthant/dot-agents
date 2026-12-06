@@ -87,7 +87,8 @@ to the worker and removes the item. Say on the issue what you decided and why.
 | --- | --- |
 | A worker's question | Answer when you would recommend the answer. Ask the operator only for sign-in, live runs on real data, releases and scope changes. |
 | A final report with outcome failed | Read the report and its handoff path. Fix the cause (the issue, a blocker ticket, a ruling), then `fleet restart <n>`, or `fleet reroute <n>` when the route was the problem. A usage-limit report needs nothing: the loop restarts on another account. |
-| Stuck: three FIX rounds, or two failed rounds after advice on hard | Post an issue comment starting `Ruling:`, with `Resets: FIX count` as its second line. Other rulings do not carry that line. When the rounds converge, rule the final round. When the same class of bug keeps coming back, give a rule for the class. Otherwise split or narrow the ticket. |
+| Stuck: three FIX rounds (distinct heads on the current tier) | Post an issue comment starting `Ruling:`, with `Resets: FIX count` as its second line. Only a ruling that answers the FIX rounds carries that line. When the rounds converge, rule the final round. When the same class of bug keeps coming back, give a rule for the class. Otherwise split or narrow the ticket. |
+| Stuck: two failed rounds after advice on hard | Post a `Ruling:` without the `Resets: FIX count` line: give the fix direction, or split or narrow the ticket. |
 | Stuck: no commit for three hours | Read the progress and handoff files under `roadmap/tickets/<n>/`. Fix the cause, then post a `Ruling:`, `fleet restart <n>`, or split the ticket. |
 | A dead coder on another host | Check the host. When it is back the loop resumes; when it stays down, `fleet restart <n>` from a host that can reach the worktree. |
 | A card at Needs you | The ticket is held and has no coder. Make the decision or take it to the operator, post it on the issue, then repair the card as under Stranded tickets. |
@@ -118,10 +119,13 @@ during the loop's own start can make a second coder.
 
 ### Stranded tickets
 
-The one repair for a card with no lease: through `POST /api/cards?repo=<owner/name>&number=<n>`,
-send `{"field": "status", "value": "Todo"}`, `{"field": "stage", "value": null}` and
-`{"field": "agent", "value": null}`, then let the loop start it. Leases of closed tickets are the
-loop's to clear.
+The one repair is for an open ticket confirmed stranded: no lease in `/api/leases`, no start for
+it running in `/api/loop`, and an Agent text that does not begin `claim `. Through
+`POST /api/cards?repo=<owner/name>&number=<n>`, send in this order
+`{"field": "agent", "value": null}`, `{"field": "stage", "value": null}` and
+`{"field": "status", "value": "Todo"}`, then let the loop start it. A `claim ` text is a start
+Fleet replays: leave the Agent field, and clear only `stage` if it is Needs you. Leases of closed
+tickets are the loop's to clear.
 
 ### Custom work
 

@@ -115,6 +115,10 @@ including interface follow-ups, only after their prerequisite move passes.
 
 In briefs, cite symbols and repo-relative files. Omit line numbers.
 
+For each acceptance item that names evidence, say exactly what must be posted on the issue.
+For example, write “Links to all 4 passing shard runs are posted on this issue.” The worker must
+verify every required result in an issue comment before closing the issue or running `fleet finish`.
+
 ### 6. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each ticket, show:
@@ -166,7 +170,7 @@ Blocked by: <comma-separated owner/name#n or #n, or none>
 Do not touch: paths, systems and decisions outside this ticket. It never overrides the Always allowed line.
 Acceptance:
 - [ ] Criterion 1
-- [ ] Criterion 2
+- [ ] <Required evidence> is posted on this issue.
 
 Skills: a, b, c
 Tier: normal | hard | top

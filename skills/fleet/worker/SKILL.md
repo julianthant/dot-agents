@@ -97,6 +97,21 @@ back from tracking and confirm the saved `Blocked by:`, `Branch:`, `Owned paths:
 `Reviewer:` and `Tier:` lines, the milestone, the Bug type, the Project card and any blocker
 link. Correct discrepancies and read the issue back again.
 
+## Check acceptance evidence before closing
+
+Read the current issue and its comments from tracking before closing the issue, enabling closure
+through a PR, or running `fleet finish`. In `progress.md`, list each acceptance item that names
+evidence and link the comment on that issue that contains the matching result or links to it.
+Include evidence required by the brief even if it has no separate `Acceptance:` heading.
+
+For each missing item, report `acceptance item <k> names evidence not posted on #<n>`, using its
+position in the acceptance list and the issue number. If the brief has no list, number the
+evidence requirements in the order they appear. Post the missing evidence and verify the
+comment in tracking. If a result can only be obtained after merge and the merge is otherwise
+cleared, merge without automatic issue closure, then post and verify the result. If you cannot
+obtain or post a required result, stop and ask. Leave the issue open and defer `fleet finish`
+until every required result is posted.
+
 ## Review and land
 
 1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,
@@ -114,18 +129,21 @@ link. Correct discrepancies and read the issue back again.
    decision already requested.
 3. Land only with green task CI and PUSH on the same PR head, or green CI alone when Fleet
    clears review. Use `fleet ask` for any required gate and wait for clearance. Track Merging,
-   confirm the PR head still matches and update the PR body to close the issue. Carry any
-   post-merge checks from the verdict into the issue acceptance notes. Merge using the
-   repository's required checks and merge method. If the head changes, repeat CI and any
-   required review before merging.
-4. Confirm the merge and issue closure in tracking. Post one close comment on the issue with this
+   confirm the PR head still matches. Carry any post-merge checks from the verdict into the issue
+   acceptance notes. Apply the acceptance evidence check before adding the closing keyword to
+   the PR body and again before a merge that would close the issue. Merge using the repository's
+   required checks and merge method. If the head changes, repeat CI and any required review
+   before merging.
+4. If the issue stayed open for post-merge evidence, apply the acceptance evidence check before
+   closing it. Confirm the merge and issue closure in tracking. Post one close comment with this
    exact first line: `Review cost: <route>, <n> FIX rounds`. Copy the value of the issue's
    `Reviewer:` line verbatim, or use `none` and zero rounds if no reviewer ran. Count the
    ticket's trusted FIX verdicts across all rounds. Keep the literal `FIX rounds` for every count.
 
    Example: `Review cost: claude / claude-opus-5-5 / medium, 1 FIX rounds`
 
-   Record the PR, merge commit, CI evidence and close comment, then run `fleet finish`. It
+   Record the PR, merge commit, CI evidence and close comment. Recheck acceptance evidence before
+   running `fleet finish`, including after a handoff or retry. The command
    closes any remaining spawned sessions and ends your session. If interrupted after merge,
    check for the close comment before posting it and rerun `fleet finish` to complete the
    report and cleanup.

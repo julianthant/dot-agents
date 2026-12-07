@@ -116,8 +116,10 @@ including interface follow-ups, only after their prerequisite move passes.
 In briefs, cite symbols and repo-relative files. Omit line numbers.
 
 For each acceptance item that names evidence, say exactly what must be posted on the issue.
-For example, write “Links to all 4 passing shard runs are posted on this issue.” The worker must
-verify every required result in an issue comment before closing the issue or running `fleet finish`.
+For example, write “Links to all 4 passing shard runs are posted on this issue.” The coder must
+post and verify each required pre-merge result before handing the completed scope back with
+`fleet done --pushed`. Put evidence obtainable only after merge on a separate ticket that depends
+on the landing ticket so the loop can close the original issue on merge.
 
 ### 6. Quiz the user
 
@@ -159,7 +161,7 @@ Leave the parent issue's content and state as they are.
 <issue-body-template>
 
 Outcome: the end-to-end behaviour this ticket makes work, from the user's perspective, not a layer-by-layer implementation list.
-Stop when: the point at which the worker is done (for example: checks pass and the work is committed).
+Stop when: the final coder round pushes the completed scope and hands it to the loop with `fleet done --pushed <sha>`. The loop lands the ticket.
 Owned paths: the repo-relative paths this worker may change.
 Always allowed (no question): lowering or removing a source-size ceiling entry to the measured size; one docs/guard-inventory.json row for a new architecture test; naming a new test file after the tracked module stem the layout guard requires; the doc entry that describes the changed behavior; import-only edits in files that import a moved name. List each in the PR body.
 Branch: `task/<feature>/<lane>`
@@ -180,9 +182,7 @@ Gate: none | copy proof | live dry run | operator preview
 </issue-body-template>
 
 Each label line occurs once. A `ui` ticket starts on its tier's Claude model and has no reviewer;
-green task CI clears it. Use `Gate:` to name any proof or approval the worker must obtain from
-the orchestrator before merging.
-
-A feature's last ticket, or a separate ticket, covers opening the feature's pull request only when the plan needs a worker for it.
+green task CI clears it. Use `Gate:` to name any proof or approval the coder must clear through
+`fleet ask` before `fleet done --pushed`.
 
 Outside the owned paths, avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.

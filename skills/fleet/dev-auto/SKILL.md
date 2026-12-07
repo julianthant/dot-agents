@@ -1,11 +1,10 @@
 ---
 name: dev-auto
 description: >-
-  Use this skill when you are the fleet orchestrator: the session in the Orca tab titled
-  `orchestrator` that answers the "Needs a decision" list (worker questions, failed final reports,
-  stuck tickets, dead coders on other hosts), acts on red staging or production
-  CI, creates tickets, and starts, restarts or reroutes them with the `fleet` command. Not for coding
-  a ticket (worker), reviewing one (reviewer) or planning a feature (dev-plan).
+  Use this skill in the Orca tab titled `orchestrator` to resolve Fleet questions and round decisions.
+  Act on red staging or production CI, create tickets, and start, restart or reroute tickets
+  with the `fleet` command. For coding use worker, for reviews use reviewer, and for feature
+  planning use dev-plan.
 ---
 
 # dev-auto: the fleet orchestrator
@@ -51,17 +50,14 @@ never by polling GitHub yourself.
 
 - **The loop** starts every ready ticket (open, card in Todo, a milestone, no open blocker, no
   live lease, no over-ceiling file shared with a live ticket, a free route) on the first free
-  route of its tier. It prompts a coder whose lease is 10 minutes old and restarts one whose
-  lease is 15 minutes old, in the same worktree from its progress file and on the lease's tier.
-  A ticket with no free route waits and is retried
-  every check.
-- **Mail.** The loop's tab owns the Run, so all worker mail arrives there. It forwards questions
-  and final reports with outcome failed to your tab and lists them under "Needs a decision"; it
-  logs and drops everything else, including successful reports.
-- **Coders** (`worker` skill) own their ticket from claim to merge: card, CI, their reviewer
-  (`fleet review`, which also restarts a reviewer whose lease died), FIX rounds, advice
-  (`fleet escalate`), landing and `fleet finish`.
-- **Reviewers** (`reviewer` skill) post the verdict with `fleet verdict` and report to the coder.
+  route of its tier. It waits on exact-head CI, routes CI failures and FIX findings to new coder
+  rounds, starts reviews on green heads, and lands and cleans up cleared tickets. A ticket with
+  no free route waits for the next check.
+- **Mail.** The loop's tab owns the Run. It forwards worker questions, escalations and final
+  reports with outcome failed to your tab and lists them under "Needs a decision".
+- **Coders** (`worker` skill) code and push one round, save progress and a PR body, and hand the
+  round back with `fleet done`.
+- **Reviewers** (`reviewer` skill) submit an exact-head verdict with `fleet verdict` and exit.
 - **Accounts.** Each loop check and each seat choice reads account usage just in time. The picker
   favors the account with the fewest live leases; a restart after a usage-limit message holds
   that account for an hour.
@@ -86,13 +82,11 @@ to the worker and removes the item. Say on the issue what you decided and why.
 | Item | What to do |
 | --- | --- |
 | A worker's question | Answer when you would recommend the answer. Ask the operator only for sign-in, live runs on real data, releases and scope changes. |
-| A final report with outcome failed | Read the report and its handoff path. Fix the cause (the issue, a blocker ticket, a ruling), then `fleet restart <n>`, or `fleet reroute <n>` when the route was the problem. A usage-limit report needs nothing: the loop restarts on another account. |
-| Stuck: three FIX rounds (distinct heads on the current tier) | Post an issue comment starting `Ruling:`, with `Resets: FIX count` as its second line. Only a ruling that answers the FIX rounds carries that line. When the rounds converge, rule the final round. When the same class of bug keeps coming back, give a rule for the class. Otherwise split or narrow the ticket. |
-| Stuck: two failed rounds after advice on hard | Post a `Ruling:` without the `Resets: FIX count` line: give the fix direction, or split or narrow the ticket. |
-| Stuck: no commit for three hours | Read the progress and handoff files under `roadmap/tickets/<n>/`. Fix the cause, then post a `Ruling:`, `fleet restart <n>`, or split the ticket. |
-| A dead coder on another host | Check the host. When it is back the loop resumes; when it stays down, `fleet restart <n>` from a host that can reach the worktree. |
-| A card at Needs you | The ticket is held and has no coder. Make the decision or take it to the operator, post it on the issue, then repair the card as under Stranded tickets. |
-| Red staging or production CI | See below. |
+| Stuck round | After three red task CI rounds or three FIX rounds on the current tier, inspect the failures and progress. Rule on the next fix, narrow the scope or split the ticket. Post `Ruling:` on the issue. Add `Resets: FIX count` as line two only when ruling on the FIX rounds and restarting their count. |
+| Stuck after advice on hard | After two failed heads following the diagnosis, post a `Ruling:` with the fix direction or split or narrow the ticket. Omit `Resets: FIX count` for this ruling. |
+| An escalation or final report with outcome failed | Read the report and any handoff. Check tracking for a recorded round outcome or verdict before retrying. Resolve any remaining blocker, then restart or reroute when a new session is needed. |
+| Blocked round | Read the recorded reason and the round's progress. Resolve the blocker, supply a ruling or take the decision to the operator. |
+| Failed landing round | Check the conflict, failed required checks or landing error and the reviewed head. Rule on the fix or escalate a repository setting or scope change to the operator. Preserve the required CI and review gates. |
 
 ## Controls
 

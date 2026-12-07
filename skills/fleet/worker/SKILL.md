@@ -78,10 +78,13 @@ command result or lease means refresh tracking and hold.
   resume on its message or a lease prompt. Read the command's output and exit status before
   claiming a result.
 - Use `fleet ask "<evidence, decision needed and recommendation>"` for a decision the ticket
-  leaves open, including a necessary edit outside owned paths. Record the blocker and end the
-  turn until the reply. Keep renewing the lease.
+  leaves open, including a necessary edit outside owned paths. Record the blocker, then end the
+  turn and keep the session open: never exit, `/handoff` or send `worker_done` to wait. The loop
+  neither prompts nor restarts a session with a listed question, and Orca brings the answer here.
 - While waiting for an answer, keep the current stage and put `Waiting on: operator` in the Step.
-  Never track Needs you: the loop holds that ticket, stops its coder and deletes the lease.
+  When the answer arrives, run `fleet track` in the same turn to set the stage and Step back to
+  the work you resume. Never track Needs you: the loop holds that ticket, stops its coder and
+  deletes the lease.
 
 ## Code and CI
 

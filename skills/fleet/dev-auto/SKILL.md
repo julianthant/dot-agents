@@ -91,7 +91,7 @@ to the worker and removes the item. Say on the issue what you decided and why.
 | Stuck: two failed rounds after advice on hard | Post a `Ruling:` without the `Resets: FIX count` line: give the fix direction, or split or narrow the ticket. |
 | Stuck: no commit for three hours | Read the progress and handoff files under `roadmap/tickets/<n>/`. Fix the cause, then post a `Ruling:`, `fleet restart <n>`, or split the ticket. |
 | A dead coder on another host | Check the host. When it is back the loop resumes; when it stays down, `fleet restart <n>` from a host that can reach the worktree. |
-| A card at Needs you | The ticket is held and has no coder. Make the decision or take it to the operator, post it on the issue, then repair the card as under Stranded tickets. |
+| A card at Needs you | The ticket is held and has no coder. Make the decision or take it to the operator, post it on the issue, then clear the need: requeue it with `fleet release <n> --reason "<what it waits for>"` (Status Todo, stage Queued, the reason as Step) or repair the card as under Stranded tickets. No card stays at Needs you once nothing needs the operator. |
 | Red staging or production CI | See below. |
 
 ## Controls

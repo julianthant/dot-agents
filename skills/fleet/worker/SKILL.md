@@ -39,20 +39,35 @@ branch and base. Work within the ticket's owned paths and exclusions.
 4. Update `progress.md` with the full pushed SHA, what changed, decisions, evidence and checks
    still due, and the next action. Include the PR if one exists and a short map of files touched,
    key symbols, commands that prove the change and known traps.
-5. Run `fleet done --pushed <full-sha>` from the ticket worktree and end the round on its
+5. Before `fleet done --pushed`, read the current brief and issue comments. Post
+   every required pre-merge acceptance result on the issue, verify each comment in tracking,
+   and link it beside the matching item in `progress.md`. Clear any `Gate:` other than `none`
+   through `fleet ask` and record the clearance. If required proof is missing or can only be
+   obtained after merge, ask before handback. The loop adds the closing keyword, so confirm a
+   separate linked follow-up ticket exists for any approved post-merge evidence before handback.
+6. Run `fleet done --pushed <full-sha>` from the ticket worktree and end the round on its
    receipt. Fleet checks that the SHA is the remote task-branch head and appears in
    `progress.md`. The loop takes over task CI, review routing, landing and cleanup.
 
 If fixes keep failing on the same problem, request advice with
 `fleet escalate <n> --reason "<one line>"`. On exit 75, retry at the next lease renewal.
 When Fleet starts or asks an advisor, follow its `Diagnosis:` and record it in `progress.md`.
-Release the advisor with `fleet escalate <n> --done` when the advice is incorporated.
+If Fleet hands the ticket to a hard coder, end your turn. Release the advisor with
+`fleet escalate <n> --done` when the advice is incorporated.
 
 For a decision the ticket leaves open, including an edit outside owned paths, record
 `Waiting on: operator` in the current stage's Step and run
 `fleet ask "<evidence, decision needed and recommendation>"`. End the turn until the answer
 arrives, then record the answer and resume the round. If the round cannot proceed, record
 the blocker and end it with `fleet done --blocked "<reason>"`.
+
+## Follow-up bugs
+
+When the brief or a ruling calls for a follow-up Bug, write its body using the `tickets` skill.
+Use the confirmed blocker, or `Blocked by: none` if there is none. Publish with
+`fleet ticket --project <owner/name> --body-file <file>` and change the GitHub issue type to Bug,
+since the command creates a Task. Verify the issue body, milestone, Bug type, Project card and
+blocker link in tracking before reporting it.
 
 ## Mid-round handoff
 

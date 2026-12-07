@@ -30,6 +30,13 @@ OWNER, MEMBER or COLLABORATOR. Confirm each earlier blocker is fixed and say so 
   tests cover changed behavior and preserve assertions, timeouts and coverage.
 - Run `fleet lease update` every ten minutes and whenever prompted.
 
+## Mid-review handoff
+
+If stopping before the verdict, including at the 350k context threshold or on a hook prompt,
+write a handoff under `roadmap/tickets/<n>/` with the exact SHA,
+verified checks, draft findings and next action. Run `fleet handoff --file <handoff-file>` to move
+the lease to the successor. On exit 75, keep renewing and retry at the next renewal.
+
 ## Verdict
 
 Report every blocker you find in one pass. When a blocker is an instance of a class (the same

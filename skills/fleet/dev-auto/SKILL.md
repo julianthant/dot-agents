@@ -53,8 +53,8 @@ never by polling GitHub yourself.
   route of its tier. It waits on exact-head CI, routes CI failures and FIX findings to new coder
   rounds, starts reviews on green heads, and lands and cleans up cleared tickets. A ticket with
   no free route waits for the next check.
-- **Mail.** The loop's tab owns the Run. It forwards worker questions to your tab and lists them
-  under "Needs a decision".
+- **Mail.** The loop's tab owns the Run. It forwards worker questions, escalations and final
+  reports with outcome failed to your tab and lists them under "Needs a decision".
 - **Coders** (`worker` skill) code and push one round, save progress and a PR body, and hand the
   round back with `fleet done`.
 - **Reviewers** (`reviewer` skill) submit an exact-head verdict with `fleet verdict` and exit.
@@ -83,6 +83,8 @@ to the worker and removes the item. Say on the issue what you decided and why.
 | --- | --- |
 | A worker's question | Answer when you would recommend the answer. Ask the operator only for sign-in, live runs on real data, releases and scope changes. |
 | Stuck round | After three red task CI rounds or three FIX rounds on the current tier, inspect the failures and progress. Rule on the next fix, narrow the scope or split the ticket. Post `Ruling:` on the issue. Add `Resets: FIX count` as line two only when ruling on the FIX rounds and restarting their count. |
+| Stuck after advice on hard | After two failed heads following the diagnosis, post a `Ruling:` with the fix direction or split or narrow the ticket. Omit `Resets: FIX count` for this ruling. |
+| An escalation or final report with outcome failed | Read the report and any handoff. Check tracking for a recorded round outcome or verdict before retrying. Resolve any remaining blocker, then restart or reroute when a new session is needed. |
 | Blocked round | Read the recorded reason and the round's progress. Resolve the blocker, supply a ruling or take the decision to the operator. |
 | Failed landing round | Check the conflict, failed required checks or landing error and the reviewed head. Rule on the fix or escalate a repository setting or scope change to the operator. Preserve the required CI and review gates. |
 

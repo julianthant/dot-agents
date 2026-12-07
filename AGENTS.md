@@ -17,15 +17,17 @@ operator's chat overrides both.
 
 - Read the nearest module instructions before editing. Load exactly the skills your spec or issue
   names. Use `/ui` for frontend work.
-- Report through Orca mail: `orca orchestration ask` for a question only the operator or
-  orchestrator can answer, and `worker_done` when finished. Never type into another agent's terminal.
+- For Fleet rounds, use `fleet ask` for decisions and the role's Fleet command to finish. For other
+  Orca dispatches, use `orca orchestration ask` for decisions and `worker_done` when finished.
+  Never type into another agent's terminal.
 - Start blocker notes `Waiting on: review | ci | operator | issue:<n> | process <pid>`. Review
   results start `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
 - Give Done / Now / Remaining once at start or genuine resume; later updates report only new
   verified results, blockers or decisions. Compaction does not restart this cadence.
-- Hand off with `/handoff` when told to, when a context hook says so, or when stopping mid-task;
-  report the handoff path in `worker_done` and stop. Never resume a session older than an hour;
-  a fresh session continues from the handoff.
+- Use `/handoff` when stopping mid-round, including when told to or when a context hook says so.
+  Only the loop may wake a parked session, within its agent's window (Claude 55 minutes,
+  Codex 23 hours). For sessions Fleet did not park, never resume a session older than an hour.
+  A fresh session continues from the handoff.
 - Plan with `/dev-plan`; execute with `/cook`. Planning alone never edits code or starts workers.
   Fleet starts ready coders, and the orchestrator can start a coder with `fleet start`.
   Role procedures live in skills: `worker` (coder),
@@ -38,8 +40,7 @@ operator's chat overrides both.
   conditions. Stage exact paths, commit by logical step and preserve peers' work.
 - Push only with explicit instruction, except your own `task/**` branch, which you push so CI runs.
   Never force-push published history; never push `main` or `staging`.
-- In dot-agents, merge your own PR with `gh pr merge --merge` after a `REVIEW VERDICT: PUSH`
-  for the current PR head and green CI at that same SHA. Auto-merge is unavailable in dot-agents.
+- The Fleet loop lands ticket PRs after the required CI and review gates clear.
 
 ## Testing
 
@@ -50,8 +51,9 @@ operator's chat overrides both.
 - Match checks to the changed behavior and the repository's gate schedule. Update relevant tests;
   if tests run, run lint too. Preserve assertions, membership, isolation, coverage floors and
   timeouts.
-- After pushing a task branch and opening its PR, run `fleet watch ci "$(git rev-parse HEAD)"`.
-  Use the configured Fleet tracking endpoint and report stale or unreachable data.
+- After pushing a task branch, record its full SHA and next action in the ticket's `progress.md`,
+  save `pr-body.md`, and end the round with `fleet done --pushed <sha>`. The loop owns task CI,
+  review routing, landing and cleanup.
 - Report actual outcomes and unrun obligations. A worker's claim is not completion evidence.
 
 ## PR instructions

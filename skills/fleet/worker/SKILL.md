@@ -68,9 +68,11 @@ command result or lease means refresh tracking and hold.
 - Run `fleet lease update` yourself every ten minutes and whenever prompted, including while
   waiting. At every renewal append a one-line `progress.md` entry, and commit changes that
   compile as a WIP commit; push your `task/**` branch unless the push hold applies. Then read
-  the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`). If the reviewer lease is at least 900 seconds
-  old and the current green head still needs a verdict, rerun `fleet review <full-sha>`. While a
-  reviewer lease exists, record its `session.route` as in Review and land step 1. If a
+  the reviewer lease for this ticket from tracking (`GET /api/leases?repo=<owner/repo>&number=<n>`).
+  Check for final-round clearance under Review and land step 3 before any review retry. If the
+  reviewer lease is at least 900 seconds old and the current green head still needs a verdict,
+  rerun `fleet review <full-sha>`.
+  While a reviewer lease exists, record its `session.route` as in Review and land step 1. If a
   review is pending and the row disappears, read the issue comments for a verdict before retrying.
   A reviewer lease younger than 900 seconds whose session was stopped is not a review in progress.
   Rerun `fleet review <full-sha>` once Fleet allows it, and report a refusal then with `fleet ask`.
@@ -153,15 +155,19 @@ until every required result is posted.
 
 ## Review and land
 
-1. Track Reviewing and run `fleet review <full-sha>` on your green head. If no seat is free,
-   retry at the next renewal. After every start or replacement of a reviewer, and at each renewal
-   while its lease exists, read its `session.route` from tracking and record it in `progress.md`
-   with the SHA and Dispatch ID. For a UI ticket, Fleet reports that green task CI clears review.
+1. On your green head, check for final-round clearance under step 3 before requesting review.
+   If it applies, proceed to step 3. Otherwise track Reviewing and run `fleet review <full-sha>`.
+   If no seat is free, retry at the next renewal. After every start or replacement of a reviewer,
+   and at each renewal while its lease exists, read its `session.route` from tracking and record
+   it in `progress.md` with the SHA and Dispatch ID. For a UI ticket, Fleet reports that green
+   task CI clears review.
    For other tickets, end the turn while the reviewer works. Confirm the verdict in tracking
    for your current SHA before acting. After either verdict, run `fleet close-spawned <n>`
    to close the finished reviewer terminal.
-2. On FIX, apply the push hold first. Then track Fixing, address the blocking findings, respond
-   to the non-blocking ones, push the fixes and repeat CI and review.
+2. On FIX, apply the push hold first and track Fixing. If a final-round ruling clears review
+   under step 3, apply its findings or class rule, push the fixes, and proceed to landing on green
+   CI without another `fleet review` for a covered head. Otherwise address the blocking findings,
+   respond to the non-blocking ones, push the fixes, and return to step 1 after CI.
 
    When fixes keep failing on the same problem, and at the latest at the third distinct head with
    a FIX on your current tier since the last FIX ruling (a `Ruling:` with `Resets: FIX count` as
@@ -169,13 +175,23 @@ until every required result is posted.
    renewal. Wait for a `Diagnosis:` comment only when the command says it started or asked an
    advisor, then follow its fix plan. Release the advisor with `fleet escalate <n> --done`, then
    run `fleet close-spawned <n>`.
-3. Land only with green task CI and PUSH on the same PR head, or green CI alone when Fleet
-   clears review. Use `fleet ask` for any required gate and wait for clearance. Track Merging,
-   confirm the PR head still matches. Carry any post-merge checks from the verdict into the issue
-   acceptance notes. Apply the acceptance evidence check before adding the closing keyword to
-   the PR body and again before a merge that would close the issue. Merge using the repository's
-   required checks and merge method. If the head changes, repeat CI and any required review
-   before merging.
+
+3. Land only with green task CI on the current PR head and one of these review clearances.
+
+   - A PUSH verdict for that head.
+   - Fleet clears review for that head.
+   - A trusted `Ruling:` on the issue explicitly authorizes landing on green CI without another
+     review. Verify that every commit since the head the ruling addressed applies only the
+     ruling's findings or class rule, or merges the base branch. Record the ruling link and the
+     cleared PR head in `progress.md`.
+
+   If a ruling requires a scoped review, obtain that review. If changes go beyond the ruling,
+   obtain a normal review. Use `fleet ask` for any required gate and wait for clearance. Track
+   Merging and confirm the PR head still matches. Carry any post-merge checks from the verdict into
+   the issue acceptance notes. Apply the acceptance evidence check before adding the closing
+   keyword to the PR body and again before a merge that would close the issue. Merge using the
+   repository's required checks and merge method. If the head changes, repeat CI and any required
+   review before merging.
 4. If the issue stayed open for post-merge evidence, apply the acceptance evidence check before
    closing it. Confirm the merge and issue closure in tracking. Post one close comment with this
    exact first line: `Review cost: <route>, <n> FIX rounds`. The route is that of the reviewer

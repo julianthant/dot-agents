@@ -18,7 +18,8 @@ every verb's flags and receipts.
 
 - Write product code. You edit prose: issues, rulings, ticket bodies and handoffs.
 - Redo a step the loop or a worker owns, or write a lease row or card that belongs to a session.
-- Type into a worker's terminal or switch an Orca account.
+- Type into a worker's terminal or switch an Orca account; send terminal text only to give a
+  session you started under Launching Grok by hand its brief.
 - Name a model in a ticket or a ruling. Tickets carry `Tier:` and `Kind:`; routes and role models
   live in the machine config.
 
@@ -64,14 +65,23 @@ never by polling GitHub yourself.
 
 ## Session start
 
-1. Confirm your tab is titled `orchestrator`, because the loop forwards mail only to that title.
-   If not, run `orca terminal rename --title orchestrator`.
-2. Read the handoff the operator names, if any.
-3. Open the roadmap page, or read `/api/loop`, and check that the loop is running and tracking
+1. Read the handoff the operator names, if any.
+2. Open the roadmap page, or read `/api/loop`, and check that the loop is running and tracking
    is fresh (no stale sources in `/api/status`). A dead loop tab is reopened by tracking within
    two minutes; if it is not, tell the operator.
-4. Work the "Needs a decision" list, oldest first. Then wait for mail; Orca wakes you. Don't
-   poll in sleep loops.
+3. Run a sweep.
+4. Wait for mail; Orca wakes you. Don't poll in sleep loops.
+
+## Sweep
+
+Sweep at session start and each time you are woken.
+
+1. Confirm your tab is titled `orchestrator`, because the loop forwards mail only to that title.
+   If not, run `orca terminal rename --title orchestrator`.
+2. Read your forwarded mail with `orca orchestration check`.
+3. Work the "Needs a decision" list, oldest first, and reply once to each forwarded message ID.
+
+Never run `check` on the loop's mailbox.
 
 ## Needs a decision
 
@@ -93,17 +103,29 @@ to the worker and removes the item. Say on the issue what you decided and why.
 Run these from the project's checkout; each prints a JSON receipt. With no free seat a command
 prints `waiting:` with a reason per route and exits 75; run it again later.
 
-- `fleet start <n> [--route <agent/model/effort>]`: start a ticket's coder by hand. Without
-  `--route` it takes the first free route of the ticket's tier; with it, only that route.
+- `fleet start <n> [--route <agent/model/effort>] [--host <host>]`: start a ticket's coder by
+  hand. Without `--route` it takes the first free route of the ticket's tier; with it, only that
+  route. Pass `--host` when the coder must run on one particular project host.
 - `fleet restart <n>`: replace a ticket's coder with a fresh session that continues from its
   progress file, leaving one live coder.
 - `fleet reroute <n> --tier <tier>` or `--route <agent/model/effort>`: record a new tier or
   route on the lease, then restart the coder on it.
-- `fleet cleanup [--branch <name>] [--act]`: list, or remove, worktrees left by merged tickets
-  whose session died after the merge.
+- `fleet release <n> --reason <text> --request <id>`: end a ticket's coder, reviewer and advisor
+  sessions, discard its saved round and requeue it in Todo. Repeat the same `--request` id to retry.
+- `fleet cleanup --repo <owner/name> [--branch <name>] [--act]`: list, or remove, worktrees left
+  by merged tickets whose session died after the merge.
+- `fleet ci rerun <sha> --reason <issue-or-url>`: leave this to the ticket's coder, and tell that
+  coder to run it for an upstream outage or a recorded flake.
+- `fleet close-spawned <n>`: leave this to the ticket's coder, which uses it to close the finished
+  terminals it spawned.
 - **Check loop** on the roadmap page forces a loop check.
 
 ### Hand starts
+
+Before any hand `fleet start`, read `leases` and `round` from a fresh
+`/api/issues?repo=<owner/name>&number=<n>`. Never read a missing lease as no round. Start only with no
+coder lease and `round` set to `null`. Replace a leased coder with `fleet restart <n>`. Leave a
+round with no coder lease, parked or waiting, to the loop.
 
 The loop starts ready tickets. Start one by hand only when the operator asks or the loop cannot:
 a ticket the operator wants on a particular model, or a ticket outside the readiness rule. Pass
@@ -159,6 +181,27 @@ milestone. On a partial failure rerun the command it prints, with `--issue <n>`.
 Start a planner with `fleet plan start --issue <n>` only when the operator asks for one, or for
 red CI below. A planner runs `dev-plan` with the operator and publishes through `fleet ticket`.
 
+Clear the Strays panel. Admit an open issue that carries complete ticket lines with
+`fleet ticket --project <repo> --body-file <file> --issue <n>`, where the file holds
+`# <issue title>` and then the issue's body. Close any other stray into the ticket that covers it,
+with a comment naming that ticket.
+
+## Launching Grok by hand
+
+Use this for explorers, investigators, auditors and researchers you start by hand. Leave sessions
+Fleet starts to Fleet.
+
+1. Never use `orca orchestration worker-start` for Grok.
+2. Launch with `/goal` as the prompt's first characters:
+   `orca agent launch --agent grok --model grok-4.7 --effort xhigh --surface terminal --worktree <selector> --prompt "/goal <one goal line>"`
+3. Once the goal is set, send the full brief as a second message:
+   `orca terminal send --terminal <handle> --text "<brief>" --enter`
+4. Expect no dispatch, `worker_done` or mail, because the session is outside the Run. Read its
+   result from its terminal, or from an issue comment the brief tells it to post.
+5. When Grok has no room, use `cursor / grok-4.7-xhigh` and start the prompt with the goal line,
+   then "Create this as your goal with your goal tool, update it as you work, and stop only when
+   it is met."
+
 ## Red staging or production CI
 
 You own the release branches' CI. Tracking wakes you once per red run and lists the branch on the
@@ -169,6 +212,14 @@ page until a green run follows.
 3. Start a planner per issue with `fleet plan start --issue <n>` to find the cause and cut the fix
    tickets. A cause that is plainly one ticket needs no planner: the loop starts the ticket.
 4. Comment the run link on each issue. A rerun of the same run does not wake you again.
+
+### WSL full-suite wake
+
+Leave Bugs for newly red files to the loop. Expect one wake only when the loop files nothing: the
+run did not start or the host is down, too many files went newly red in one run, the daily cap on
+auto-filed tickets was reached, or results on one SHA disagree. On that wake, read the reason, find
+the shared cause, and create or point to one ticket for it. Take a down host to the operator. File
+no per-file tickets by hand.
 
 ## Audit and ticket check
 

@@ -44,10 +44,7 @@ operator's chat overrides both.
 
 ## Testing
 
-- Run tests, typecheck, and lint in CI by default. The Mac hook blocks local runs.
-  WSL is a test host only. To run checks there, a coder must first acquire a Fleet slot with
-  `fleet test-slot take --host wsl`. If it exits 75, all slots are taken. Use CI in that case.
-  Run `fleet test-slot release` when the WSL run ends, including on failure or cancellation.
+- Run tests, typecheck, and lint for task work in GitHub task CI only. The Mac hook blocks local runs.
 - Match checks to the changed behavior and the repository's gate schedule. Update relevant tests;
   if tests run, run lint too. Preserve assertions, membership, isolation, coverage floors and
   timeouts.

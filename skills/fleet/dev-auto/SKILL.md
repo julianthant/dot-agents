@@ -81,17 +81,16 @@ Sweep at session start and each time you are woken.
 2. Read your forwarded mail with `orca orchestration check`.
 3. Read the Run inbox for unanswered questions: take the id of the `Fleet loop` Run from
    `orca orchestration run-list`, then run
-   `orca orchestration inbox --terminal run:<run_id> --limit 50 --full`. Never run `check` against
+   `orca orchestration inbox --terminal run:<run_id> --limit 200 --full`. Never run `check` against
    that Run, because it takes mail from the loop.
-4. Look up each Run inbox question's message id as `message_id` in `/api/decisions`, and never
-   reply to the Run inbox id:
-   - `forward_id` set and `answer` null: the question is pending, so reply to `forward_id`.
-   - `forward_id` null, or not listed: confirm the tab title again, force a loop check and read
-     `/api/decisions` again. Reply only once a `forward_id` appears; otherwise leave the question
-     for the next sweep.
-   - `answer` set: leave the relay to the loop.
-5. Work the "Needs a decision" list, oldest first. Reply to each item once; after replying, leave
-   it to the loop even while it is still listed.
+4. Build one list from `/api/decisions` and the Run inbox questions. Match each inbox message id to
+   `message_id`, so each question appears once. For an inbox question with `forward_id` null or no
+   match, confirm the tab title again, force a loop check and read `/api/decisions` again; leave it
+   for the next sweep until a `forward_id` appears.
+5. Work that list, oldest first. Skip a question whose `answer` is set. Just before replying, read
+   the Run inbox again and skip the question if any message there has a `thread_id` equal to its
+   `forward_id`: that reply is already sent and the loop relays it. Reply only to `forward_id`,
+   never to the Run inbox id.
 
 ## Needs a decision
 

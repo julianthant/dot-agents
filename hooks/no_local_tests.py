@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Refuse test, typecheck, and lint runs on macOS."""
-
 import importlib.util
 import json
 from pathlib import Path, PurePosixPath

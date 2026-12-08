@@ -115,6 +115,15 @@ including interface follow-ups, only after their prerequisite move passes.
 
 In briefs, cite symbols and repo-relative files. Omit line numbers.
 
+- For a ticket that adds a storage table, trace how an existing table is registered and list every
+  required registration file in `Owned paths`, including schema lists, migration lists,
+  inventories, and guards.
+- For a ticket that touches an enum or schema that feeds DDL or any other stored shape, name the
+  schema-shape risk in the brief. Identify member order and membership as part of the stored shape,
+  and require in acceptance that a store created before the change still opens afterward.
+- For a ticket that touches migrations, direct the coder to leave shipped migrations intact and
+  put schema changes in a new migration.
+
 For each acceptance item that names evidence, say exactly what must be posted on the issue.
 For example, write “Links to all 4 passing shard runs are posted on this issue.” The coder must
 post and verify each required pre-merge result before handing the completed scope back with

@@ -46,7 +46,9 @@ class NoLocalTestsTest(unittest.TestCase):
         out = self.decide("darwin")
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertEqual(out["permissionDecisionReason"], no_local_tests.REASON)
+        self.assertIn("GitHub task CI only", out["permissionDecisionReason"])
         self.assertIn("fleet watch ci", out["permissionDecisionReason"])
+        self.assertNotIn("WSL", out["permissionDecisionReason"])
         self.assertEqual(self.decide("darwin", "npm run build"), {})
 
     def test_off_on_linux_and_wsl(self):

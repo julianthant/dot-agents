@@ -18,8 +18,8 @@ every verb's flags and receipts.
 
 - Write product code. You edit prose: issues, rulings, ticket bodies and handoffs.
 - Redo a step the loop or a worker owns, or write a lease row or card that belongs to a session.
-- Type into a worker's terminal or switch an Orca account. The one exception is the brief for a
-  session you started under Launching Grok by hand.
+- Type into a worker's terminal or switch an Orca account; send terminal text only to give a
+  session you started under Launching Grok by hand its brief.
 - Name a model in a ticket or a ruling. Tickets carry `Tier:` and `Kind:`; routes and role models
   live in the machine config.
 
@@ -125,7 +125,7 @@ prints `waiting:` with a reason per route and exits 75; run it again later.
 ### Hand starts
 
 Before any hand `fleet start`, read `leases` and `round` from a fresh
-`/api/issues?repo=<owner/name>&number=<n>`. No lease does not mean no round. Start only with no
+`/api/issues?repo=<owner/name>&number=<n>`. Never read a missing lease as no round. Start only with no
 coder lease and `round` set to `null`. Replace a leased coder with `fleet restart <n>`. Leave a
 round with no coder lease, parked or waiting, to the loop.
 
@@ -217,11 +217,11 @@ page until a green run follows.
 
 ### WSL full-suite wake
 
-Leave Bugs for newly red files to the loop. It wakes you once only when it files nothing: the run
-did not start or the host is down, too many files went newly red in one run, the daily cap on
-auto-filed tickets was reached, or results on one SHA disagree. Read the reason, find the shared
-cause, and create or point to one ticket for it. Take a down host to the operator. File no
-per-file tickets by hand.
+Leave Bugs for newly red files to the loop. Expect one wake only when the loop files nothing: the
+run did not start or the host is down, too many files went newly red in one run, the daily cap on
+auto-filed tickets was reached, or results on one SHA disagree. On that wake, read the reason, find
+the shared cause, and create or point to one ticket for it. Take a down host to the operator. File
+no per-file tickets by hand.
 
 ## Audit and ticket check
 

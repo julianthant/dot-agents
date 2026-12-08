@@ -17,6 +17,8 @@
   - routes: a ticket names a tier (`normal`, `hard` or `top`) and a kind (`backend` or `ui`),
     with routes in `[tiers]` of the Fleet machine config (`~/.config/agentic-loop/config.toml`).
     The same file's `[roles]` section configures planner, orchestrator and audit models;
+  - Opus routes on the julianhein.ais account run as `claude / claude-fable-5-2 / low` through the
+    machine config's `opus_as` (operator 2026-12-08);
   - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review
     checks that the whole Feature is complete (operator 2026-11-28);
   - explorer, investigator and researcher = `grok / grok-4.7 / xhigh`, or
@@ -28,8 +30,7 @@
       the cause; the issue's coder writes the fix;
     - live docs and API research, library comparisons and spec drafts before implementation;
   - scouts = agent type `scout`, for single lookups and one-command checks inside a session.
-- The coder requests review with `fleet review <sha>` after green task CI. Green task CI clears
-  review for UI tickets.
+- The loop starts the review on a green head. Green task CI clears review for UI tickets.
 - Fleet applies the machine config's account limits. Message a worker only when it must act.
 - Context: at 350k the Claude worker hook prompts the session to finish its step, write a
   handoff file and run `fleet handoff --file <handoff-file>` to continue on the same lease.

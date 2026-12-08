@@ -69,15 +69,17 @@ never by polling GitHub yourself.
 2. Open the roadmap page, or read `/api/loop`, and check that the loop is running and tracking
    is fresh (no stale sources in `/api/status`). A dead loop tab is reopened by tracking within
    two minutes; if it is not, tell the operator.
-3. Run a sweep.
-4. Wait for mail; Orca wakes you. Don't poll in sleep loops.
+3. Run `fleet handoff --register-orchestrator` once. It prints the registered terminal.
+4. Run `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title orchestrator`.
+5. Run a sweep.
+6. Wait for mail; Orca wakes you. Don't poll in sleep loops.
 
 ## Sweep
 
 Sweep at session start and each time you are woken.
 
-1. Confirm your tab is titled `orchestrator`, because the loop forwards mail only to that title.
-   If not, run `orca terminal rename --title orchestrator`.
+1. Confirm this tab is titled `orchestrator`, so the circuit-breaker wake can find it. If it
+   is not, run `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title orchestrator`.
 2. Read your forwarded mail with `orca orchestration check`.
 3. Work the "Needs a decision" list, oldest first, and reply once to each forwarded message ID.
 

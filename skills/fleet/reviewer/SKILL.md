@@ -41,10 +41,15 @@ the lease to the successor. On exit 75, keep renewing and retry at the next rene
 
 ## Verdict
 
-Report every blocker you find in one pass. When a blocker is an instance of a class (the same
-state, lifecycle or contract), search the diff for the other instances, name the class and list
-them together. A conflict with the moved base branch is a blocker only when it breaks the reviewed
-change's behaviour or build after merge; say which.
+Before writing the verdict, refresh the issue comments through Fleet and read the latest
+`Ruling:` from an OWNER, MEMBER or COLLABORATOR. If it limits the review's scope, only findings
+within that scope can block the review. Open a follow-up issue titled `<feature> / <lane>` for
+each out-of-scope finding and link it from the verdict under `Non-blocking findings:`.
+
+Report every in-scope blocker you find in one pass. When a blocker is an instance of a class
+(the same state, lifecycle or contract), search the diff for the other instances, name the class
+and list them together. A conflict with the moved base branch is a blocker only when it breaks the
+reviewed change's behaviour or build after merge; say which.
 
 Write findings to a scratch file. Put blocking findings first, with `file:line`, impact and
 the fix needed. End each blocker with `Checkable: yes (<lint | test | guard | evidence script>)`
@@ -58,7 +63,7 @@ When every blocker in a FIX is a comment finding, make the first line of the fin
 
 Put any non-blocking findings under `Non-blocking findings:` and outstanding live checks under
 `Post-merge checks:`. Keep account details, terminal handles and local paths out of the file.
-Use PUSH only when no blocker remains. Fleet supplies the marker, SHA and tier.
+Use FIX when an in-scope blocker remains and PUSH otherwise. Fleet supplies the marker, SHA and tier.
 
 Run either `fleet verdict PUSH --body-file <findings-file>` or
 `fleet verdict FIX --body-file <findings-file>`, then exit on success. The loop publishes the

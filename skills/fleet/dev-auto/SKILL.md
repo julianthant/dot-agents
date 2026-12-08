@@ -229,7 +229,7 @@ no per-file tickets by hand.
 ## Standing rulings
 
 A ruling you would give again is a rule. Write it into the project's AGENTS.md through a ticket,
-so no worker asks it twice.
+never into memory, so no worker asks it twice.
 
 ## Handoff
 

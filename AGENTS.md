@@ -33,6 +33,9 @@ operator's chat overrides both.
   Role procedures live in skills: `worker` (coder),
   `reviewer` and `dev-auto` (orchestrator).
 - `/discuss` and `/grill` are stateless. Use `/grill` for real operator choices.
+- Private agent memory holds only how the operator wants you to work: a ticket's rulings go on its
+  issue, a rule every agent needs goes into the repository's AGENTS.md through a ticket, a product
+  decision goes into the repository's decision log and session state goes into the handoff file.
 
 ## Git
 

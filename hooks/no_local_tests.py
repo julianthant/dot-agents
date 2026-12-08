@@ -12,8 +12,8 @@ spec = importlib.util.spec_from_file_location("ci_wait", Path(__file__).with_nam
 ci_wait = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_wait)
 
-REASON = ("Run tests, typecheck, and lint in CI by default. Follow CI with fleet watch ci. "
-          "See the Testing section in the shared AGENTS.md for the WSL test-slot procedure.")
+REASON = ("Run tests, typecheck, and lint for task work in GitHub task CI only. "
+          "Follow CI with fleet watch ci.")
 TOOLS = {"vitest", "tsc", "oxlint", "eslint", "knip", "jscpd"}
 SCRIPT = re.compile(r"(?:test|typecheck|lint|check)", re.I)
 PACKAGE = {"npm", "pnpm", "yarn", "bun"}

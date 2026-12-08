@@ -26,6 +26,8 @@ OWNER, MEMBER or COLLABORATOR. Confirm each earlier blocker is fixed and say so 
 
 - Verify green task CI for the assigned SHA in tracking. If the evidence is stale or missing,
   raise it with `fleet ask`.
+- Before reading behaviour, scan every file the diff touches for comments the shared AGENTS.md
+  Security section does not allow, and list all of them in the first verdict.
 - Check every acceptance item, owned path, repository rule and required evidence. Check that
   tests cover changed behavior and preserve assertions, timeouts and coverage.
 - Run `fleet lease update` every ten minutes and whenever prompted.
@@ -50,6 +52,9 @@ using exactly one of those check types, or with `Checkable: no`. Use yes when a 
 check could have failed on the issue before review. Reserve this marker for blockers.
 
 Example: `1. parser.py:42 accepts an empty route. Reject it before recording the verdict. Checkable: yes (test)`
+
+When every blocker in a FIX is a comment finding, make the first line of the findings
+`Comment-only FIX` and state that no behaviour changed and no re-test is needed beyond task CI.
 
 Put any non-blocking findings under `Non-blocking findings:` and outstanding live checks under
 `Post-merge checks:`. Keep account details, terminal handles and local paths out of the file.

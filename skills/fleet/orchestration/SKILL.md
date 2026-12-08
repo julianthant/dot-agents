@@ -23,6 +23,8 @@ This discovery stub loads the version-matched guide from the Orca executable use
 
 Never substitute a non-Orca subagent tool when the user asked for Orca orchestration.
 
+Never start Grok with `orca orchestration worker-start`. Follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand) in the `dev-auto` skill.
+
 ## Resolve the CLI for this session
 
 Choose the executable once and reuse it for every later command:

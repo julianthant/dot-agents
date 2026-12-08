@@ -17,6 +17,8 @@ description: >-
 
 This discovery stub loads the version-matched guide from the Orca executable used for this session.
 
+Never start Grok with `orca orchestration worker-start`. Follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand) in the `dev-auto` skill.
+
 ## Resolve the CLI for this session
 
 Choose the executable once and reuse it for every later command:

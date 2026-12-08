@@ -15,6 +15,8 @@ When the operator requests a planner, the orchestrator starts one with
 production CI. Otherwise the orchestrator writes the tickets itself with the `tickets` skill.
 Both publish only with `fleet ticket`.
 
+Start Grok explorers as described in [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand) in the `dev-auto` skill.
+
 1. `brainstorm`
 2. `grill`
 3. `spec`

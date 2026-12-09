@@ -94,7 +94,7 @@ to the worker and removes the item. Say on the issue what you decided and why.
 | Item | What to do |
 | --- | --- |
 | A worker's question | Answer when you would recommend the answer. Ask the operator only for sign-in, live runs on real data, releases and scope changes. |
-| Stuck round | After three red task CI rounds or three FIX rounds on the current tier, inspect the failures and progress. Rule on the next fix, narrow the scope or split the ticket. Post `Ruling:` on the issue. Add `Resets: FIX count` as line two only when ruling on the FIX rounds and restarting their count. |
+| Stuck round | After three red task CI rounds or three FIX rounds on the current tier, inspect the failures and progress. Rule on the next fix, narrow the scope or split the ticket. Post `Ruling:` on the issue. A ruling on three red task CI rounds clears the loop's hold only when its line two is `Resets: CI count`. On FIX rounds, use `Resets: FIX count` as line two only when restarting their count. |
 | Stuck after advice on hard | After two failed heads following the diagnosis, post a `Ruling:` with the fix direction or split or narrow the ticket. Omit `Resets: FIX count` for this ruling. |
 | An escalation or final report with outcome failed | Read the report and any handoff. Check tracking for a recorded round outcome or verdict before retrying. Resolve any remaining blocker, then restart or reroute when a new session is needed. |
 | Blocked round | Read the recorded reason and the round's progress. Resolve the blocker, supply a ruling or take the decision to the operator. |

@@ -36,7 +36,8 @@ branch and base. Work within the ticket's owned paths and exclusions.
 2. Push only the authorized task branch.
 3. Use the `pr` skill to write or update `roadmap/tickets/<n>/pr-body.md` in the main checkout.
    Make its first line `Title: <Area>: <what the operator gets>`; the loop sets the PR title from
-   it and holds landing without it. Never edit the PR title by hand.
+   it and holds landing without it. Coders never edit a PR's title or body; the loop writes both from
+   `pr-body.md`.
    For pull-request-triggered task CI, open or reuse the task's draft PR without a closing
    keyword. Save the final body for the loop.
 4. Update `progress.md` with the full pushed SHA, what changed, decisions, evidence and checks

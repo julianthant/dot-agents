@@ -20,6 +20,8 @@ operator's chat overrides both.
 - For Fleet rounds, use `fleet ask` for decisions and the role's Fleet command to finish. For other
   Orca dispatches, use `orca orchestration ask` for decisions and `worker_done` when finished.
   Never type into another agent's terminal.
+- A hook that blocks a command states a rule. Never reach the same effect another way (another CLI, an
+  API call, a script); stop and ask with `fleet ask` (Fleet rounds) or `orca orchestration ask`.
 - Start blocker notes `Waiting on: review | ci | operator | issue:<n> | process <pid>`. Review
   results start `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
 - Give Done / Now / Remaining once at start or genuine resume; later updates report only new

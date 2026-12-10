@@ -1,5 +1,3 @@
-# Claude Code fields for agents/generate.py: [role.<name>] per role, [access.<level>] per tool limit.
-
 [access.read-only]
 tools = "Bash, Read, Grep, Glob"
 

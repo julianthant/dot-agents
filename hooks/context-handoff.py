@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -22,41 +23,32 @@ USAGE_KEYS = (
 )
 
 
-def window_from(record):
-    if not isinstance(record, dict):
+def read_window(session):
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        size = int((config / "context-window" / session).read_text(encoding="ascii"))
+    except (OSError, ValueError):
         return None
-    context = record.get("context_window")
-    if not isinstance(context, dict):
-        return None
-    size = context.get("context_window_size")
-    if isinstance(size, bool) or not isinstance(size, (int, float)):
-        return None
-    if size < 1 or int(size) != size:
-        return None
-    return int(size)
+    return size if size > 0 else None
 
 
 def read_transcript(path):
     used = 0
-    window = None
     try:
         lines = Path(path).read_text().splitlines()
     except OSError:
-        return used, window
+        return used
     for line in lines:
         try:
             record = json.loads(line)
         except ValueError:
             continue
-        found = window_from(record)
-        if found is not None:
-            window = found
         if not isinstance(record, dict) or record.get("type") != "assistant":
             continue
         usage = (record.get("message") or {}).get("usage")
         if usage:
             used = sum(usage.get(key) or 0 for key in USAGE_KEYS)
-    return used, window
+    return used
 
 
 def handoff_at(window):
@@ -96,15 +88,15 @@ def main():
     if not os.environ.get("ORCA_TERMINAL_HANDLE"):
         return
     payload = json.load(sys.stdin)
-    session = payload["session_id"]
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        return
     root = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
     handoff_marker = root / f"context-handoff-{session}"
     if handoff_marker.exists():
         return
-    used, transcript_window = read_transcript(payload.get("transcript_path", ""))
-    window = window_from(payload)
-    if window is None:
-        window = transcript_window
+    used = read_transcript(payload.get("transcript_path", ""))
+    window = read_window(session)
     kind, message = notice(used, window)
     if message is None or not is_worker():
         return

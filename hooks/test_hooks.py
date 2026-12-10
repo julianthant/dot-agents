@@ -8,9 +8,9 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 
-def run(script, payload, **env):
+def run(script, payload, *args, **env):
     r = subprocess.run(
-        [sys.executable, str(HERE / script)],
+        [sys.executable, str(HERE / script), *args],
         input=json.dumps(payload),
         capture_output=True,
         check=False,
@@ -59,33 +59,53 @@ class HandoffTest(unittest.TestCase):
             {"type": "assistant", "message": {"usage": use}},
         ]
         (t / "tr.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
-        self.payload = {"session_id": "s1", "transcript_path": str(t / "tr.jsonl")}
-        self.env = {"TMPDIR": self.tmp.name, **worker_env(self.tmp.name)}
+        self.payload = {
+            "session_id": "s1",
+            "transcript_path": str(t / "tr.jsonl"),
+            "cwd": self.tmp.name,
+            "hook_event_name": "PostToolUse",
+            "permission_mode": "default",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pwd"},
+            "tool_response": {"stdout": self.tmp.name},
+        }
+        self.env = {
+            "TMPDIR": self.tmp.name,
+            "CLAUDE_CONFIG_DIR": str(t / "claude-config"),
+            **worker_env(self.tmp.name),
+        }
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def context(self, used, session="s1", payload_window=None, transcript_window=None, **env):
-        lines = []
-        if transcript_window is not None:
-            lines.append({"context_window": {"context_window_size": transcript_window}})
-        lines.append({
+    def publish_window(self, session, size, *renderer):
+        payload = {
+            "session_id": session,
+            "transcript_path": self.payload["transcript_path"],
+            "cwd": self.tmp.name,
+            "context_window": {
+                "context_window_size": size,
+                "current_usage": None,
+            },
+        }
+        return run("../platforms/claude/context-statusline.py", payload, *renderer, **self.env)
+
+    def context(self, used, session="s1", **env):
+        row = {
             "type": "assistant",
             "message": {"usage": {
                 "input_tokens": used,
                 "cache_read_input_tokens": 0,
                 "cache_creation_input_tokens": 0,
             }},
-        })
-        path = Path(self.payload["transcript_path"])
-        path.write_text("\n".join(json.dumps(row) for row in lines))
-        payload = {"session_id": session, "transcript_path": str(path)}
-        if payload_window is not None:
-            payload["context_window"] = {"context_window_size": payload_window}
+        }
+        Path(self.payload["transcript_path"]).write_text(json.dumps(row) + "\n")
+        payload = {**self.payload, "session_id": session}
         return run("context-handoff.py", payload, **self.env, **env)
 
     def test_fires_once_at_350k(self):
         out = json.loads(run("context-handoff.py", self.payload, **self.env))
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
         message = out["hookSpecificOutput"]["additionalContext"]
         for instruction in (
             "Finish your current step",
@@ -161,45 +181,49 @@ class HandoffTest(unittest.TestCase):
 
     def test_budget_points_follow_the_window(self):
         session = "window"
-        self.assertEqual(self.context(49999, session=session, payload_window=200000), "")
+        self.publish_window(session, 200000)
+        self.assertEqual(self.context(49999, session=session), "")
         self.assertEqual(
-            text(self.context(50000, session=session, payload_window=200000)),
+            text(self.context(50000, session=session)),
             "Context: 50000 tokens used, 150000 remaining.",
         )
-        self.assertEqual(self.context(50001, session=session, payload_window=200000), "")
+        self.assertEqual(self.context(50001, session=session), "")
         self.assertEqual(
-            text(self.context(100000, session=session, payload_window=200000)),
+            text(self.context(100000, session=session)),
             "Context: 100000 tokens used, 100000 remaining.",
         )
-        self.assertEqual(self.context(149999, session=session, payload_window=200000), "")
+        self.assertEqual(self.context(149999, session=session), "")
         self.assertEqual(
-            text(self.context(150000, session=session, payload_window=200000)),
+            text(self.context(150000, session=session)),
             "Context: 150000 tokens used, 50000 remaining.",
         )
-        self.assertEqual(self.context(159999, session=session, payload_window=200000), "")
+        self.assertEqual(self.context(159999, session=session), "")
 
     def test_handoff_once_below_every_window(self):
         for window, at in ((2, 1), (1000, 800), (200000, 160000), (1000000, 800000)):
             with self.subTest(window=window):
                 self.assertLess(at, window)
                 session = f"size-{window}"
+                self.publish_window(session, window)
                 self.assertNotIn(
                     "fleet handoff",
-                    text(self.context(at - 1, session=session, payload_window=window)),
+                    text(self.context(at - 1, session=session)),
                 )
-                message = text(self.context(at, session=session, payload_window=window))
+                message = text(self.context(at, session=session))
                 self.assertIn("fleet handoff --file <handoff path>", message)
                 self.assertIn("same lease and stops this session", message)
                 self.assertEqual(
-                    self.context(at, session=session, payload_window=window), ""
+                    self.context(at, session=session), ""
                 )
                 self.assertEqual(
-                    self.context(window, session=session, payload_window=window), ""
+                    self.context(window, session=session), ""
                 )
 
     def test_handoff_at_tokens_overrides_derived_threshold(self):
+        self.publish_window("derived", 200000)
+        self.publish_window("override", 200000)
         self.assertEqual(
-            text(self.context(100000, session="derived", payload_window=200000)),
+            text(self.context(100000, session="derived")),
             "Context: 100000 tokens used, 100000 remaining.",
         )
         self.assertNotIn(
@@ -207,68 +231,64 @@ class HandoffTest(unittest.TestCase):
             text(self.context(
                 99999,
                 session="override",
-                payload_window=200000,
                 HANDOFF_AT_TOKENS="100000",
             )),
         )
         message = text(self.context(
             100000,
             session="override",
-            payload_window=200000,
             HANDOFF_AT_TOKENS="100000",
         ))
         self.assertIn("fleet handoff --file <handoff path>", message)
 
     def test_oversized_override_hands_off_after_skipping_the_threshold(self):
+        self.publish_window("backstop", 200000)
         self.assertNotIn(
             "fleet handoff",
             text(self.context(
                 159999,
                 session="backstop",
-                payload_window=200000,
                 HANDOFF_AT_TOKENS="250000",
             )),
         )
         message = text(self.context(
             170000,
             session="backstop",
-            payload_window=200000,
             HANDOFF_AT_TOKENS="250000",
         ))
         self.assertIn("fleet handoff --file <handoff path>", message)
         self.assertEqual(self.context(
             200000,
             session="backstop",
-            payload_window=200000,
             HANDOFF_AT_TOKENS="250000",
         ), "")
 
-    def test_transcript_window_and_payload_precedence(self):
-        self.assertNotIn(
-            "fleet handoff",
-            text(self.context(159999, session="transcript", transcript_window=200000)),
+    def test_statusline_preserves_renderer_and_isolates_its_session(self):
+        rendered = self.publish_window(
+            "live", 200000, sys.executable, "-c",
+            'import json, sys; print(json.load(sys.stdin)["session_id"])',
         )
-        self.assertIn(
-            "fleet handoff --file <handoff path>",
-            text(self.context(160000, session="transcript", transcript_window=200000)),
+        self.assertEqual(rendered, "live")
+        self.assertEqual(
+            text(self.context(50000, session="live")),
+            "Context: 50000 tokens used, 150000 remaining.",
         )
-        self.assertNotIn(
-            "fleet handoff",
-            text(self.context(
-                159999,
-                session="payload",
-                payload_window=200000,
-                transcript_window=1000000,
-            )),
+        self.assertEqual(self.context(50000, session="other"), "")
+        self.assertEqual(
+            text(self.context(87500, session="other")),
+            "Context: 87500 tokens used, 262500 remaining.",
         )
-        self.assertIn(
-            "fleet handoff --file <handoff path>",
-            text(self.context(
-                160000,
-                session="payload",
-                payload_window=200000,
-                transcript_window=1000000,
-            )),
+        self.publish_window("live", 1000000)
+        self.assertEqual(
+            text(self.context(250000, session="live")),
+            "Context: 250000 tokens used, 750000 remaining.",
+        )
+
+    def test_missing_window_from_statusline_keeps_the_fallback(self):
+        self.publish_window("unknown", None)
+        self.assertEqual(
+            text(self.context(87500, session="unknown")),
+            "Context: 87500 tokens used, 262500 remaining.",
         )
 
 

@@ -62,7 +62,7 @@ Prove behaviour: tests, verification, benchmarks and browser automation.
 
 - [benchmark-check](skills/testing/benchmark-check/SKILL.md) — Use this skill when a performance number is about to be reported or acted on: a speedup or regression you measured, before-and-after timings for a PR, a load test, or a library or config choice made from a benchmark.
 - [create-verification-skill](skills/testing/create-verification-skill/SKILL.md) — Generate a project-local verification skill that drives your app the way a user does — any language, framework, or platform.
-- [done-check](skills/testing/done-check/SKILL.md) — Use this skill when you are about to say work is done, fixed or passing, or to commit, push, open a PR or close a ticket: run the full verification commands fresh and read their output before any success claim.
+- [done-check](skills/testing/done-check/SKILL.md) — Use this skill for work with no CI and reviewer behind the claim.
 - [maintain-verification-skill](skills/testing/maintain-verification-skill/SKILL.md) — Periodic pass that keeps a project's verification skill and feature map honest: a source read of every feature, one live session driving every feature, at most one branch of proven corrections.
 - [playwright-ci](skills/testing/playwright-ci/SKILL.md) — Production-ready CI/CD configurations for Playwright — GitHub Actions, GitLab CI, CircleCI, Azure DevOps, Jenkins, Docker, parallel sharding, reporting, code coverage, and global setup/teardown.
 - [playwright-cli](skills/testing/playwright-cli/SKILL.md) — Automates browser interactions for testing and validating your own web applications using playwright-cli.

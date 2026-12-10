@@ -10,6 +10,7 @@ disallowedTools = "Agent, AskUserQuestion, EnterPlanMode, ExitPlanMode, Artifact
 [role.scout]
 model = "haiku"
 effort = "low"
+description = "Cheapest read-only helper — search, trace a call path, read logs or a store copy, list tests, run one named command and report its verdict line. Never edits files."
 
 [role.mechanic]
 model = "sonnet"

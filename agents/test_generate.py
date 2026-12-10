@@ -41,12 +41,19 @@ class GenerateTest(unittest.TestCase):
             "mechanic": {"model": "sonnet", "effort": "low", **edit},
             "builder": {"model": "sonnet", "effort": "medium", **edit},
         }
+        settings = tomllib.loads(
+            (generate.ROOT / "platforms/claude/subagents.toml").read_text(encoding="utf-8")
+        )
         for name, fields in expected.items():
             text = self.outputs[generate.ROOT / f"platforms/claude/agents/{name}.md"]
             meta = frontmatter(text)
             self.assertEqual({key: meta[key] for key in fields}, fields, name)
-            self.assertEqual(meta["description"], self.roles[name][0]["description"])
+            description = settings.get("role", {}).get(name, {}).get("description")
+            self.assertEqual(meta["description"], description or self.roles[name][0]["description"])
             self.assertTrue(text.endswith(self.roles[name][1]))
+        scout = self.outputs[generate.ROOT / "platforms/claude/agents/scout.md"]
+        self.assertNotIn("Use proactively", scout)
+        self.assertNotIn("proactively for any lookup", scout)
 
     def test_codex_toml_carries_role_and_instructions(self):
         for name, (fields, body) in self.roles.items():

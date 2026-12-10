@@ -219,24 +219,29 @@ class HandoffTest(unittest.TestCase):
         ))
         self.assertIn("fleet handoff --file <handoff path>", message)
 
-    def test_override_above_window_hands_off_below_it(self):
+    def test_oversized_override_hands_off_after_skipping_the_threshold(self):
         self.assertNotIn(
             "fleet handoff",
             text(self.context(
-                199998,
+                159999,
                 session="backstop",
                 payload_window=200000,
                 HANDOFF_AT_TOKENS="250000",
             )),
         )
         message = text(self.context(
-            199999,
+            170000,
             session="backstop",
             payload_window=200000,
             HANDOFF_AT_TOKENS="250000",
         ))
         self.assertIn("fleet handoff --file <handoff path>", message)
-        self.assertLess(199999, 200000)
+        self.assertEqual(self.context(
+            200000,
+            session="backstop",
+            payload_window=200000,
+            HANDOFF_AT_TOKENS="250000",
+        ), "")
 
     def test_transcript_window_and_payload_precedence(self):
         self.assertNotIn(

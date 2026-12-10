@@ -60,14 +60,12 @@ def read_transcript(path):
 
 
 def handoff_at(window):
+    backstop = window * 4 // 5 if window is not None else FALLBACK_WINDOW
     raw = os.environ.get("HANDOFF_AT_TOKENS")
     if raw is None:
-        limit = window * 4 // 5 if window is not None else FALLBACK_WINDOW
-    else:
-        limit = int(raw)
-    if window is not None:
-        limit = min(limit, window - 1)
-    return limit
+        return backstop
+    limit = int(raw)
+    return min(limit, backstop) if window is not None else limit
 
 
 def budget_points(window, limit):

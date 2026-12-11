@@ -1,0 +1,9 @@
+# What is already running
+
+Tracking (`fleet serve`) is the only GitHub reader. It polls issues, cards, pull requests, heads and workflow runs, serves them, and is what `fleet install` keeps alive. It reopens `fleet loop` when the last check is over 2 minutes old, and it wakes you once per red staging or production run, so you do not poll GitHub yourself.
+
+The lease store is `roadmap/project.sqlite3` in the main checkout, plus one machine database for accounts and pending decisions. Each coder and reviewer has one row (issue, role, stage, commit, session, host, account, route, tier, restarts, timestamps). Only that session's `fleet lease update` moves the update time. Sessions set their card with `fleet track`. A finished role deletes the row; a handoff moves it, so you do not edit the row by hand.
+
+`fleet loop` checks every 60 seconds, or at once on **Check loop**. It reads tracking and the store and runs each action as a background job. Writes go through tracking or the store. Read `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page.
+
+The loop starts a ready ticket (open, Todo, a milestone, no open blocker, no live lease, no over-ceiling file shared with a live ticket, a free route) on the first free route of its tier. It waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. No free route means wait. `fleet review` refuses a review until task CI is green, and it does not start one for a UI ticket. The loop tab owns the Run and forwards questions, escalations and failed final reports to "Needs a decision". Coders hand back with `fleet done`. Reviewers exit after `fleet verdict`. The picker prefers the account with the fewest live leases; a usage-limit restart holds that account for an hour, so do not start on a held account.

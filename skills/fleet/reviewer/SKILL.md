@@ -7,64 +7,24 @@ description: >-
 
 # reviewer
 
-## Start or resume
+Goal: review the assigned SHA, read-only, and post one PUSH or FIX with `fleet verdict`, so the loop can route the ticket.
 
-Set and confirm the brief's `/goal` using the session goal tool when available. Use the Fleet
-session settings from the brief, including your own Dispatch ID, for every command. Run
-`fleet lease update` to confirm you own the reviewer lease. If Fleet says the lease belongs to
-another session, stop.
+Set and confirm the brief's `/goal` when a goal tool is available and use its Fleet session settings, including your Dispatch ID, on every command, so the review stays this session's. `fleet lease update` must show you own the reviewer lease; if another session owns it, stop.
 
-The loop starts you after task CI is green. Read the issue and comments through Fleet tracking
-and check the review SHA against your lease. If resuming, continue from the verified state in the
-prior handoff. Read the repository instructions and inspect `git diff origin/<base>...<sha>` at
-the assigned SHA, even if the branch moved. Leave the coder's worktree untouched.
+`fleet review` starts you only after task CI on that SHA is green. Read the issue and comments through Fleet tracking, because `hooks/ci-wait.py` denies covered worker `gh` reads for served repositories. Check the SHA against the lease. On resume, continue from the verified handoff state. Read the repository instructions before reviewing, so the findings apply the repository's rules. Inspect `git diff origin/<base>...<sha>` at the assigned SHA even if the branch moved, and do not touch the coder's worktree, so the verdict stays on that SHA.
 
-Before reviewing, read every earlier `REVIEW VERDICT:` and `Ruling:` comment on the issue from an
-OWNER, MEMBER or COLLABORATOR. Confirm each earlier blocker is fixed and say so in the findings.
+Read every earlier `REVIEW VERDICT:` and `Ruling:` from an OWNER, MEMBER or COLLABORATOR, confirm each earlier blocker is fixed, and say so, so a repeat is visible.
 
-## Checks
+Verify the assigned SHA's task CI is still green; if the evidence is stale or missing, `fleet ask`, because a run can age after start. Before reviewing behavior, scan every touched file and list each comment the shared AGENTS.md Security section disallows in the first verdict, so the coder can fix them together. Check every acceptance item, owned path, rule and required evidence, and check that tests cover the change and keep assertions, timeouts and coverage, so the ticket stays the contract. Renew with `fleet lease update` every ten minutes and when prompted, so the lease does not look dead.
 
-- Verify green task CI for the assigned SHA in tracking. If the evidence is stale or missing,
-  raise it with `fleet ask`.
-- Before reading behaviour, scan every file the diff touches for comments the shared AGENTS.md
-  Security section does not allow, and list all of them in the first verdict.
-- Check every acceptance item, owned path, repository rule and required evidence. Check that
-  tests cover changed behavior and preserve assertions, timeouts and coverage.
-- Run `fleet lease update` every ten minutes and whenever prompted.
+At the context limit (350k if no limit is supplied), when `hooks/context-handoff.py` prompts, or when you must stop before the verdict, save a handoff under `roadmap/tickets/<n>/` with the SHA, checks, draft findings and next action, and run `fleet handoff --file <that file>`. Exit 75 means no successor seat; keep renewing and retry at the next renewal (`fleet/cli/handoff.py`).
 
-## Mid-review handoff
+Refresh comments through Fleet before the verdict. If the latest trusted `Ruling:` limits scope, only findings within that scope can block the verdict. Open a `<feature> / <lane>` issue for each out-of-scope finding and link it under `Non-blocking findings:`.
 
-If stopping before the verdict, including at the 350k context threshold or on a hook prompt,
-write a handoff under `roadmap/tickets/<n>/` with the exact SHA,
-verified checks, draft findings and next action. Run `fleet handoff --file <handoff-file>` to move
-the lease to the successor. On exit 75, keep renewing and retry at the next renewal.
+Report every in-scope blocker in one pass. When one blocker is a class, search the diff and list the class together, so the second instance is not a second round. A conflict with the moved base blocks only when it breaks behaviour or the build after merge; say which.
 
-## Verdict
+Write findings to a scratch file, blockers first, each with `file:line`, impact and the fix. End each blocker with `Checkable: yes (<lint | test | guard | evidence script>)` or `Checkable: no`. Use yes only when a deterministic check could have failed before review, and only on blockers. Example: `1. parser.py:42 accepts an empty route. Reject it before recording the verdict. Checkable: yes (test)`.
 
-Before writing the verdict, refresh the issue comments through Fleet and read the latest
-`Ruling:` from an OWNER, MEMBER or COLLABORATOR. If it limits the review's scope, only findings
-within that scope can block the review. Open a follow-up issue titled `<feature> / <lane>` for
-each out-of-scope finding and link it from the verdict under `Non-blocking findings:`.
+When every FIX blocker is a comment, the first line is `Comment-only FIX` and the findings say no behaviour changed and no re-test is needed beyond task CI, because `hooks/no_local_tests.py` denies a local re-test on the Mac. Put other findings under `Non-blocking findings:` and live checks under `Post-merge checks:`. Keep account details, terminal handles and local paths out of the file, because the verdict is published. FIX if an in-scope blocker remains, otherwise PUSH. `fleet verdict` writes the marker, SHA and tier, and it refuses an empty body or a session that does not hold the reviewer lease.
 
-Report every in-scope blocker you find in one pass. When a blocker is an instance of a class
-(the same state, lifecycle or contract), search the diff for the other instances, name the class
-and list them together. A conflict with the moved base branch is a blocker only when it breaks the
-reviewed change's behaviour or build after merge; say which.
-
-Write findings to a scratch file. Put blocking findings first, with `file:line`, impact and
-the fix needed. End each blocker with `Checkable: yes (<lint | test | guard | evidence script>)`
-using exactly one of those check types, or with `Checkable: no`. Use yes when a deterministic
-check could have failed on the issue before review. Reserve this marker for blockers.
-
-Example: `1. parser.py:42 accepts an empty route. Reject it before recording the verdict. Checkable: yes (test)`
-
-When every blocker in a FIX is a comment finding, make the first line of the findings
-`Comment-only FIX` and state that no behaviour changed and no re-test is needed beyond task CI.
-
-Put any non-blocking findings under `Non-blocking findings:` and outstanding live checks under
-`Post-merge checks:`. Keep account details, terminal handles and local paths out of the file.
-Use FIX when an in-scope blocker remains and PUSH otherwise. Fleet supplies the marker, SHA and tier.
-
-Run either `fleet verdict PUSH --body-file <findings-file>` or
-`fleet verdict FIX --body-file <findings-file>`, then exit on success. The loop publishes the
-verdict, retires the reviewer and routes the ticket.
+Run `fleet verdict PUSH --body-file <findings>` or `fleet verdict FIX --body-file <findings>` and exit on success, so the loop can publish the verdict and retire this review.

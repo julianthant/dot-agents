@@ -19,59 +19,14 @@ description: >-
 
 # Orca Orchestration
 
-This discovery stub loads the version-matched guide from the Orca executable used for this session.
+Goal: load the orchestration guide from this session's binary, so the workers match that build.
 
-Never substitute a non-Orca subagent tool when the user asked for Orca orchestration.
+Never substitute a non-Orca subagent when the user asked for Orca orchestration. Never start Grok with `orca orchestration worker-start`; follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so `/goal` is first.
 
-Never start Grok with `orca orchestration worker-start`. Follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand) in the `dev-auto` skill.
+Pick the executable once and reuse it. Use `ORCA_CLI_COMMAND` when set. Otherwise use `orca-dev` when `ORCA_DEV_REPO_ROOT` is set. Otherwise, on Linux outside an Orca terminal, use `orca-ide`: bare `orca` there is the GNOME screen reader (`/usr/bin/orca`) and starts speech. Otherwise use `orca`. Below, `ORCA` means that executable. Substitute it; do not run the letters `ORCA` or define a variable with that name, so the same text works in POSIX shells, PowerShell and cmd.exe.
 
-## Resolve the CLI for this session
+If it cannot run, report the exact error and stop. Do not try another executable. On Windows, when `ORCA_CLI_COMMAND` or `ORCA_TERMINAL_HANDLE` is set and a sandbox says the command is unrecognized or access denied before Orca runs, re-run that command and later Orca commands with escalated permissions.
 
-Choose the executable once and reuse it for every later command:
+`ORCA skills get orchestration` (no `--json`) prints the guide for this binary: the local coordinator loop and dispatched-worker obligations. For a gate the guide names (remote placement, uncertain release recovery, expanded DAG work), load only `ORCA skills get orchestration --reference references/<file>.md` (`--references` lists names). If that binary rejects `--reference`, run `ORCA skills get orchestration --full` and read the named reference before acting, so the gate's rule is the one you follow.
 
-- If the `ORCA_CLI_COMMAND` environment variable is set, use its value. Orca exports it
-  in sessions it starts when it knows their executable, such as WSL terminals and agent
-  chats.
-- Otherwise, in a dev checkout whose session exposes `ORCA_DEV_REPO_ROOT`, use `orca-dev`.
-- Otherwise, on Linux outside an Orca-managed terminal, use `orca-ide`. Never run bare
-  `orca` there — outside Orca's terminals it normally resolves to the
-  GNOME Orca screen reader (`/usr/bin/orca`) and starts speech on the user's machine.
-- Otherwise, use `orca`.
-
-Below, `ORCA` is a placeholder for the executable you resolved. Substitute it before
-running anything; do not create a shell variable or run `ORCA` literally. This works the
-same way in POSIX shells, PowerShell, and cmd.exe.
-
-If the selected executable cannot run, report its exact error and stop. Do not fall through
-to another executable, which could silently target a different Orca build. Exception: on
-Windows, when `ORCA_CLI_COMMAND` or `ORCA_TERMINAL_HANDLE` is set (Orca supplied the
-executable), a sandboxed shell that reports it as not recognized or access denied before
-Orca itself runs cannot read Orca's install. Re-run that command, and later Orca commands,
-with escalated permissions before giving up.
-
-## Load the version-matched guide before running Orca commands
-
-```text
-ORCA skills get orchestration
-```
-
-That prints the compact, version-matched guide for the exact binary that will handle your
-next commands. It covers the normal local coordinator loop and dispatched-worker
-obligations. For a conditional action gate such as remote placement, uncertain release
-recovery, or expanded DAG work, load only the reference that gate names with
-`ORCA skills get orchestration --reference references/<file>.md`
-(`--references` lists the names). If that binary rejects `--reference`, run
-`ORCA skills get orchestration --full` and read the named bundled reference before acting.
-
-Use the selected executable's `--help` for commands or flags the guide does not cover. A
-`runtime_unavailable` error is usually transient while Orca is busy or restarting: wait a few
-seconds and retry the command. Before retrying a command that changes something, check whether
-it already took effect, and reuse any request ID the error names. `ORCA open` can bring Orca's
-window to the front over the user's work, so never run it to retry a failed command. Run it only
-when the user asks, or when Orca is really not running: `ORCA status --json` reports
-`result.app.running: false` and no `result.app.restarting`, or every command, `ORCA status` included, still cannot connect
-after about 30 seconds of retries. If a command fails with `runtime_access_denied`, your
-sandbox blocked the connection: re-run it with escalated permissions, and do not run
-`ORCA open` or restart Orca. If `skills get` is unknown,
-explain that updating Orca restores the guide; use `--help` for read-only discovery and do not
-guess unsupported commands.
+Use the selected executable's `--help` for a command or flag the guide skips. On `runtime_unavailable`, wait and retry; before a changing retry, see if it already happened and reuse a named request id. Never `ORCA open` just to retry. Run it when the user asks, or when Orca is down (`result.app.running: false` and no `result.app.restarting`, or every command, `ORCA status --json` included, still fails after about 30 seconds). On `runtime_access_denied`, re-run escalated and do not open or restart Orca. If `skills get` is unknown, say an update restores the guide, use `--help` for read-only discovery, and do not guess commands.

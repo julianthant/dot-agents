@@ -15,159 +15,44 @@ metadata:
 
 # To Tickets
 
-Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
+Goal: tracer-bullet tickets with real blocking edges, published only after the operator approves, so a horizontal slice is not handed to a coder and an unapproved ticket is not authorized.
 
-Publish each ticket with `fleet ticket`, which creates a Task issue in its milestone, attaches it to
-its parent when specified, adds its board card in Todo and sets its blockers. The loop starts each ready ticket on
-the first free route of its tier; the orchestrator (the `dev-auto` skill) handles what the loop
-cannot.
+`fleet ticket` creates a Task in the milestone, attaches a parent when given, adds the Todo card and sets blockers. The loop starts each ready ticket on the first free route of its tier. What the loop cannot start, the `dev-auto` orchestrator handles.
 
-## Process
+Load `expose` and read its whole output. `Skills:` names only skills from that list, so a missing skill is not assigned.
 
-### 1. Run `expose`
+Use the conversation's context. If the user passes a spec path, issue number or URL, read its full body and comments. Explore until titles use the project's glossary and respect ADRs in the area, and look for a prefactor that makes the change easy. Do that prefactor first.
 
-Load the `expose` skill and read its whole output. Every ticket's `Skills:` line names skills from that list only.
+Each slice is a narrow complete path through schema, API, UI and tests, demoable or verifiable alone, and sized to one fresh context and the `normal` tier. Use `hard` or `top` only for an edge that cannot be split, and say why. Name the tickets that must finish first. No blockers means it can start now.
 
-### 2. Gather context
+A wide refactor (one mechanical change whose blast radius breaks call sites everywhere, so no vertical slice can land green) is expand–contract, not a tracer bullet. Expand: add the new form beside the old. Migrate per package or directory, each batch blocked by the expand. Contract: delete the old form in a ticket blocked by every batch. If batches cannot stay green alone, they share an integration branch and block one integrate-and-verify ticket, which is the only place green is promised.
 
-Work from whatever is already in the conversation context. If the user passes a reference (a spec path, an issue number or URL) as an argument, fetch it and read its full body and comments.
+A deepening reshapes a module behind a smaller interface (`codebase-design`). The size ceiling is the repository's. In hr-relay the guard lists over-ceiling files in `tests/architecture/tooling/helpers/source-size-ceilings.json` on the base ref. List them with `git show <ref>:tests/architecture/tooling/helpers/source-size-ceilings.json` and count lines with `git grep -I -c '' <ref> -- <path>`. Check T1–T4 before the quiz.
 
-### 3. Explore the codebase (optional)
+- **T1.** Three tickets, each blocked by the previous: seam tests with no production change; then a move with no assertion change; then interface cleanup.
+- **T2.** A coder reads at most 4,000 lines. A ticket inside a larger file names the symbols it changes and the one module it extracts.
+- **T3.** Two open tickets never share a file over its ceiling. One owns it; the others own what it extracts, because the loop will not start the second while a live ticket owns that file. Ready tickets still run in parallel within host and account capacity. The PR that merges second resolves a conflict in a smaller shared file.
+- **T4.** Over 1,500 lines, the ticket carries the interface the operator picked. The coder does not choose the shape.
 
-If you have not already explored the codebase, do so to understand the current state of the code. Ticket titles and descriptions should use the project's domain glossary vocabulary, and respect ADRs in the area you're touching.
+A 3,000-line `run-queue.ts` deepened around `projectRunQueue` behind the operator's `RunQueue` is Seam tests, then Extract projection (owns `run-queue.ts`, move only), then Interface (callers use `RunQueue`). Only the extract owns the original file. Each stays under 4,000 lines and carries the picked interface.
 
-Look for opportunities to prefactor the code to make the implementation easier. "Make the change easy, then make the easy change."
+Choose skills, tier, kind and milestone. Omit `done-check` when task CI and a reviewer check the ticket. Name `benchmark-check` only when acceptance reports a measured number. Name no model. A `ui` loop start keeps only the tier's `claude/` routes when no route is overridden. A `ui` ticket has no reviewer; `fleet review` says green task CI clears it and starts none. Tickets that run together may share files at or below the ceiling. Every over-ceiling file has one owner. Every ticket has a milestone; group them by blockers into open milestones, because the loop does not start a ticket without one.
 
-### 4. Draft vertical slices
+Before publishing a move, split or extraction, do that change on a scratch branch from the current base. Follow the repository's verification rules when running architecture tests and typecheck, including any CI-only gate. Measure each capped part of the resulting interface. Record the base SHA, check results and each measured count with its cap in the brief, so reviewers can verify feasibility. Put required guard edits in `Owned paths`, or link the standing rule that allows them. If a guard that must stay fails, or a cap is exceeded, redesign and recheck it or drop the move. Publish only after it passes. Draft dependents only after that, so they follow a change that applied. Cite symbols and repo-relative paths. Omit line numbers, because lines move.
 
-Break the work into **tracer bullet** tickets.
+A new storage table lists every registration file an existing table uses (schema lists, migration lists, inventories, guards) in `Owned paths`, so the table is actually loaded. An enum or schema that feeds DDL or another stored shape names that risk, treats member order and membership as part of the shape, and accepts only if a store from before the change still opens. A migration ticket leaves shipped migrations intact and puts the schema change in a new one, so databases that already migrated are not rewritten.
 
-<vertical-slice-rules>
+Acceptance that names evidence says exactly what is posted, for example “Links to all 4 passing shard runs are posted on this issue.” The coder posts and verifies each pre-merge result before `fleet done --pushed`. Evidence that exists only after merge goes on a ticket that depends on the landing ticket, so the original issue can close on merge.
 
-- Each slice cuts a narrow but COMPLETE path through every layer (schema, API, UI, tests): vertical, NOT a horizontal slice of one layer
-- A completed slice is demoable or verifiable on its own
-- Each slice is sized to fit in a single fresh context window
-- Size every slice as focused work of uniform, predictable difficulty: break the work down until
-  each ticket fits the `normal` tier. Name `hard` or `top` only for a real edge case that cannot be
-  split further, and say why in the brief
-- Any prefactoring should be done first
+Show the numbered breakdown and iterate until the user approves. For each ticket show `<feature> / <lane>`, what blocks it, the end-to-end behaviour, skills, tier, kind, milestone and parent. Ask if it is too coarse or too fine, if each edge is a real gate, and if any ticket should merge or split. Repeat the scratch-branch check for a move, split or extraction the quiz changed.
 
-</vertical-slice-rules>
-
-Give each ticket its **blocking edges**: the other tickets that must complete before it can start. A ticket with no blockers can start immediately.
-
-**Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
-
-**Deepenings follow their own rules.** A **deepening** reshapes an existing module behind a smaller
-interface (the `codebase-design` vocabulary). A file's **size ceiling** is the repository's own. In
-hr-relay a file is over its ceiling when the size guard lists it in
-`tests/architecture/tooling/helpers/source-size-ceilings.json` on the ticket's base ref.
-
-- **T1, order.** A deepening is three kinds of ticket, each blocked by the one before: tests at
-  the seam with no production change; then move-only changes with no assertion change; then
-  interface cleanup.
-- **T2, reading budget.** A coder reads at most 4,000 lines of source. A ticket inside a larger
-  file names the symbols it changes and the one internal module it extracts.
-- **T3, no shared oversized file.** Two open tickets never own the same file over its size
-  ceiling: give it to one ticket and let the others own what it extracts. The loop refuses to
-  start a ticket while a live ticket owns such a file with it. Ready tickets can run in parallel
-  within host targets and available account capacity. When a smaller shared file causes a conflict,
-  the coder whose PR merges second resolves it.
-- **T4, operator picks the shape.** A deepening of a file over 1,500 lines carries the interface
-  the operator picked, written into the ticket; the coder does not choose the shape.
-
-List the over-ceiling files with `git show <ref>:tests/architecture/tooling/helpers/source-size-ceilings.json`
-and count a file's lines with `git grep -I -c '' <ref> -- <path>`. Check each
-deepening ticket against T1 to T4 before quizzing the user.
-
-For example, deepening a 3,000-line `run-queue.ts` around its `projectRunQueue` function,
-behind the `RunQueue` interface the operator picked, is three tickets in a chain:
-
-1. `Run queue / Seam tests`: owns a new test file; tests the projection through `RunQueue` with
-   no production change.
-2. `Run queue / Extract projection`: owns `run-queue.ts` and the new `run-queue-projection.ts`;
-   moves `projectRunQueue` there with no assertion change; blocked by 1.
-3. `Run queue / Interface`: owns `run-queue-projection.ts` and the callers outside `run-queue.ts`;
-   callers use `RunQueue`; blocked by 2.
-
-Each ticket names its files and symbols, reads under 4,000 lines and carries the
-picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-queue.ts`, and
-`run-queue-projection.ts` stays under the ceiling (T3).
-
-For each ticket also choose the skills its worker needs, its tier and kind, and its milestone.
-A ticket checked by task CI and a reviewer omits `done-check`, and names `benchmark-check` only
-when an acceptance item reports a measured number.
-Name no model: the tier picks the coder and reviewer. Tickets that can run at the same time may
-share files at or below their size ceilings. Give each over-ceiling file to one ticket (T3). Every
-ticket has a milestone; group tickets into open milestones of the target repository by their
-blockers.
-
-### 5. Check move feasibility
-
-Before publishing any move, split or extraction ticket, perform the literal change described in
-the brief on a scratch branch from the current base. Follow the repository's verification rules
-to run its architecture tests and typecheck. Measure each capped part of the resulting interface
-(for example, hook inputs, captured values or parameters). Record the base SHA, check results
-and measured counts against their caps in the brief.
-
-Include any required guard edits in `Owned paths` or link to the repository's standing rule that
-grants those implied paths. If the move fails a guard that must stay intact or exceeds a cap,
-redesign and recheck it or drop it. Publish only after the check passes. Draft dependent tickets,
-including interface follow-ups, only after their prerequisite move passes.
-
-In briefs, cite symbols and repo-relative files. Omit line numbers.
-
-- For a ticket that adds a storage table, trace how an existing table is registered and list every
-  required registration file in `Owned paths`, including schema lists, migration lists,
-  inventories, and guards.
-- For a ticket that touches an enum or schema that feeds DDL or any other stored shape, name the
-  schema-shape risk in the brief. Identify member order and membership as part of the stored shape,
-  and require in acceptance that a store created before the change still opens afterward.
-- For a ticket that touches migrations, direct the coder to leave shipped migrations intact and
-  put schema changes in a new migration.
-
-For each acceptance item that names evidence, say exactly what must be posted on the issue.
-For example, write “Links to all 4 passing shard runs are posted on this issue.” The coder must
-post and verify each required pre-merge result before handing the completed scope back with
-`fleet done --pushed`. Put evidence obtainable only after merge on a separate ticket that depends
-on the landing ticket so the loop can close the original issue on merge.
-
-### 6. Quiz the user
-
-Present the proposed breakdown as a numbered list. For each ticket, show:
-
-- **Title**: `<feature> / <lane>`
-- **Blocked by**: which other tickets (if any) must complete first
-- **What it delivers**: the end-to-end behaviour this ticket makes work
-- **Skills, tier, kind**
-- **Milestone and parent**: the open milestone and the parent issue, if any
-
-Ask the user:
-
-- Does the granularity feel right? (too coarse / too fine)
-- Are the blocking edges correct: does each ticket only depend on tickets that genuinely gate it?
-- Should any tickets be merged or split further?
-
-Iterate until the user approves the breakdown.
-Repeat the feasibility check for any move, split or extraction changed during this iteration.
-
-### 7. Publish the GitHub issues
-
-Write each approved ticket to a file that starts with `# <title>` followed by the body below, and
-publish it, starting with blockers:
+Write each approved ticket to a file that starts with `# <title>` and publish blockers first:
 
 ```sh
 fleet ticket --project <owner/name> --body-file <file>
 ```
 
-It prints the new issue's `number` and `url`. It refuses a body whose label lines are missing,
-empty or repeated, and an unknown milestone, parent or blocker, before anything is written. A ticket
-it refused is fixed and published again. When it fails partway, it reports what it created and the
-`--issue <n>` rerun that resumes; run that. Report each issue's URL and its blockers.
-
-The loop can start any ticket whose blockers are all complete. For a linear chain that means top to bottom.
-
-Leave the parent issue's content and state as they are.
+It prints `number` and `url`. It refuses, before any write, a body that does not start with `# <title>`, a missing, empty or repeated Outcome, Stop when, Owned paths, Branch, Checks, Skills, Kind, Tier or Milestone line, a Branch outside task CI's prefixes, and an unknown milestone, parent or blocker (`fleet/github/tickets.py`). Fix a refusal and publish again. On a partial failure, run the `--issue <n>` command it prints, so you do not create a duplicate. Report each URL and its blockers. Leave the parent issue's content and state alone.
 
 <issue-body-template>
 
@@ -192,8 +77,4 @@ Gate: none | copy proof | live dry run | operator preview
 
 </issue-body-template>
 
-Each label line occurs once. A `ui` ticket starts on its tier's Claude model and has no reviewer;
-green task CI clears it. Use `Gate:` to name any proof or approval the coder must clear through
-`fleet ask` before `fleet done --pushed`.
-
-Outside the owned paths, avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
+Use each label once, so readers have one governing value. `Gate:` names the proof or approval the coder must clear with `fleet ask` before `fleet done --pushed`. Outside owned paths, skip file paths and snippets, because they go stale. A prototype snippet that states a decision prose cannot (state machine, reducer, schema, type shape) may be inlined, marked as from the prototype, and trimmed to the decision.

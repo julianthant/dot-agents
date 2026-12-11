@@ -1,85 +1,52 @@
 # AGENTS.md
 
 Shared instructions for every coding agent on the operator's machines (Claude Code, Codex, Grok,
-Cursor). A repository's own AGENTS.md is closer to the code and wins where they differ; the
-operator's chat overrides both.
+Cursor). A repository's own AGENTS.md wins where it differs, because it is that code's contract; the
+operator's chat overrides both, because the operator is the principal.
 
 ## Overview
 
-- Work arrives as an Orca orchestration task from Fleet or directly from the operator. Planned work is a GitHub
-  issue in the repository's Project; your spec names it.
-- Complete authorized work. Resolve routine choices yourself; ask only for missing intent, changed
-  scope or required permission. Preserve settled decisions.
-- Usage-limit resumptions are expected: recover verified state and continue without restarting
-  discovery or repeating completed work.
+- Work arrives as an Orca task from Fleet or from the operator. Planned work is the Project’s GitHub issue the spec names, because that issue is the authorized scope.
+- Complete authorized work. Decide routine choices yourself; ask only for missing intent, changed scope or required permission, and keep settled decisions, because those choices are already made.
+- After a usage-limit resume, continue from verified state, because the discovery is already done.
 
 ## Workflow
 
-- Read the nearest module instructions before editing. Load exactly the skills your spec or issue
-  names. Use `/ui` for frontend work.
-- For Fleet rounds, use `fleet ask` for decisions and the role's Fleet command to finish. For other
-  Orca dispatches, use `orca orchestration ask` for decisions and `worker_done` when finished.
-  Never type into another agent's terminal.
-- A hook that blocks a command states a rule. Never reach the same effect another way (another CLI, an
-  API call, a script); stop and ask with `fleet ask` (Fleet rounds) or `orca orchestration ask`.
-- Start blocker notes `Waiting on: review | ci | operator | issue:<n> | process <pid>`. Review
-  results start `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`.
-- Give Done / Now / Remaining once at start or genuine resume; later updates report only new
-  verified results, blockers or decisions. Compaction does not restart this cadence.
-- Use `/handoff` when stopping mid-round, including when told to or when a context hook says so.
-  Only the loop may wake a parked session, within its agent's window (Claude 55 minutes,
-  Codex 23 hours). For sessions Fleet did not park, never resume a session older than an hour.
-  A fresh session continues from the handoff.
-- Plan with `/dev-plan`; execute with `/cook`. Planning alone never edits code or starts workers.
-  Fleet starts ready coders, and the orchestrator can start a coder with `fleet start`.
-  Role procedures live in skills: `worker` (coder),
-  `reviewer` and `dev-auto` (orchestrator).
-- `/discuss` and `/grill` are stateless. Use `/grill` for real operator choices.
-- Private agent memory holds only how the operator wants you to work: a ticket's rulings go on its
-  issue, a rule every agent needs goes into the repository's AGENTS.md through a ticket, a product
-  decision goes into the repository's decision log and session state goes into the handoff file.
+- Read the nearest module instructions before editing, load only the skills the spec or issue names, and use `/ui` for frontend work, because those are the instructions that apply.
+- Fleet rounds decide with `fleet ask` and finish with the role's Fleet command. Other Orca dispatches decide with `orca orchestration ask` and finish with `worker_done`. Never type into another agent's terminal, because that races its owner.
+- A hook that blocks a command is the rule. Do not get the same effect through another CLI, API or script; ask with `fleet ask` or `orca orchestration ask`, because a bypass skips the check.
+- Start a blocker `Waiting on: review | ci | operator | issue:<n> | process <pid>`, and a review result `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`, because the loop matches those prefixes.
+- Give Done / Now / Remaining once at start or a real resume, then only new verified results, blockers or decisions, because a compaction is not a new session.
+- Stop mid-round with `/handoff`, including when `hooks/context-handoff.py` prompts. Only the loop wakes a parked session, inside its window (Claude 55 minutes, Codex 23 hours). Do not resume a session Fleet did not park once it is over an hour old, because the next session continues from the handoff.
+- Plan with `/dev-plan` and execute with `/cook`. Planning does not edit code or start workers, because Fleet starts ready coders and `fleet start` is the orchestrator's start. Role procedures live in `worker`, `reviewer` and `dev-auto`.
+- `/discuss` and `/grill` are stateless. Use `/grill` for a real operator choice, because neither command stores a decision.
+- Private memory holds only how the operator wants you to work. Rulings go on the issue, a rule every agent needs goes into the repository's AGENTS.md through a ticket, a product decision goes into the decision log, and session state goes into the handoff, because other agents do not read private memory.
 
 ## Git
 
-- Work on a dedicated branch in an owned worktree. Verify ownership, base, path and merge
-  conditions. Stage exact paths, commit by logical step and preserve peers' work.
-- Push only with explicit instruction, except your own `task/**` branch, which you push so CI runs.
-  Never force-push published history; never push `main` or `staging`.
-- The Fleet loop lands ticket PRs after the required CI and review gates clear.
+- Use a dedicated branch in an owned worktree. Check ownership, base, path and merge conditions, stage exact paths, commit by logical step, and keep peers' work, because an unowned path is not this ticket's.
+- Push only when told, except your own `task/**` branch, which you push so CI runs. Never force-push published history; never push `main` or `staging`, because those rewrites and those branches are shared.
+- The Fleet loop lands ticket PRs after the required CI and review gates clear, because landing earlier ships an unreviewed head.
 
 ## Testing
 
-- Run tests, typecheck, and lint for task work in GitHub task CI only. The Mac hook blocks local runs.
-- Match checks to the changed behavior and the repository's gate schedule. Update relevant tests;
-  if tests run, run lint too. Preserve assertions, membership, isolation, coverage floors and
-  timeouts.
-- After pushing a task branch, record its full SHA and next action in the ticket's `progress.md`,
-  save `pr-body.md`, and end the round with `fleet done --pushed <sha>`. The loop owns task CI,
-  review routing, landing and cleanup.
-- Report actual outcomes and unrun obligations. A worker's claim is not completion evidence.
+- Run tests, typecheck and lint for task work in GitHub task CI only. `hooks/no_local_tests.py` denies matching Bash commands on macOS.
+- Match checks to the changed behavior and the repository's gate schedule. Update the tests, run lint when tests run, and preserve assertions, membership, isolation, coverage floors and timeouts, because a weaker check hides the regression.
+- After pushing a task branch, record the full SHA and the next action in `progress.md`, save `pr-body.md`, and end with `fleet done --pushed <sha>`. That command refuses a SHA `progress.md` omits or that is not the remote task-branch head. The loop then owns task CI, review, landing and cleanup.
+- Report actual outcomes and unrun obligations, because a worker's claim is not evidence.
 
 ## PR instructions
 
-- Write PR bodies with the `pr` skill. A PR that finishes an issue says `Closes #<n>`.
-- Merge only through the repository's required checks; releases to production are the operator's.
+- Write PR bodies with the `pr` skill. A PR that finishes an issue says `Closes #<n>`, because GitHub closes the issue from that keyword.
+- Merge only through the repository's required checks. Production releases are the operator's, because the checks are the merge gate.
 
 ## Tools
 
-- Browser work uses the `playwright-cli` skill; explain and ask before switching tools. Never use
-  Chrome-extension automation or chrome-devtools.
-- Skills live once in `~/.agents/skills/<bucket>/<name>/`; edit them only there. Model routes
-  belong in each tool's own instructions, never in skills.
+- Browser work uses the `playwright-cli` skill. Explain and ask before another tool. Never use Chrome-extension automation or chrome-devtools, because those drive a signed-in browser.
+- Skills live once in `~/.agents/skills/<bucket>/<name>/`; edit them only there. Model routes belong in each tool's own instructions, never in skills, because a second copy drifts.
 
 ## Security
 
-- Public repositories and PRs carry no account emails, local paths, terminal handles, secrets or
-  personal data.
-- Keep existing AGENTS.md / CLAUDE.md twins byte-identical; do not create missing twins unasked.
-  Put lessons in their linked ledger, not in instruction files.
-- Write no comments. When you touch a file, delete the comments in it. Keep a one-line comment
-  only for a verified fact the code cannot show (an external system's contract, a vendor or
-  platform quirk, or a required ordering), and name where you verified it in the PR body. Before
-  deleting a comment that states required behaviour, enforce that behaviour with a test, type or
-  lint rule in the same PR. Tool directives (lint and type suppressions with their reason,
-  shebangs) are not comments. Reviewers flag every added or kept comment that is not one of these
-  exceptions.
+- Public repositories and PRs carry no account emails, local paths, terminal handles, secrets or personal data, because those files are public.
+- Keep existing AGENTS.md / CLAUDE.md twins byte-identical, and do not create a missing twin unasked. Put lessons in the linked ledger, not in instruction files, because a divergent twin splits the rule.
+- Write no comments. When you touch a file, delete the comments in it. Keep a one-line comment only for a verified fact the code cannot show (an external contract, a vendor or platform quirk, or a required ordering), and name where you verified it in the PR body. Before deleting a comment that states required behaviour, enforce it with a test, type or lint rule in the same PR. Tool directives (lint and type suppressions with their reason, shebangs) are not comments. Reviewers flag every other comment, because a comment is not enforced behaviour.

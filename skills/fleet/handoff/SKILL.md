@@ -13,26 +13,12 @@ metadata:
   license: "MIT"
 ---
 
-Write a handoff document summarising the current conversation so a fresh agent can continue the work.
+Goal: leave a handoff a fresh agent can resume from, because this conversation will not be there.
 
-Save a uniquely named Markdown file in an existing, writable worktree scratch area. Before
-writing there, verify the file path is already ignored with `git check-ignore -- <relative-path>`.
-Use the session scratchpad if no worktree scratch location meets these conditions.
+Save a uniquely named Markdown file in an existing writable worktree scratch area that `git check-ignore -- <relative-path>` already ignores, or in the session scratchpad if none qualifies, so the file is not committed.
 
-Record the goal, verified state, remaining work, and the next action. Include the GitHub issue and
-PR URLs when applicable, plus the branch and commit if the next session needs them. Include a
-"Suggested skills" section naming the skills the next agent should load.
+Record the goal, verified state, remaining work and the next action. Include issue and PR URLs when they exist, the branch and commit when the next session needs them, and a Suggested skills section, so the successor does not rediscover them.
 
-Verify the file is readable and report its absolute path. For a dispatched Orca worker, finish
-with the dispatch's `worker_done` command and pass the path with `--report-path`. Use
-`--outcome failed` if the assignment is unfinished. In other sessions, give the path to the user.
+Verify the file is readable and report its absolute path. A dispatched Orca worker finishes with `worker_done --report-path <path>`, and `--outcome failed` when the assignment is unfinished, so the dispatch completes. Otherwise give the path to the user.
 
-For example, when work on issue #42 pauses in a worktree with no ignored scratch area, save
-`handoff-issue-42.md` in the session scratchpad and pass its absolute path with `--report-path`
-when sending `worker_done`.
-
-Do not duplicate content already captured in other artifacts (specs, plans, ADRs, issues, commits, diffs). Reference them by path or URL instead.
-
-Redact any sensitive information, such as API keys, passwords, or personally identifiable information.
-
-If the user passed arguments, treat them as a description of what the next session will focus on and tailor the doc accordingly.
+Do not copy a spec, plan, ADR, issue, commit or diff; point at it, so the copy does not go stale. Redact API keys, passwords and personal data, so the next agent does not receive them. Arguments the user passed are what the next session focuses on.

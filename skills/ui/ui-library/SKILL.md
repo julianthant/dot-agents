@@ -1,11 +1,10 @@
 ---
 name: ui-library
 description: >-
-  Use this skill when a frontend task needs a library rather than hand-rolled code: number
-  formatting, OTP inputs, charts, command menus, virtualization, drag and drop, toasts, state,
-  styling and more, picked from a curated list. Use it before adding a UI dependency. Not for
-  shadcn or registry components (ui-components).
+  Use this skill when a frontend task needs a library rather than hand-rolled code. Use it before
+  adding a UI dependency. Not for shadcn or registry components (ui-components).
 metadata:
+  method: "number formatting, OTP inputs, charts, command menus, virtualization, drag and drop, toasts, state, styling and more, picked from a curated list."
   source: "https://github.com/emilkowalski/skills"
   source_path: "skills/pick-ui-library"
   source_version: "4061b67b8d976a186aca118594f54b638c5f718a"

@@ -1,11 +1,11 @@
 ---
 name: ui-states
 description: >-
-  Use this skill when the user wants to work on every state of one component: loading, empty,
-  error, partial, disabled, success and the rest, each rendered with mock data on a throwaway page
-  with a switcher that is removed in one step afterwards. Use it for "show me all the states of X"
-  or "design the empty and error states". Not for worst-case data (ui-stress), design variants (ui-mock) or reviews (ui-critique).
+  Use this skill when the user wants to work on every state of one component. Use it for "show me
+  all the states of X" or "design the empty and error states". Not for worst-case data (ui-stress),
+  design variants (ui-mock) or reviews (ui-critique).
 metadata:
+  method: "loading, empty, error, partial, disabled, success and the rest, each rendered with mock data on a throwaway page with a switcher that is removed in one step afterwards."
   source: "https://github.com/jakubkrehel/skills"
   source_path: "skills/state-machine"
   source_version: "8b254eb75dadf3615a6abce87aed28e1b6e4d77c"

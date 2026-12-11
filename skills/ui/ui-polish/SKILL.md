@@ -1,12 +1,12 @@
 ---
 name: ui-polish
 description: >-
-  Use this skill when a working screen, feature or flow needs a final quality pass before it ships:
-  spacing, alignment, hierarchy, type, color, states, focus and copy made consistent with the
-  project's design system without changing its look. Use it for "polish this", "clean up the UI",
-  "fix the spacing" or any small visual fix; not for a new look (ui-dashboard, ui-direction),
-  making a screen bolder, quieter or simpler (ui-redesign) or a review (ui-critique, ui-review).
+  Use this skill when a working screen, feature or flow needs a final quality pass before it ships.
+  Use it for "polish this", "clean up the UI", "fix the spacing" or any small visual fix; not for a
+  new look (ui-dashboard, ui-direction), making a screen bolder, quieter or simpler (ui-redesign) or
+  a review (ui-critique, ui-review).
 metadata:
+  method: "spacing, alignment, hierarchy, type, color, states, focus and copy made consistent with the project's design system without changing its look."
   source: "https://github.com/pbakaus/impeccable"
   source_path: ".agents/skills/impeccable/reference/polish.md, .agents/skills/impeccable/reference/craft-floor.md, .agents/skills/impeccable/reference/operate.md"
   source_version: "b4bff1626c344067788c2679f048a20057c7cc5a"

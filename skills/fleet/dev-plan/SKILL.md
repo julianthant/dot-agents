@@ -8,20 +8,10 @@ description: >-
 
 # dev-plan
 
-Load each skill in order; stop when the request is met.
+Goal: approved, published tickets. Stop when the request is already met. Chain `brainstorm`, `grill`, `spec`, then `architect` only for hard work and only up to the agreed sketch, then `tickets`, so each skill settles the next decision. Implementation waits for the tickets.
 
-When the operator requests a planner, the orchestrator starts one with
-`fleet plan start --issue <n>`. The orchestrator also dispatches planners for red staging or
-production CI. Otherwise the orchestrator writes the tickets itself with the `tickets` skill.
-Both publish only with `fleet ticket`.
+When the operator asks for a planner, the orchestrator starts one with `fleet plan start --issue <n>`, and it does the same for red staging or production CI. Otherwise the orchestrator writes the tickets with the `tickets` skill. Both publish only with `fleet ticket`, so the milestone, card and blockers exist.
 
-Start Grok explorers as described in [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand) in the `dev-auto` skill.
+Start Grok explorers as described in [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so the goal is set before the brief.
 
-1. `brainstorm`
-2. `grill`
-3. `spec`
-4. Hard work only: `architect`, up to its agreed sketch; implementation waits for the tickets.
-5. `tickets`
-
-Before drafting tickets, give the operator a complete before-and-after of the proposed changes
-and get approval. Get approval of the ticket breakdown before publishing.
+Before drafting, show the operator the before-and-after and get approval. Get approval of the breakdown before publishing, so an unapproved ticket is not authorized work.

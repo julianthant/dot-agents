@@ -2,35 +2,12 @@
 
 ## Claude
 
-- Subagents use the agent types Claude Code lists; Codex model and role names do not apply here. `scout` (read-only lookups and one-command checks), `mechanic` (fully specified edits a command can judge) and `builder` (small changes inside an agreed design) carry their model and effort in `~/.claude/agents/`.
-- Delegate when it pays off: large independent searches, parallel work, and mechanical edits a command can judge. Do the work in this session when one grep or read can answer the lookup, and when you would re-check the result anyway.
-- Never fork a session into a subagent. A subagent's report is a claim: read the diff or re-run the command before relying on it.
-- Fleet roles. A coder's prompt loads the `worker` skill and a reviewer's loads the
-  `reviewer` skill:
-  - orchestrator = the dedicated session bound to the Run; it loads the `dev-auto` skill, answers
-    worker mail (questions, stuck workers, third FIX rulings, gates) and writes no code;
-  - planner = works with the operator through `dev-plan` and publishes approved issues titled
-    `feature / lane` with `fleet ticket`;
-  - routes: a ticket names a tier (`normal`, `hard` or `top`) and a kind (`backend` or `ui`),
-    with routes in `[tiers]` of the Fleet machine config (`~/.config/agentic-loop/config.toml`).
-    The same file's `[roles]` section configures planner, orchestrator and audit models;
-  - Opus routes on the julianhein.ais account run as `claude / claude-fable-5-2 / low` through the
-    machine config's `opus_as` (operator 2026-12-08);
-  - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review
-    checks that the whole Feature is complete (operator 2026-11-28);
-  - explorer, investigator and researcher = `grok / grok-4.7 / xhigh`, or
-    `cursor / grok-4.7-xhigh` when Grok has no room:
-    - exploring a large part of the codebase before a coder touches it: mapping dependencies, tracing a
-      feature end to end, summarizing a module. It reports `file:line` facts and edits nothing;
-    - log analysis and root cause: stack traces, server logs and failure paths across files. It names
-      the cause; the issue's coder writes the fix;
-    - live docs and API research, library comparisons and spec drafts before implementation;
-  - scouts = agent type `scout`, for single lookups and one-command checks inside a session.
-- The loop starts the review on a green head. Green task CI clears review for UI tickets.
-- Fleet applies the machine config's account limits. Message a worker only when it must act.
-- Context: the Claude worker hook uses the status line's session window to report used and
-  remaining context at a few points. At the handoff threshold it prompts the worker once to
-  finish its step, write a handoff file and run `fleet handoff --file <handoff-file>` to continue
-  on the same lease.
-- Goals: Claude, Codex and Grok worker prompts start with `/goal <goal line>`; the orchestrator's prompt has no goal. Cursor prompts start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
-- Reading: grep first, then Read only the needed range with `offset`/`limit`. Do not re-read an unchanged file already in context.
+- Subagents use the agent types Claude Code lists; Codex model and role names do not apply here. `scout` (read-only lookups and one-command checks), `mechanic` (fully specified edits a command can judge) and `builder` (small changes inside an agreed design) carry their model and effort in `~/.claude/agents/`, because those files are this tool's routes.
+- Delegate a large search, parallel work, or a mechanical edit a command can judge. Do the lookup here when one grep or read can answer it, or when you would re-check the result, because that subagent costs a round you spend again.
+- Never fork this session into a subagent. Treat its report as a claim and read the diff or re-run the command, because the report is not the diff.
+- A coder's prompt loads `worker` and a reviewer's loads `reviewer`. The orchestrator is the Run's session: it loads `dev-auto`, answers worker mail (questions, stuck workers, third FIX rulings, gates) and writes no code. The planner uses `dev-plan` with the operator and publishes `feature / lane` issues with `fleet ticket`. A ticket names a tier (`normal`, `hard` or `top`) and a kind (`backend` or `ui`); routes are `[tiers]` and role models are `[roles]` in `~/.config/agentic-loop/config.toml`, because the ticket does not name a model. Opus routes on the julianhein.ais account run as `claude / claude-fable-5-2 / low` through `opus_as` (operator 2026-12-08). When every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review checks the Feature (operator 2026-11-28), because per-ticket review does not see it together. Explorer, investigator and researcher are `grok / grok-4.7 / xhigh`, or `cursor / grok-4.7-xhigh` when Grok has no room: exploration reports `file:line` and edits nothing, log analysis names the cause and the coder writes the fix, and docs or API research happen before implementation. A `scout` is one lookup or one command inside the session.
+- `fleet review` refuses to start unless task CI is green, and a UI ticket has no reviewer because green task CI clears it.
+- Fleet applies the machine config's account limits. Message a worker only when it must act, because a message spends its context.
+- When `hooks/context-handoff.py` prompts, finish the step, write the handoff and run the `fleet handoff --file` command it names.
+- Claude, Codex and Grok worker prompts start with `/goal <goal line>`. The orchestrator prompt has no goal. A Cursor prompt starts with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met.", because that is how those agents keep a goal.
+- Grep first, then read the needed range with `offset` and `limit`. Do not re-read an unchanged file already in context.

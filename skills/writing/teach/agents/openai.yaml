@@ -1,0 +1,5 @@
+interface:
+  display_name: "Teach"
+  short_description: "Explain a change or subsystem so it lands"
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,5 @@
+interface:
+  display_name: "No prose"
+  short_description: "Replace enforceable agent rules with checks and prune the rest"
+policy:
+  allow_implicit_invocation: false

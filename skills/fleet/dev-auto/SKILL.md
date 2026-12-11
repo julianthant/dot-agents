@@ -28,6 +28,14 @@ The lease store is `roadmap/project.sqlite3` in the main checkout, plus one mach
 
 The loop starts a ready ticket (open, Todo, a milestone, no open blocker, no live lease, no over-ceiling file shared with a live ticket, a free route) on the first free route of its tier. It waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. No free route means wait. `fleet review` refuses a review until task CI is green, and it does not start one for a UI ticket. The loop tab owns the Run and forwards questions, escalations and failed final reports to "Needs a decision". Coders hand back with `fleet done`. Reviewers exit after `fleet verdict`. The picker prefers the account with the fewest live leases; a usage-limit restart holds that account for an hour, so do not start on a held account.
 
+## Two sessions
+
+The orchestrator runs as two sessions, because worker mail and operator requests compete for one context and mail arriving mid-request interrupts the operator's work.
+
+- The mail session is titled `orchestrator` and is the one registered for mail. It answers worker mail as this skill describes. It never messages the operator session. A decision only the operator makes goes as one entry in `.work/handoffs/operator-inbox.md` in the project's main checkout: UTC time, issue, a one-line question, two lines of context with the comment URL, a recommendation, and the forwarded message id. Then it parks the worker with `Waiting on: operator`.
+- The operator session is titled `operator`. It is not registered for mail, so Orca does not wake it for workers. It handles the operator's requests and reads the operator inbox only when idle, never in the middle of an operator request. It posts each answer as a `Ruling:` on the issue and removes the entry. The mail session answers the worker from that ruling on its next sweep.
+- Each session sweeps on its own cron. The operator session also confirms the mail session's terminal is alive, and restarts it from its brief if it is gone.
+
 ## Session
 
 Goal: register this tab and wait for mail, so decisions arrive here. Read a named handoff first. Check `/api/loop` and `/api/status` (no stale sources). If tracking has not reopened a dead loop tab within two minutes, tell the operator. Run `fleet handoff --register-orchestrator` once. Rename this terminal with `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title orchestrator`, so the wake can find it. Sweep, then wait for Orca to wake you. Do not poll in a sleep loop.

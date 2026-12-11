@@ -24,7 +24,7 @@ Pick the `Skills:` line from the ticket's shape. It carries only what this ticke
 | Ticket shape | Line |
 | --- | --- |
 | Behaviour through an existing seam | `none` |
-| Bug with an unknown cause | `diagnose` |
+| Bug with an unknown cause | `diagnose`; `Owned paths: none` |
 | A new seam or interface | `tdd`; on `hard`, add `architect` |
 | Move, split or deepening | `codebase-design` |
 | Shared code, schema, wire or stored shape | add `blast-radius` |
@@ -74,14 +74,13 @@ It prints `number` and `url`. It refuses, before any write, a body that does not
 
 Outcome: the end-to-end behaviour this ticket makes work, from the user's perspective, not a layer-by-layer implementation list.
 Stop when: the final coder round pushes the completed scope and hands it to the loop with `fleet done --pushed <sha>`. The loop lands the ticket.
-Owned paths: the repo-relative paths this worker may change.
-Always allowed (no question): lowering or removing a source-size ceiling entry to the measured size; one docs/guard-inventory.json row for a new architecture test; naming a new test file after the tracked module stem the layout guard requires; the doc entry that describes the changed behavior; import-only edits in files that import a moved name. List each in the PR body.
+Owned paths: <comma-separated repo-relative pathspecs, each optionally in backticks, or none>
 Branch: `task/<feature>/<lane>`
 Checks: the commands that prove the outcome.
 Milestone: <open milestone title>
 Parent: <owner/name#n, or none>
 Blocked by: <comma-separated owner/name#n or #n, or none>
-Do not touch: paths, systems and decisions outside this ticket. It never overrides the Always allowed line.
+Do not touch: paths, systems and decisions outside this ticket.
 Acceptance:
 - [ ] Criterion 1 (seam: <interface>)
 - [ ] <Required evidence> is posted on this issue.
@@ -92,5 +91,7 @@ Kind: backend | ui
 Gate: none | copy proof | live dry run | operator preview
 
 </issue-body-template>
+
+`Owned paths:` is a list `fleet done --pushed` checks. Each entry is a pathspec in git's glob form: a directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. Notes such as "(new)" or "only the table" go in the Outcome or Acceptance, because a note in the line turns it into prose and skips the check. Do not list the paths in the project's `fleet.toml` `[tickets] always_allowed`, because the check already allows them. A `diagnose` ticket writes `Owned paths: none`, because its cause and its files are unknown. A changed path outside the list and the always-allowed paths must be named in the coder's `pr-body.md` with the reason it had to change, or `fleet done` refuses, and the reviewer judges each reason.
 
 Use each label once, so readers have one governing value. `Gate:` names the proof or approval the coder must clear with `fleet ask` before `fleet done --pushed`. Outside owned paths, skip file paths and snippets, because they go stale. A prototype snippet that states a decision prose cannot (state machine, reducer, schema, type shape) may be inlined, marked as from the prototype, and trimmed to the decision.

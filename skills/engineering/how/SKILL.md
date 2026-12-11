@@ -1,7 +1,8 @@
 ---
 name: how
-description: "Use this skill when someone needs to understand how existing code works before changing it: a walkthrough of a module or subsystem, the runtime flow of a feature, onboarding onto unfamiliar code, or where new code should live and which layer or package owns it. Use it even when the need is buried in a ticket, such as adding a field to an export path nobody in the session knows yet. Not for why the code was built that way (use `why`) or for facts from outside documentation (use `research`)."
+description: "Use this skill when someone needs to understand how existing code works before changing it. Use it even when the need is buried in a ticket, such as adding a field to an export path nobody in the session knows yet. Not for why the code was built that way (use `why`) or for facts from outside documentation (use `research`)."
 metadata:
+  method: "a walkthrough of a module or subsystem, the runtime flow of a feature, onboarding onto unfamiliar code, or where new code should live and which layer or package owns it."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/how"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"

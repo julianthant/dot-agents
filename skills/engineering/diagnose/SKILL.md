@@ -1,7 +1,8 @@
 ---
 name: diagnose
-description: "Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known: build a tight reproduction loop, rank falsifiable hypotheses, instrument, then fix with a regression test. Use it for bug reports, red tests with an unclear cause, performance regressions and 'it worked yesterday' reports, even when nobody says 'debug'. Not for checking whether one stated claim such as 'this fixed it' is true (use `verify-claim`)."
+description: "Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known. Use it for bug reports, red tests with an unclear cause, performance regressions and 'it worked yesterday' reports, even when nobody says 'debug'. Not for checking whether one stated claim such as 'this fixed it' is true (use `verify-claim`)."
 metadata:
+  method: "build a tight reproduction loop, rank falsifiable hypotheses, instrument, then fix with a regression test."
   source: "https://github.com/mattpocock/skills"
   source_path: "skills/engineering/diagnosing-bugs"
   source_version: "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"
@@ -101,6 +102,8 @@ Each hypothesis must be **falsifiable**: state the prediction it makes.
 
 If you cannot state the prediction, the hypothesis is a vibe: discard or sharpen it.
 
+**After two fixes fail the same check, suspect what they shared.** Write down the one sentence both assumed. Find an observation that would come out differently if that sentence were false, and make it before any third fix. Look at how the failures are distributed, not only how large they are. See `principles` (attack the premise).
+
 **Show the ranked list to the user before testing.** They often have domain knowledge that re-ranks instantly ("we just deployed a change to #3"), or know hypotheses they've already ruled out. Cheap checkpoint, big time saver. Don't block on it; proceed with your ranking if the user is AFK.
 
 ## Phase 4: Instrument
@@ -115,7 +118,7 @@ Tool preference:
 
 **Tag every debug log** with a unique prefix, e.g. `[DEBUG-a4f2]`. Cleanup at the end becomes a single grep. Untagged logs survive; tagged logs die.
 
-**Perf branch.** For performance regressions, logs are usually wrong. Instead: establish a baseline measurement (timing harness, `performance.now()`, profiler, query plan), then bisect. Measure first, fix second.
+**Perf branch.** For performance regressions, logs are usually wrong. Instead: establish a baseline measurement (timing harness, `performance.now()`, profiler, query plan), then bisect. Measure first, fix second. To read a CPU profile, heap snapshot, trace or spindump, or to capture one from a live process, follow [forensics](references/forensics.md).
 
 ## Phase 5: Fix + regression test
 

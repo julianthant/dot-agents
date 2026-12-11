@@ -1,6 +1,7 @@
 ---
 name: fleet-setup
 description: Set up Fleet on this machine or account and prepare the current project. Use when the operator invokes fleet-setup.
+disable-model-invocation: true
 ---
 
 # Fleet setup

@@ -1,23 +1,21 @@
 ---
 name: ship-pr
 description: >-
-  Use this skill to take a written change from cleanup to a mergeable PR:
-  it chains deslop, review, done-check, pr and babysit, adding interrogate for hard work and fix-ci
-  when checks fail. Not for writing the change (cook) or for reviewing a diff on its own (review).
+  Use this skill to take a change written outside a Fleet ticket from cleanup to an open pull
+  request: it chains deslop, no-comments, review, done-check and pr, adding interrogate for hard
+  work. Not for writing the change (cook) or for reviewing a diff on its own (review).
 ---
 
 # ship-pr
 
-Load each skill in order; stop when the request is met. Follow [the PR rules](references/pr-rules.md)
-at every step. A ticket's coder runs steps 1-4, then merges into the feature branch; steps 5-6 and
-`fix-ci` belong to the feature's pull request.
+For a change made outside a Fleet ticket. Inside a ticket round the `worker` skill owns the round and the loop owns CI, review and landing, so this skill does not apply.
 
-1. `deslop`
-2. `review`; on a fleet ticket, the `reviewer` skill's verdict (none for `Reviewer: none`: a
-   green current SHA and the issue's gate clear it)
+Load each skill in order; stop when the request is met.
+
+1. `deslop`, then `no-comments`
+2. `review`
 3. Hard work only: `interrogate`
-4. `done-check`
+4. `done-check`, where the repository's instructions allow the checks to run
 5. `pr`
-6. `babysit`
 
-When checks fail at any step, load `fix-ci`, then continue from that step.
+After the pull request is open, watch its checks and land it the way the repository's instructions say. Never merge by hand where the repository lands through required checks.

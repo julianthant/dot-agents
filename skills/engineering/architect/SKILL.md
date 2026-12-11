@@ -1,12 +1,11 @@
 ---
 name: architect
 description: >-
-  Use this skill when hard or non-trivial work needs its shape settled before code: types,
-  signatures and module boundaries sketched as at least two competing designs, then implemented
-  against the chosen sketch and scrapped if the code keeps fighting it. Use it for "architect this",
-  "design this" or any change where jumping to code would lock in the wrong shape; not for
-  deep-module vocabulary or refactor planning alone (codebase-design).
+  Use this skill when hard or non-trivial work needs its shape settled before code. Use it for
+  "architect this", "design this" or any change where jumping to code would lock in the wrong shape;
+  not for deep-module vocabulary or refactor planning alone (codebase-design).
 metadata:
+  method: "types, signatures and module boundaries sketched as at least two competing designs, then implemented against the chosen sketch and scrapped if the code keeps fighting it."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/architect, plugins/pstack/skills/arena"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"
@@ -38,7 +37,7 @@ Skip Phase A only when the work is genuinely greenfield with no surrounding syst
 
 ## Phase B: Sketch
 
-Run the arena procedure in [references/arena.md](references/arena.md) with the design-sketch task and the Phase A grounding artifacts. Pass `references/runner-prompt.md` as each runner's prompt. Each candidate produces a design package shaped per `references/rationale-template.md`.
+Run the `arena` skill with the design-sketch task and the Phase A grounding artifacts. Pass `references/runner-prompt.md` as each runner's prompt. Each candidate produces a design package shaped per `references/rationale-template.md`.
 
 Design it twice. Require at least two structurally distinct candidates before synthesis, even when the first looks sufficient. Whole-shape alternatives, not point fixes inside one shape.
 
@@ -88,7 +87,7 @@ When you scrap:
 1. Re-run the **how** skill over what's been built.
 2. Redesign as if the new constraints had been day-one assumptions.
 3. Subtract before adding. The new sketch should be smaller than the old one before it grows.
-4. Return to Phase B and re-run the arena procedure.
+4. Return to Phase B and re-run the `arena` skill.
 
 ## Outputs
 

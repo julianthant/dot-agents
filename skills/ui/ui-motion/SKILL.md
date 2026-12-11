@@ -1,12 +1,11 @@
 ---
 name: ui-motion
 description: >-
-  Use this skill when UI motion is being added, judged or fixed: transitions, enter and exit
-  animations, hover and press feedback, easing and duration, or animations that feel off, janky or
-  excessive. Use it for "animate this", "review the animations", "make this feel smoother". Not for
-  static layout or styling (ui-polish), 3D scenes (ui-3d) or choosing an animation library
-  (ui-library).
+  Use this skill when UI motion is being added, judged or fixed. Use it for "animate this", "review
+  the animations", "make this feel smoother". Not for static layout or styling (ui-polish), 3D
+  scenes (ui-3d) or choosing an animation library (ui-library).
 metadata:
+  method: "transitions, enter and exit animations, hover and press feedback, easing and duration, or animations that feel off, janky or excessive."
   source: "https://github.com/emilkowalski/skills"
   source_path: "skills/emil-design-eng, skills/review-animations, skills/improve-animations"
   source_version: "4061b67b8d976a186aca118594f54b638c5f718a"

@@ -20,13 +20,11 @@ Goal: decide what the loop cannot, and steer with `fleet`, because the fleet run
 
 ## What is already running
 
-Tracking (`fleet serve`) is the only GitHub reader. It polls issues, cards, pull requests, heads and workflow runs, serves them, and is what `fleet install` keeps alive. It reopens `fleet loop` when the last check is over 2 minutes old, and it wakes you once per red staging or production run, so you do not poll GitHub yourself.
+Tracking is the only GitHub reader, so you do not poll GitHub yourself. The loop starts ready tickets, waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. Sessions own their lease rows and cards. Read state from `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page. The detail is in [what is already running](references/system.md); read it before your first decision in a session.
 
-The lease store is `roadmap/project.sqlite3` in the main checkout, plus one machine database for accounts and pending decisions. Each coder and reviewer has one row (issue, role, stage, commit, session, host, account, route, tier, restarts, timestamps). Only that session's `fleet lease update` moves the update time. Sessions set their card with `fleet track`. A finished role deletes the row; a handoff moves it, so you do not edit the row by hand.
+## Two sessions
 
-`fleet loop` checks every 60 seconds, or at once on **Check loop**. It reads tracking and the store and runs each action as a background job. Writes go through tracking or the store. Read `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page.
-
-The loop starts a ready ticket (open, Todo, a milestone, no open blocker, no live lease, no over-ceiling file shared with a live ticket, a free route) on the first free route of its tier. It waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. No free route means wait. `fleet review` refuses a review until task CI is green, and it does not start one for a UI ticket. The loop tab owns the Run and forwards questions, escalations and failed final reports to "Needs a decision". Coders hand back with `fleet done`. Reviewers exit after `fleet verdict`. The picker prefers the account with the fewest live leases; a usage-limit restart holds that account for an hour, so do not start on a held account.
+The orchestrator runs as two sessions: one titled `orchestrator` that is registered for mail and answers workers, and one titled `operator` that handles the operator's requests. Read [two sessions](references/two-sessions.md) at session start to know which one you are and how the two pass decisions.
 
 ## Session
 
@@ -37,7 +35,7 @@ Sweep at start and on every wake. The title must be `orchestrator`. Read mail wi
 Reply with `orca orchestration reply --id <forwarded message id> --body <text>`. The loop relays it and removes the item. Say on the issue what you decided and why, so the next session can read it. Answer only what the item asks.
 
 - A worker question: answer when you would recommend it. Ask the operator only for sign-in, a live run on real data, a release or a scope change.
-- After three red task CI rounds or three FIX rounds on this tier, the loop stops restarting that count. Inspect, then rule, narrow or split, and post `Ruling:`. The CI hold clears only when line two is `Resets: CI count`. The FIX hold clears only when line two is `Resets: FIX count`, and only when you mean to restart that count, because the loop matches those lines.
+- After three red task CI rounds or three FIX rounds on this tier, the loop stops restarting that count. Inspect. Before ruling, write down the premise the failed rounds shared and test it directly, per `principles` (attack the premise), so the next round does not repeat it. Then rule, narrow or split, and post `Ruling:`. The CI hold clears only when line two is `Resets: CI count`. The FIX hold clears only when line two is `Resets: FIX count`, and only when you mean to restart that count, because the loop matches those lines.
 - After two failed heads that followed a hard-tier diagnosis, post a `Ruling:` with the direction, or split or narrow. Do not use `Resets: FIX count` on that ruling.
 - For an escalation or a failed final report, read the report and any handoff, and check tracking for a recorded outcome or verdict before you retry. Clear a remaining blocker, then restart or reroute if a new session is required.
 - For a blocked round, read the reason and the progress. Resolve it, rule, or take it to the operator.
@@ -56,37 +54,22 @@ Run these from the project checkout. Use each command's receipt. If a start prin
 - Leave `fleet close-spawned <n>` to the coder.
 - **Check loop** on the roadmap page forces a check.
 
-A card with no lease that is already eligible in Todo belongs to the loop. Any other open card with no lease is repaired so the loop can start it, not so you can. Exclude hand starts and competing edits from before the settlement check until the last write is confirmed. `fleet start` ignores Status and holds while the loop is paused, so keep the card ineligible until that write. If Status is Todo, pause the loop and confirm the replacement is paused and the previous dispatcher has stopped, or keep an intentional hold until Status is not Todo, because a blocker can close or a busy path can clear during the repair. An empty loop report is only the last check. Under that exclusive access, confirm every earlier card write and start has settled. Each Orca start request must have been refused with no worker, or its worker stopped and terminal released. Re-read the card and leases. An unknown outcome or a lease means write nothing.
-
-Write with `POST /api/cards?repo=<owner/name>&number=<n>`. On a Todo card, send `{"field": "status", "value": null}` and confirm it before lifting the hold. With Status not Todo, send `{"field": "agent", "value": null}` unless Agent begins `claim ` (keep a claim so the loop replays it). Send `{"field": "stage", "value": null}` only when Stage is stale or its hold is resolved. Leave other holds. Send `{"field": "status", "value": "Todo"}` last. Confirm the outcome before releasing access and resuming a paused loop, so the loop starts the ticket. If the reply is lost, keep exclusive access and re-read Status, Agent and leases. Todo, a new claim or a lease means the repair is over. If Status is still out of Todo, retry only after the previous write settles and a fresh read confirms no lease or new claim, the card is still open and in the expected repair state, and the required pause or hold still prevents loop starts. Maintain exclusive access through that retry. Closed-ticket leases are the loop's to clear.
+A card with no lease that is already eligible in Todo belongs to the loop. To repair any other open card with no lease, follow [card repair](references/card-repair.md) exactly, because a second writer or a lost reply can start two coders.
 
 Work outside a planned feature becomes a ticket, so it has a lease. Fold a small follow-up into an open related ticket and note it there, so the added scope has a record. If the operator named a model and the loop already started the ticket, `fleet reroute <n> --route <agent/model/effort>`.
 
-## Tickets and planners
+## Read when the event happens
 
-Write the body with the `tickets` skill (`Tier:` and `Kind:`, never a model) and publish with `fleet ticket --project <repo> --body-file <file>`. It sets type, milestone, parent, card and blockers. It refuses a missing, empty or repeated required line, or an unknown milestone, before it writes (`fleet/github/tickets.py`). On a partial failure, rerun the printed command with `--issue <n>`, so you do not create a second issue.
-
-`fleet plan start --issue <n>` only when the operator asks, or for red CI below. The planner runs `dev-plan` and publishes with `fleet ticket`.
-
-Clear Strays. An open issue with complete ticket lines is admitted with `fleet ticket --project <repo> --body-file <file> --issue <n>`, the file being `# <issue title>` plus the body. Close any other stray into the ticket that covers it, and name that ticket in a comment.
+- Writing a ticket, starting a planner or clearing a stray: [tickets and planners](references/tickets-and-planners.md).
+- A red staging or production run, or a wake about the full suite: [red CI](references/red-ci.md).
+- A codebase audit: [audit](references/audit.md). A ticket check: [ticket check](references/ticket-check.md).
+- Review findings: run `fleet findings start` once a week, and at once when a ticket reaches the decision list for its third FIX round. The session is read-only: it groups the FIX blockers of the last week into classes and reports the check that would have caught each. Propose a guard or test ticket for each class it reports, through the `tickets` skill. `fleet findings list --since <days>` prints the tagged blockers.
 
 ## Launching Grok by hand
 
-Start hand-launched explorers, investigators, auditors and researchers with `/goal` first. Never use `orca orchestration worker-start` for Grok, because it does not set the goal. Leave Fleet-started sessions to Fleet.
-
-`orca agent launch --agent grok --model grok-4.7 --effort xhigh --surface terminal --worktree <selector> --prompt "/goal <one goal line>"`
-
-Confirm the goal is set before sending the full brief with `orca terminal send --terminal <handle> --text "<brief>" --enter`. Expect no dispatch, `worker_done` or mail. Read the terminal, or the issue comment the brief names. When Grok has no room, use `cursor / grok-4.7-xhigh` and start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
-
-## Red CI
-
-You own release-branch CI. Tracking wakes you once per red run and lists the branch until a green run. Read failed jobs from `/api/runs?repo=…`, group by cause, and find or create one issue per cause. `fleet plan start --issue <n>` when the cause is not already one ticket; otherwise the loop starts it. Link the run in a comment on each issue, so the same failed run is traceable across its causes. Rerunning the same run does not wake you again.
-
-Leave newly red WSL full-suite Bugs to the loop. One wake means the loop filed nothing: the run or host was down, too many files went red, the daily cap was hit, or one SHA disagreed with itself. Read the wake reason, find the shared cause and create or point to one ticket for it. A down host goes to the operator. Do not file per-file tickets by hand.
+Start a hand-launched Grok session with `/goal` first, never with `orca orchestration worker-start`, because that does not set the goal. The command and the rest are in [launching Grok](references/grok-launch.md).
 
 ## Other
-
-Codebase audit: [references/audit.md](references/audit.md). Ticket check: [references/ticket-check.md](references/ticket-check.md).
 
 A ruling you would give again is a rule. Put it in the project's AGENTS.md through a ticket, never in memory, so the next worker does not ask it.
 

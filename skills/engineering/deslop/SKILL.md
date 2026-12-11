@@ -1,7 +1,8 @@
 ---
 name: deslop
-description: "Use this skill when a branch or diff needs AI slop removed before review or commit: needless or out-of-style comments, abnormal defensive checks and try/catch, casts that dodge types, deep nesting and code that does not match the surrounding file, with behaviour unchanged. Use it for 'clean this up', 'deslop', 'remove the comments', or a final tidy pass on agent-written code. Not for judging whether a change meets its spec or the repo's standards (use `review`)."
+description: "Use this skill when a branch or diff needs AI slop removed before review or commit. Use it for 'clean this up', 'deslop', 'remove the comments', or a final tidy pass on agent-written code. Not for judging whether a change meets its spec or the repo's standards (use `review`)."
 metadata:
+  method: "needless or out-of-style comments, abnormal defensive checks and try/catch, casts that dodge types, deep nesting and code that does not match the surrounding file, with behaviour unchanged."
   source: "https://github.com/kdoroszewicz/cursor-plugins-claude"
   source_path: "cursor-team-kit/skills/deslop"
   source_version: "37e5b44be6861c9228c718145cbfcda98cae8e8c"

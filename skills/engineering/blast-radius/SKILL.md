@@ -1,7 +1,8 @@
 ---
 name: blast-radius
-description: "Use this skill when the question is what a change could break somewhere else: callers, consumers, wire formats, database columns, flags, timing or library behaviour beyond the diff, with the one fact its safety rests on proven by running real code. Use it before merging a change to shared code or a schema, for 'what could this break', or when a brief asserts something about existing code that a design will depend on. Not for reviewing the diff against its spec (use `review`) or a multi-reviewer attack (use `interrogate`)."
+description: "Use this skill when the question is what a change could break somewhere else. Use it before merging a change to shared code or a schema, for 'what could this break', or when a brief asserts something about existing code that a design will depend on. Not for reviewing the diff against its spec (use `review`) or a multi-reviewer attack (use `interrogate`)."
 metadata:
+  method: "callers, consumers, wire formats, database columns, flags, timing or library behaviour beyond the diff, with the one fact its safety rests on proven by running real code."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/blast-radius"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"
@@ -40,7 +41,7 @@ Step 4 is usually one small script that imports the same library the app ships a
 3. Look where grep stops. Read the source of the library you call, and check its pinned version and any local patch. Work out when things run: microtasks, unmount and teardown, Solid versus React. Follow what a symbol search misses: the JSON an API returns, a DB column, a wire format, another language reading the same bytes, a feature flag, code three hops downstream.
 4. Be honest about each risk. Give it a real chance of happening and a real cost if it does. Keep the risks you confirmed. List the ones you checked and cleared separately. Same rules as `why`. Cite a real `file:line`, a search that finds nothing is still an answer, and never make up a caller or an API.
 5. Prove the one fact. Write a script or test that runs the real code, run it, and paste what happened.
-6. For a big or wide change, ask more than one model the same question and merge the answers (the arena procedure in the `architect` skill). Different models catch different real bugs.
+6. For a big or wide change, ask more than one model the same question and merge the answers (the `arena` skill). Different models catch different real bugs.
 
 ## What to hand back
 

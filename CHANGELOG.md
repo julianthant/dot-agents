@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- `dev-auto` says when to run `fleet findings start` and what to do with its report.
+- Ten more exposed skills (nine `ui-*` skills and `architect`) carry the shorter description with
+  `metadata.method`. `tdd` says that in a ticket round the seams are the ones the ticket names.
+- A ticket's `Skills:` line is picked by ticket shape in `tickets`, may be `none`, and never names a
+  role skill. `expose --check` validates a line. `worker` and `reviewer` read the line accordingly.
+- `dev-auto`, `why` and `brainstorm` keep what every use needs; rare procedures move to references.
+- `fix-ci`, `babysit` and six unused playwright reference skills move to `deprecated` and are
+  typed-only. `cook`, `fleet-setup`, `find-skills`, `update` and `feedback` are typed-only.
+- Exposed skills carry a shorter description; how each works moved to `metadata.method`, which
+  `expose` prints. `ship-pr` applies outside Fleet tickets only and drops its stale PR rules.
+- `cook` is a router over playbooks (bug fix, feature, refactor, perf, investigation, prototype,
+  large change, unattended, pickup), each ending in what the reply must contain.
+- New skills adapted from pstack: `principles`, `arena`, `swarm`, `no-comments`, `typescript`,
+  `decision-log`, `hillclimb`, `create-formal-verification-skill`,
+  `maintain-formal-verification-skill`, `sharpen`, `reframe`, `teach`, `recall`, `no-prose`.
+- `arena` leaves `architect`; `interrogate` proves a finding with a run before it can be acted on.
+- `diagnose` gains the shared-premise check and a forensics reference; the blind-run procedure,
+  `status-report` and the learn procedure gain smaller additions.
+
 ## 0.1.0 - 2026-12-05
 
 - Skills sit in buckets: `skills/<bucket>/<name>/`.

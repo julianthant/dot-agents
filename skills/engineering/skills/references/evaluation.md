@@ -56,4 +56,13 @@ with no mention of evaluation, judging, rubrics or other candidates; never ask c
 skills they applied. A judge from a different model family scores outputs by sanitized label in one
 pass. Grade whether the skill chain was followed from the files each candidate actually opened in its
 own transcript, not from its claims; then read every output yourself and reconcile with the judge.
+
+Before running, freeze the variants, tasks, checks, exclusion rule and promote threshold. Pair the variant
+with an unmodified control on the same task and model. Add a negative-control task when the edit could
+over-trigger or bloat unrelated work, and for a multi-part edit run a leave-one-out arm so dead clauses do
+not ride along. Pilot the baseline once to rule out a ceiling or floor. Grade with deterministic checks
+first and use the judge only for what they cannot decide. Run at least two trials per cell when variance
+could flip the verdict, and call a gap inside the spread inconclusive. For pairwise judging, swap the
+order across two passes and count a flip as a tie; check whether winners are simply longer. When a run
+drops out or ignores its variant, report totals over all assigned runs before any filtered slice.
 Adapted from pstack's eval playbook (MIT, see `THIRD_PARTY_NOTICES.md`).

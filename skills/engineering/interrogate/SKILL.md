@@ -1,7 +1,8 @@
 ---
 name: interrogate
-description: "Use this skill when a hard, risky or contested change needs an adversarial review: several independent reviewers, ideally on different models, attack the diff from separate angles and you sort their findings into act on, consider, noted and dismissed. Use it for 'interrogate', 'stress test this', 'tear this apart', 'find blind spots', or a hard lane before push. Not for the routine spec-and-standards review (use `review`) or for tracing what a change breaks outside the diff (use `blast-radius`)."
+description: "Use this skill when a hard, risky or contested change needs an adversarial review. Use it for 'interrogate', 'stress test this', 'tear this apart', 'find blind spots', or a hard lane before push. Not for the routine spec-and-standards review (use `review`) or for tracing what a change breaks outside the diff (use `blast-radius`)."
 metadata:
+  method: "several independent reviewers, ideally on different models, attack the diff from separate angles and you sort their findings into act on, consider, noted and dismissed."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/interrogate"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"

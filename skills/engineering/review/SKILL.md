@@ -1,7 +1,8 @@
 ---
 name: review
-description: "Use this skill when a change needs reviewing: a branch, PR, commit range or work in progress checked against the issue or spec it came from and against the repo's documented coding standards, reported as two separate findings lists. Use it for 'review this', 'review since main', or a ticket's review step before merge. Not for an adversarial multi-reviewer attack on hard or contested work (use `interrogate`), what the change could break outside the diff (use `blast-radius`), or stripping slop (use `deslop`)."
+description: "Use this skill when a change needs reviewing. Use it for 'review this', 'review since main', or a ticket's review step before merge. Not for an adversarial multi-reviewer attack on hard or contested work (use `interrogate`), what the change could break outside the diff (use `blast-radius`), or stripping slop (use `deslop`)."
 metadata:
+  method: "a branch, PR, commit range or work in progress checked against the issue or spec it came from and against the repo's documented coding standards, reported as two separate findings lists."
   source: "https://github.com/mattpocock/skills"
   source_path: "skills/engineering/code-review"
   source_version: "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"

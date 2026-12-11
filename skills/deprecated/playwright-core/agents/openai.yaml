@@ -1,0 +1,4 @@
+interface:
+  display_name: "playwright-core"
+policy:
+  allow_implicit_invocation: false

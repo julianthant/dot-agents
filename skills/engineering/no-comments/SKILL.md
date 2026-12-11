@@ -1,7 +1,8 @@
 ---
 name: no-comments
-description: "Use this skill when a diff or set of files must be cleared of comments before review: an independent reviewer hunts every comment and suppression, you fix what the comments were excusing, and constraints a comment claimed are encoded as a type, test or lint before the comment goes. Use it for 'strip the comments', 'no comments', or the pre-review step of a ticket in a repository with a no-comments rule. Not for the wider slop pass on code (use `deslop`)."
+description: "Use this skill when a diff or set of files must be cleared of comments before review. Use it for 'strip the comments', 'no comments', or the pre-review step of a ticket in a repository with a no-comments rule. Not for the wider slop pass on code (use `deslop`)."
 metadata:
+  method: "an independent reviewer hunts every comment and suppression, you fix what the comments were excusing, and constraints a comment claimed are encoded as a type, test or lint before the comment goes."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/no-comments, pstack/agents/comment-sicko.md"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

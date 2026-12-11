@@ -1,7 +1,8 @@
 ---
 name: arena
-description: "Use this skill when one attempt at a non-trivial artifact would lock in the wrong shape: run several candidates on the same brief in parallel, have an outside judge score them against a rubric, pick a base, graft the best parts of the others into it and verify the result. Use it for 'arena this', a second opinion on a design, or an implementation with several valid shapes. Not for covering independent slices (use `swarm`) or attacking a finished diff (use `interrogate`)."
+description: "Use this skill when one attempt at a non-trivial artifact would lock in the wrong shape. Use it for 'arena this', a second opinion on a design, or an implementation with several valid shapes. Not for covering independent slices (use `swarm`) or attacking a finished diff (use `interrogate`)."
 metadata:
+  method: "run several candidates on the same brief in parallel, have an outside judge score them against a rubric, pick a base, graft the best parts of the others into it and verify the result."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/arena"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

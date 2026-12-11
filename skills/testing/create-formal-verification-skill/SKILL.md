@@ -1,7 +1,8 @@
 ---
 name: create-formal-verification-skill
-description: "Use this skill when a promise the code makes must hold in every case, not only the cases tests reach: a race, a retry or delivery guarantee, a state machine, a parser or an invariant. It picks the strongest target in the repo, verifies one property with a model checker, prover or code-level verifier, shows the check can fail, and leaves a project-local skill the next agent runs on any change to that code. Use it for 'model-check this race' or 'prove this invariant'. Not for driving the app to prove behaviour (use `create-verification-skill`)."
+description: "Use this skill when a promise the code makes must hold in every case, not only the cases tests reach. Use it for 'model-check this race' or 'prove this invariant'. Not for driving the app to prove behaviour (use `create-verification-skill`)."
 metadata:
+  method: "a race, a retry or delivery guarantee, a state machine, a parser or an invariant. It picks the strongest target in the repo, verifies one property with a model checker, prover or code-level verifier, shows the check can fail, and leaves a project-local skill the next agent runs on any change to that code."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/create-formal-verification-skill"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

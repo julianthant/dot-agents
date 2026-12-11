@@ -1,7 +1,8 @@
 ---
 name: hillclimb
-description: "Use this skill when one measurable thing must improve toward a target over many attempts: startup time, bundle size, a latency percentile, a pass rate. Freeze a harness that reproduces the complaint, then loop one hypothesis, one change, one measurement, keep or revert, with a stop rule that pairs the target with a floor on attempts. Use it for 'hillclimb this', 'get X under Y' or a sustained performance push. Not for a one-off slow path (use `diagnose`) or vetting a single number (use `benchmark-check`)."
+description: "Use this skill when one measurable thing must improve toward a target over many attempts. Use it for 'hillclimb this', 'get X under Y' or a sustained performance push. Not for a one-off slow path (use `diagnose`) or vetting a single number (use `benchmark-check`)."
 metadata:
+  method: "startup time, bundle size, a latency percentile, a pass rate. Freeze a harness that reproduces the complaint, then loop one hypothesis, one change, one measurement, keep or revert, with a stop rule that pairs the target with a floor on attempts."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/poteto-mode/playbooks/hillclimb.md"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

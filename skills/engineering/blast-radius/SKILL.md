@@ -1,7 +1,8 @@
 ---
 name: blast-radius
-description: "Use this skill when the question is what a change could break somewhere else: callers, consumers, wire formats, database columns, flags, timing or library behaviour beyond the diff, with the one fact its safety rests on proven by running real code. Use it before merging a change to shared code or a schema, for 'what could this break', or when a brief asserts something about existing code that a design will depend on. Not for reviewing the diff against its spec (use `review`) or a multi-reviewer attack (use `interrogate`)."
+description: "Use this skill when the question is what a change could break somewhere else. Use it before merging a change to shared code or a schema, for 'what could this break', or when a brief asserts something about existing code that a design will depend on. Not for reviewing the diff against its spec (use `review`) or a multi-reviewer attack (use `interrogate`)."
 metadata:
+  method: "callers, consumers, wire formats, database columns, flags, timing or library behaviour beyond the diff, with the one fact its safety rests on proven by running real code."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/blast-radius"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"

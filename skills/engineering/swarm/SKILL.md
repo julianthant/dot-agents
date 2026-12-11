@@ -1,7 +1,8 @@
 ---
 name: swarm
-description: "Use this skill when independent slices need the same check or task at once, or several workers should race one brief: fan out helpers inside this session, wait for all of them, and return one PASS, ISSUES or BLOCKED report instead of raw dumps. Use it for 'swarm this', checking every package against one script, or parallel verification of a commit. Not for merging several attempts into one best artifact (use `arena`) or for work in separate Orca workers and worktrees (use `orchestration`)."
+description: "Use this skill when independent slices need the same check or task at once, or several workers should race one brief. Use it for 'swarm this', checking every package against one script, or parallel verification of a commit. Not for merging several attempts into one best artifact (use `arena`) or for work in separate Orca workers and worktrees (use `orchestration`)."
 metadata:
+  method: "fan out helpers inside this session, wait for all of them, and return one PASS, ISSUES or BLOCKED report instead of raw dumps."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/swarm"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

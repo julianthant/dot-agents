@@ -1,7 +1,8 @@
 ---
 name: maintain-formal-verification-skill
-description: "Use this skill when code covered by a formal verification changed without rechecking it: after merges, refactors or edits that skipped the project's verify skill. It finds the commits that touched verified code, updates the model, harness or properties to describe the code as it is now, reruns, and says whether each failure is drift in the verification or a bug in the code. Use it for 'is the model still true to the code'. Not for creating the first verification (use `create-formal-verification-skill`)."
+description: "Use this skill when code covered by a formal verification changed without rechecking it. Use it for 'is the model still true to the code'. Not for creating the first verification (use `create-formal-verification-skill`)."
 metadata:
+  method: "after merges, refactors or edits that skipped the project's verify skill. It finds the commits that touched verified code, updates the model, harness or properties to describe the code as it is now, reruns, and says whether each failure is drift in the verification or a bug in the code."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/maintain-formal-verification-skill"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

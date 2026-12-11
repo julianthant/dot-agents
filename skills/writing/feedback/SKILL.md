@@ -1,6 +1,7 @@
 ---
 name: feedback
 description: Collect the operator's feedback as it arrives in short bursts and hold all action until the operator says to act, then apply it as one batch. Use when the operator says more feedback is coming, sends it in pieces, or asks to hold changes until they say go.
+disable-model-invocation: true
 ---
 
 # Feedback

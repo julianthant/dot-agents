@@ -1,6 +1,9 @@
 ---
 name: docs
-description: Write and simplify technical documentation and agent instructions — tutorials, how-tos, reference, explanations, READMEs, RFCs, PR and commit text — reconcile duplicate or stale guidance, and keep AGENTS.md and CLAUDE.md identical. Use for /docs, writing or rewriting technical docs, documentation refactoring, or requests to reduce agent context. Not for Word/PDF artifacts or changing product requirements.
+description: "Use this skill when technical documentation or agent instructions are written or simplified. Use it for /docs, documentation refactoring, or requests to reduce agent context. Not for Word or PDF artifacts or changing product requirements."
+metadata:
+  method: "tutorials, how-tos, reference, explanations, READMEs, RFCs, PR and commit text. It also reconciles duplicate or stale guidance and keeps AGENTS.md and CLAUDE.md identical."
+  exposed: "true"
 ---
 
 # Docs

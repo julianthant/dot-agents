@@ -5,6 +5,7 @@ description: >-
   investigation, prototype or long unattended change from start to a verified, mergeable result: it
   matches the task to a playbook and loads the skills each step needs. Not for planning only
   (dev-plan), interface work (ui) or finishing a change that is already written (ship-pr).
+disable-model-invocation: true
 metadata:
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/poteto-mode"

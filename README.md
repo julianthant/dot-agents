@@ -30,35 +30,33 @@ Design, build, debug, review and ship code.
 
 - [analyze](skills/engineering/analyze/SKILL.md) — Answer questions from datasets, tables or query results by checking data quality, computing metrics and assessing trends, comparisons or statistical claims.
 - [architect](skills/engineering/architect/SKILL.md) — Use this skill when hard or non-trivial work needs its shape settled before code: types, signatures and module boundaries sketched as at least two competing designs, then implemented against the chosen sketch and scrapped if the code keeps fighting it.
-- [arena](skills/engineering/arena/SKILL.md) — Use this skill when one attempt at a non-trivial artifact would lock in the wrong shape: run several candidates on the same brief in parallel, have an outside judge score them against a rubric, pick a base, graft the best parts of the others into it and verify the result.
-- [babysit](skills/engineering/babysit/SKILL.md) — Use this skill when an open PR needs shepherding to mergeable without re-prompting: resolve merge conflicts, fix failing checks, act on review and bot comments, and loop until it is green and clean or a design choice needs the user.
-- [blast-radius](skills/engineering/blast-radius/SKILL.md) — Use this skill when the question is what a change could break somewhere else: callers, consumers, wire formats, database columns, flags, timing or library behaviour beyond the diff, with the one fact its safety rests on proven by running real code.
+- [arena](skills/engineering/arena/SKILL.md) — Use this skill when one attempt at a non-trivial artifact would lock in the wrong shape.
+- [blast-radius](skills/engineering/blast-radius/SKILL.md) — Use this skill when the question is what a change could break somewhere else.
 - [brainstorm](skills/engineering/brainstorm/SKILL.md) — Use this skill when the user wants to build, add or change something and what they want, or why, is not settled yet: a new feature, component, behaviour or project, in software or out of it.
 - [codebase-design](skills/engineering/codebase-design/SKILL.md) — Use this skill when the shape of existing modules is the problem: before a refactor, when one change keeps touching many files, when code is hard to test, or when deciding where a seam or interface belongs, using the deep-module vocabulary of module, interface, depth, seam and adapter.
 - [cook](skills/engineering/cook/SKILL.md) — Use this skill when the user types /cook to take a bug, feature, refactor, performance problem, investigation, prototype or long unattended change from start to a verified, mergeable result: it matches the task to a playbook and loads the skills each step needs.
 - [correct](skills/engineering/correct/SKILL.md) — Use this skill when agents keep making the same mistake in a repo: the operator has corrected the same thing twice, a rule keeps being saved that nothing enforces, or review keeps catching one pattern.
-- [deslop](skills/engineering/deslop/SKILL.md) — Use this skill when a branch or diff needs AI slop removed before review or commit: needless or out-of-style comments, abnormal defensive checks and try/catch, casts that dodge types, deep nesting and code that does not match the surrounding file, with behaviour unchanged.
-- [diagnose](skills/engineering/diagnose/SKILL.md) — Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known: build a tight reproduction loop, rank falsifiable hypotheses, instrument, then fix with a regression test.
+- [deslop](skills/engineering/deslop/SKILL.md) — Use this skill when a branch or diff needs AI slop removed before review or commit.
+- [diagnose](skills/engineering/diagnose/SKILL.md) — Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known.
 - [discuss](skills/engineering/discuss/SKILL.md) — Think through an idea, tension, design, or unclear request collaboratively without turning it into a plan or taking action.
 - [domain-modeling](skills/engineering/domain-modeling/SKILL.md) — Use this skill when a project's language or hard-to-reverse decisions need writing down: a term is causing confusion, one word means two things, a GLOSSARY.md needs creating or sharpening, or a decision needs an ADR.
 - [find-skills](skills/engineering/find-skills/SKILL.md) — Use this skill when the user explicitly searches for an installable skill ("find a skill", "is there a skill", "install a skill from skills.sh").
-- [fix-ci](skills/engineering/fix-ci/SKILL.md) — Use this skill when CI or PR checks are failing and need to go green: find the failing jobs, read the logs down to the first real error, apply the smallest safe fix, push and repeat.
 - [grill](skills/engineering/grill/SKILL.md) — Use this skill when the user wants a plan, decision, design or idea stress-tested, says "grill me", or a plan still has open decisions to settle before anything is written up: it asks rounds of numbered questions, each with a recommended answer, until nothing is left assumed.
-- [how](skills/engineering/how/SKILL.md) — Use this skill when someone needs to understand how existing code works before changing it: a walkthrough of a module or subsystem, the runtime flow of a feature, onboarding onto unfamiliar code, or where new code should live and which layer or package owns it.
-- [interrogate](skills/engineering/interrogate/SKILL.md) — Use this skill when a hard, risky or contested change needs an adversarial review: several independent reviewers, ideally on different models, attack the diff from separate angles and you sort their findings into act on, consider, noted and dismissed.
-- [no-comments](skills/engineering/no-comments/SKILL.md) — Use this skill when a diff or set of files must be cleared of comments before review: an independent reviewer hunts every comment and suppression, you fix what the comments were excusing, and constraints a comment claimed are encoded as a type, test or lint before the comment goes.
+- [how](skills/engineering/how/SKILL.md) — Use this skill when someone needs to understand how existing code works before changing it.
+- [interrogate](skills/engineering/interrogate/SKILL.md) — Use this skill when a hard, risky or contested change needs an adversarial review.
+- [no-comments](skills/engineering/no-comments/SKILL.md) — Use this skill when a diff or set of files must be cleared of comments before review.
 - [pr](skills/engineering/pr/SKILL.md) — Use this skill when a pull request is being opened or its description written: a summary as a diagram or diff sketch, before-and-after evidence, and merge danger as a one-way or two-way door with its blast radius.
 - [principles](skills/engineering/principles/SKILL.md) — Use this skill when multi-step engineering work starts, or when the operator steers with a principle name: laziness protocol, foundational thinking, redesign from first principles, attack the premise, subtract before you add, minimize reader load, outcome-oriented execution, experience first, exhaust the design space, build the lever, model the domain, boundary discipline, type system discipline, make operations idempotent, migrate callers then delete legacy APIs, separate before serializing shared state, prove it works, fix root causes, sequence verifiable units, test behavior not implementation, explain the number, guard the context window, never block on the human, encode lessons in structure.
-- [research](skills/engineering/research/SKILL.md) — Use this skill when the answer lives outside the codebase: how a library, API, CLI, standard or hosted service actually behaves, what changed between versions, or how tools compare, answered from official docs, specs and source code and saved as a cited note.
-- [review](skills/engineering/review/SKILL.md) — Use this skill when a change needs reviewing: a branch, PR, commit range or work in progress checked against the issue or spec it came from and against the repo's documented coding standards, reported as two separate findings lists.
-- [ship-pr](skills/engineering/ship-pr/SKILL.md) — Use this skill to take a written change from cleanup to a mergeable PR: it chains deslop, review, done-check, pr and babysit, adding interrogate for hard work and fix-ci when checks fail.
+- [research](skills/engineering/research/SKILL.md) — Use this skill when the answer lives outside the codebase.
+- [review](skills/engineering/review/SKILL.md) — Use this skill when a change needs reviewing.
+- [ship-pr](skills/engineering/ship-pr/SKILL.md) — Use this skill to take a change written outside a Fleet ticket from cleanup to an open pull request: it chains deslop, no-comments, review, done-check and pr, adding interrogate for hard work.
 - [skills](skills/engineering/skills/SKILL.md) — Audit, improve, evaluate, link or manage personal skills and skill-backed plugins kept once in ~/.agents for every agent.
 - [spec](skills/engineering/spec/SKILL.md) — Use this skill when a feature has been discussed or grilled enough and the user wants it written down as a spec: problem, solution, user stories, implementation and testing decisions, out of scope.
-- [swarm](skills/engineering/swarm/SKILL.md) — Use this skill when independent slices need the same check or task at once, or several workers should race one brief: fan out helpers inside this session, wait for all of them, and return one PASS, ISSUES or BLOCKED report instead of raw dumps.
-- [typescript](skills/engineering/typescript/SKILL.md) — Use this skill when reading, writing or reviewing TypeScript (.ts or .tsx): discriminated unions over optional-field bags, branded primitives, types built so the illegal value cannot be constructed, schema-derived types, no unchecked casts, guards that verify their claim, and compiler-checked exhaustiveness, with a code example for each rule.
+- [swarm](skills/engineering/swarm/SKILL.md) — Use this skill when independent slices need the same check or task at once, or several workers should race one brief.
+- [typescript](skills/engineering/typescript/SKILL.md) — Use this skill when reading, writing or reviewing TypeScript (.ts or .tsx).
 - [update](skills/engineering/update/SKILL.md) — Check that every agent's plugins and the copied UI sources are current, apply plugin updates, and refresh copied sources only after review.
 - [video](skills/engineering/video/SKILL.md) — Watch and analyze a supplied video URL or local video file using timestamped captions and sampled frames.
-- [why](skills/engineering/why/SKILL.md) — Use this skill when the question is why code is the way it is: the rationale behind a design, why a value or threshold was picked, how a regression or an odd guard came about, or what a postmortem decided, answered with citations from git history, PRs, tickets, docs and chat.
+- [why](skills/engineering/why/SKILL.md) — Use this skill when the question is why code is the way it is.
 - [worktree-cleanup](skills/engineering/worktree-cleanup/SKILL.md) — Audit and clean a repo's git worktrees, assigned branches and associated agent sessions — classify first, then merge in order, remove registered and physical worktrees, delete branches, close finished sessions and verify no residue; optionally reclaim disk.
 
 ## testing
@@ -66,21 +64,15 @@ Design, build, debug, review and ship code.
 Prove behaviour: tests, verification, benchmarks and browser automation.
 
 - [benchmark-check](skills/testing/benchmark-check/SKILL.md) — Use this skill when a performance number is about to be reported or acted on: a speedup or regression you measured, before-and-after timings for a PR, a load test, or a library or config choice made from a benchmark.
-- [create-formal-verification-skill](skills/testing/create-formal-verification-skill/SKILL.md) — Use this skill when a promise the code makes must hold in every case, not only the cases tests reach: a race, a retry or delivery guarantee, a state machine, a parser or an invariant.
+- [create-formal-verification-skill](skills/testing/create-formal-verification-skill/SKILL.md) — Use this skill when a promise the code makes must hold in every case, not only the cases tests reach.
 - [create-verification-skill](skills/testing/create-verification-skill/SKILL.md) — Generate a project-local verification skill that drives your app the way a user does — any language, framework, or platform.
-- [decision-log](skills/testing/decision-log/SKILL.md) — Use this skill when work runs long, unattended or across phases and a person will review it after stepping away: keep one append-only TSV with a row per decision (what, why, an evidence pointer, the result), audit it against what actually happened, and have an independent reviewer flag what deserves attention.
+- [decision-log](skills/testing/decision-log/SKILL.md) — Use this skill when work runs long, unattended or across phases and a person will review it after stepping away.
 - [done-check](skills/testing/done-check/SKILL.md) — Use this skill for work with no CI and reviewer behind the claim.
-- [hillclimb](skills/testing/hillclimb/SKILL.md) — Use this skill when one measurable thing must improve toward a target over many attempts: startup time, bundle size, a latency percentile, a pass rate.
-- [maintain-formal-verification-skill](skills/testing/maintain-formal-verification-skill/SKILL.md) — Use this skill when code covered by a formal verification changed without rechecking it: after merges, refactors or edits that skipped the project's verify skill.
+- [hillclimb](skills/testing/hillclimb/SKILL.md) — Use this skill when one measurable thing must improve toward a target over many attempts.
+- [maintain-formal-verification-skill](skills/testing/maintain-formal-verification-skill/SKILL.md) — Use this skill when code covered by a formal verification changed without rechecking it.
 - [maintain-verification-skill](skills/testing/maintain-verification-skill/SKILL.md) — Periodic pass that keeps a project's verification skill and feature map honest: a source read of every feature, one live session driving every feature, at most one branch of proven corrections.
-- [playwright-ci](skills/testing/playwright-ci/SKILL.md) — Production-ready CI/CD configurations for Playwright — GitHub Actions, GitLab CI, CircleCI, Azure DevOps, Jenkins, Docker, parallel sharding, reporting, code coverage, and global setup/teardown.
 - [playwright-cli](skills/testing/playwright-cli/SKILL.md) — Automates browser interactions for testing and validating your own web applications using playwright-cli.
-- [playwright-core](skills/testing/playwright-core/SKILL.md) — Battle-tested Playwright patterns for writing and debugging reliable E2E, API, component, visual, accessibility, and security tests.
-- [playwright-frontend](skills/testing/playwright-frontend/SKILL.md) — For frontend engineers authoring UI — how to make components reliably locatable by tests and AI agents.
-- [playwright-migration](skills/testing/playwright-migration/SKILL.md) — Step-by-step migration guides for moving to Playwright from Cypress or Selenium/WebDriver — command mappings, architecture changes, and incremental adoption strategies.
-- [playwright-pom](skills/testing/playwright-pom/SKILL.md) — Page Object Model patterns for Playwright — when to use POM, how to structure page objects, and when fixtures or helpers are a better fit.
-- [playwright-qa](skills/testing/playwright-qa/SKILL.md) — QA engineering workflows on top of Playwright.
-- [tdd](skills/testing/tdd/SKILL.md) — Use this skill when a feature or bug fix should be built test-first: agree the seams, write one failing test, make it pass, and repeat in vertical slices.
+- [tdd](skills/testing/tdd/SKILL.md) — Use this skill when a feature or bug fix should be built test-first.
 - [verify-claim](skills/testing/verify-claim/SKILL.md) — Use this skill when one specific claim needs proof: 'did this fix it', 'prove it works', 'verify this', or a worker says fixed and you want evidence.
 
 ## ui
@@ -111,7 +103,7 @@ Design, build and review user interfaces.
 
 Write and maintain prose, docs and reports.
 
-- [docs](skills/writing/docs/SKILL.md) — Write and simplify technical documentation and agent instructions — tutorials, how-tos, reference, explanations, READMEs, RFCs, PR and commit text — reconcile duplicate or stale guidance, and keep AGENTS.md and CLAUDE.md identical.
+- [docs](skills/writing/docs/SKILL.md) — Use this skill when technical documentation or agent instructions are written or simplified.
 - [feedback](skills/writing/feedback/SKILL.md) — Collect the operator's feedback as it arrives in short bursts and hold all action until the operator says to act, then apply it as one batch.
 - [no-prose](skills/writing/no-prose/SKILL.md) — Audit unstructured agent-facing prose, replace enforceable rules with code, types, lints and tests, and prune the remaining text by blinded ablation.
 - [recall](skills/writing/recall/SKILL.md) — Rebuild recent working context from this workspace's conversation history, live git and forge state, and the shared record, then hand back a current-state brief with a next move.
@@ -131,4 +123,11 @@ None yet.
 
 Skills on their way out; not in the plugin.
 
-None yet.
+- [babysit](skills/deprecated/babysit/SKILL.md) — Use this skill when an open PR needs shepherding to mergeable without re-prompting: resolve merge conflicts, fix failing checks, act on review and bot comments, and loop until it is green and clean or a design choice needs the user.
+- [fix-ci](skills/deprecated/fix-ci/SKILL.md) — Use this skill when CI or PR checks are failing and need to go green: find the failing jobs, read the logs down to the first real error, apply the smallest safe fix, push and repeat.
+- [playwright-ci](skills/deprecated/playwright-ci/SKILL.md) — Production-ready CI/CD configurations for Playwright — GitHub Actions, GitLab CI, CircleCI, Azure DevOps, Jenkins, Docker, parallel sharding, reporting, code coverage, and global setup/teardown.
+- [playwright-core](skills/deprecated/playwright-core/SKILL.md) — Battle-tested Playwright patterns for writing and debugging reliable E2E, API, component, visual, accessibility, and security tests.
+- [playwright-frontend](skills/deprecated/playwright-frontend/SKILL.md) — For frontend engineers authoring UI — how to make components reliably locatable by tests and AI agents.
+- [playwright-migration](skills/deprecated/playwright-migration/SKILL.md) — Step-by-step migration guides for moving to Playwright from Cypress or Selenium/WebDriver — command mappings, architecture changes, and incremental adoption strategies.
+- [playwright-pom](skills/deprecated/playwright-pom/SKILL.md) — Page Object Model patterns for Playwright — when to use POM, how to structure page objects, and when fixtures or helpers are a better fit.
+- [playwright-qa](skills/deprecated/playwright-qa/SKILL.md) — QA engineering workflows on top of Playwright.

@@ -10,7 +10,7 @@
       "skillFolderHash": "8e9883c95b587d5ea31c0d5c9ee83a5fcbca5dd1",
       "installedAt": "2026-11-19T20:28:54.184Z",
       "updatedAt": "2026-11-19T20:28:54.184Z",
-      "localPath": "skills/testing/playwright-ci"
+      "localPath": "skills/deprecated/playwright-ci"
     },
     "playwright-cli": {
       "source": "testdino-hq/playwright-skill",
@@ -32,7 +32,7 @@
       "skillFolderHash": "869cff65d704b1d7bc1a58e691b5acf41dd2d289",
       "installedAt": "2026-11-19T20:28:54.185Z",
       "updatedAt": "2026-11-19T20:28:54.185Z",
-      "localPath": "skills/testing/playwright-core"
+      "localPath": "skills/deprecated/playwright-core"
     },
     "playwright-frontend": {
       "source": "testdino-hq/playwright-skill",
@@ -43,7 +43,7 @@
       "skillFolderHash": "3e90eb07a208b6feaf1ee5974eec45006ae0324e",
       "installedAt": "2026-11-19T20:28:54.186Z",
       "updatedAt": "2026-11-19T20:28:54.186Z",
-      "localPath": "skills/testing/playwright-frontend"
+      "localPath": "skills/deprecated/playwright-frontend"
     },
     "playwright-migration": {
       "source": "testdino-hq/playwright-skill",
@@ -54,7 +54,7 @@
       "skillFolderHash": "443da45c78aa901ed97d23bd3bf44baf4ca77a23",
       "installedAt": "2026-11-19T20:28:54.186Z",
       "updatedAt": "2026-11-19T20:28:54.186Z",
-      "localPath": "skills/testing/playwright-migration"
+      "localPath": "skills/deprecated/playwright-migration"
     },
     "playwright-pom": {
       "source": "testdino-hq/playwright-skill",
@@ -65,7 +65,7 @@
       "skillFolderHash": "b3d4f9180c9111f933916bb09b2a64520f7c75ed",
       "installedAt": "2026-11-19T20:28:54.186Z",
       "updatedAt": "2026-11-19T20:28:54.186Z",
-      "localPath": "skills/testing/playwright-pom"
+      "localPath": "skills/deprecated/playwright-pom"
     },
     "playwright-qa": {
       "source": "testdino-hq/playwright-skill",
@@ -76,7 +76,7 @@
       "skillFolderHash": "d118ee2d76cd1a84783402c03e163b3a7808f8cf",
       "installedAt": "2026-11-19T20:28:54.187Z",
       "updatedAt": "2026-11-19T20:28:54.187Z",
-      "localPath": "skills/testing/playwright-qa"
+      "localPath": "skills/deprecated/playwright-qa"
     },
     "find-skills": {
       "source": "vercel-labs/skills",

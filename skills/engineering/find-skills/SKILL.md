@@ -4,6 +4,7 @@ description: >-
   Use this skill when the user explicitly searches for an installable skill
   ("find a skill", "is there a skill", "install a skill from skills.sh").
   Not for doing the task (how, or the domain skill).
+disable-model-invocation: true
 ---
 
 # Find Skills

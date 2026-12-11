@@ -20,6 +20,28 @@ class ExposeTest(unittest.TestCase):
             code = expose.main(["--root", str(root)])
         return code, out.getvalue(), err.getvalue()
 
+    def test_check_accepts_none_and_exposed_names(self):
+        with tempfile.TemporaryDirectory() as t:
+            skill(t, "a", '---\nname: alpha\ndescription: A\nmetadata:\n  exposed: "true"\n---\n')
+            skill(t, "h", "---\nname: hidden\ndescription: H\n---\n")
+            for line, code in (("none", 0), ("alpha", 0), ("`alpha`", 0), ("alpha, hidden", 1), ("worker", 1), ("", 1), ("none, alpha", 1)):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    got = expose.main(["--root", str(t), "--check", line])
+                self.assertEqual(got, code, line)
+                self.assertNotIn("SKILL.md", out.getvalue())
+
+    def test_prints_method_after_description(self):
+        with tempfile.TemporaryDirectory() as t:
+            skill(
+                t,
+                "a",
+                '---\nname: alpha\ndescription: When A.\nmetadata:\n  method: "do the thing."\n  exposed: "true"\n---\n',
+            )
+            code, out, _ = self.run_main(t)
+        self.assertEqual(code, 0)
+        self.assertIn("When A. How: do the thing.", out)
+
     def test_parse_forms(self):
         fm = expose.parse(
             '---\nname: "a"\ndescription: >\n  one\n  two\nx: |\n  l1\n  l2\n'

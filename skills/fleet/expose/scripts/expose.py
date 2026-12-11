@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the skills whose metadata.exposed is "true": name, description, SKILL.md path."""
+"""Print the skills whose metadata.exposed is "true", or check a ticket's Skills line against them."""
 
 import argparse
 import re
@@ -56,7 +56,9 @@ def parse(text):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", action="append", type=Path)
-    roots = ap.parse_args(argv).root
+    ap.add_argument("--check", metavar="SKILLS_LINE")
+    args = ap.parse_args(argv)
+    roots = args.root
     if not roots:
         roots = [Path("~/.agents/skills").expanduser(), Path(".agents/skills")]
     found, bad = [], False
@@ -71,10 +73,30 @@ def main(argv=None):
                 bad = True
                 continue
             if (fm.get("metadata") or {}).get("exposed") == "true":
-                found.append((fm["name"], fm["description"], f.resolve()))
+                method = (fm.get("metadata") or {}).get("method")
+                desc = fm["description"] + (f" How: {method}" if method else "")
+                found.append((fm["name"], desc, f.resolve()))
+    if args.check is not None:
+        return check_line(args.check, {name for name, _, _ in found}) or (1 if bad else 0)
     for name, desc, path in sorted(found):
         print(f"{name}\n  {desc}\n  {path}\n")
     return 1 if bad else 0
+
+
+def check_line(line, exposed):
+    names = [n.strip().strip("`") for n in line.split(",") if n.strip()]
+    if names == ["none"]:
+        print("ok: none")
+        return 0
+    if not names:
+        print("Skills line is empty; write none or name exposed skills", file=sys.stderr)
+        return 1
+    unknown = [n for n in names if n not in exposed]
+    if unknown:
+        print(f"not exposed, so not allowed on a Skills line: {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    print(f"ok: {', '.join(names)}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 ---
 name: diagnose
-description: "Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known: build a tight reproduction loop, rank falsifiable hypotheses, instrument, then fix with a regression test. Use it for bug reports, red tests with an unclear cause, performance regressions and 'it worked yesterday' reports, even when nobody says 'debug'. Not for checking whether one stated claim such as 'this fixed it' is true (use `verify-claim`)."
+description: "Use this skill when something is broken, throwing, failing, flaky or slower than it should be and the cause is not yet known. Use it for bug reports, red tests with an unclear cause, performance regressions and 'it worked yesterday' reports, even when nobody says 'debug'. Not for checking whether one stated claim such as 'this fixed it' is true (use `verify-claim`)."
 metadata:
+  method: "build a tight reproduction loop, rank falsifiable hypotheses, instrument, then fix with a regression test."
   source: "https://github.com/mattpocock/skills"
   source_path: "skills/engineering/diagnosing-bugs"
   source_version: "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"

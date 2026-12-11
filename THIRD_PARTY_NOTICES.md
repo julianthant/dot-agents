@@ -765,7 +765,7 @@ SOFTWARE.
 
 ## pstack
 
-Used by: `architect`, `babysit`, `benchmark-check`, `blast-radius`, `correct`, `create-verification-skill`, `docs`, `how`, `interrogate`, `maintain-verification-skill`, `skills`, `why`, `worktree-cleanup`, `write`.
+Used by: `architect`, `arena`, `babysit`, `benchmark-check`, `blast-radius`, `cook`, `correct`, `create-formal-verification-skill`, `create-verification-skill`, `decision-log`, `diagnose`, `docs`, `hillclimb`, `how`, `interrogate`, `maintain-formal-verification-skill`, `maintain-verification-skill`, `no-comments`, `no-prose`, `principles`, `recall`, `reframe`, `sharpen`, `skills`, `status-report`, `swarm`, `teach`, `typescript`, `why`, `worktree-cleanup`, `write`.
 
 ```text
 MIT License

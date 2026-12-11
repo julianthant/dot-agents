@@ -9,5 +9,5 @@
 - `fleet review` refuses to start unless task CI is green, and a UI ticket has no reviewer because green task CI clears it.
 - Fleet applies the machine config's account limits. Message a worker only when it must act, because a message spends its context.
 - When `hooks/context-handoff.py` prompts, finish the step, write the handoff and run the `fleet handoff --file` command it names.
-- Claude, Codex and Grok worker prompts start with `/goal <goal line>`. The orchestrator prompt has no goal. A Cursor prompt starts with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met.", because that is how those agents keep a goal.
+- Grok worker prompts start with `/goal <goal line>`. Claude, Codex and Antigravity worker prompts start with the plain goal line and no `/goal`. The orchestrator prompt has no goal. A Cursor prompt starts with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met.", because that is how those agents keep a goal.
 - Grep first, then read the needed range with `offset` and `limit`. Do not re-read an unchanged file already in context.

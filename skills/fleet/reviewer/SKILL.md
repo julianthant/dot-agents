@@ -9,7 +9,7 @@ description: >-
 
 Goal: review the assigned SHA, read-only, and post one PUSH or FIX with `fleet verdict`, so the loop can route the ticket.
 
-Set and confirm the brief's `/goal` when a goal tool is available and use its Fleet session settings, including your Dispatch ID, on every command, so the review stays this session's. `fleet lease update` must show you own the reviewer lease; if another session owns it, stop.
+The brief's first line is your goal; only a Grok brief opens it with `/goal`. Use its Fleet session settings, including your Dispatch ID, on every command, so the review stays this session's. `fleet lease update` must show you own the reviewer lease; if another session owns it, stop.
 
 `fleet review` starts you only after task CI on that SHA is green. Read the issue and comments through Fleet tracking, because `hooks/ci-wait.py` denies covered worker `gh` reads for served repositories. Check the SHA against the lease. On resume, continue from the verified handoff state. Read the repository instructions before reviewing, so the findings apply the repository's rules. Inspect `git diff origin/<base>...<sha>` at the assigned SHA even if the branch moved, and do not touch the coder's worktree, so the verdict stays on that SHA.
 

@@ -57,6 +57,7 @@ As results come back, build a unified picture:
 3. **Identify lone-model findings**. Still worth reading, but weight accordingly.
 4. **Deduplicate**. Different models may describe the same issue differently. Merge these and note which models raised it.
 5. **Note disagreements**. If one model flags something and another explicitly says the opposite, that's useful context for the verdict.
+6. **Prove before you act**. For each finding headed to Act on, run what would show it against the real code: a failing test, a repro script, or command output with the wrong behaviour. Keep the command and its output with the finding. A finding a run could show but did not is marked `unproven` and cannot sit in Act on. A finding no run can show (naming, structure, a risk that needs a future change to matter) stays out of Act on unless it breaks the stated intent.
 
 ## Step 5, Lead Judgment
 
@@ -87,7 +88,7 @@ Present the verdict in this structure:
 - Reviewer [label]: [model name], [N findings] (one bullet per reviewer)
 
 ### Act On
-[Findings that should be addressed. For each: description, which models raised it, why it matters.]
+[Findings that should be addressed. For each: description, which models raised it, why it matters, and the command and output that prove it.]
 
 ### Consider
 [Findings worth thinking about. For each: description, which models raised it, tradeoff involved.]

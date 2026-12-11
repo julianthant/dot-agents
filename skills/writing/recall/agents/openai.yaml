@@ -1,0 +1,5 @@
+interface:
+  display_name: "Recall"
+  short_description: "Rebuild where recent work stands before you resume"
+policy:
+  allow_implicit_invocation: false

@@ -19,7 +19,11 @@ the user's working style.
    condition, evidence — rated strong (explicit or repeated), medium (accepted, repeated tool choices),
    weak (agent-chosen, one transcript) or contradicted (ask before writing). Cluster by workflow shape:
    shipping, review, simplification, debugging, capture, communication, delegation, validation.
-   One-offs are not learnings.
+   One-offs are not learnings. Across a window of chats, split it into slices and keep a pattern only
+   when two or more slices show it. To refresh an earlier capture, mine only the chats since the
+   target skill's last commit, keep what the new evidence does not contradict and revise what it does.
+   Mining misses intent that has not come up yet: after it, ask one or two multiple-choice questions on
+   the areas that matter most, then one open question.
 5. **Synthesize** per [the synthesizer](learn/synthesizer.md) into Accepted, Rejected and Backlog.
    Prefer editing an existing skill; a new skill only for a recurring multi-step workflow with clear
    triggers; the shared `AGENTS.md` only for a short rule that applies everywhere; lessons go to the

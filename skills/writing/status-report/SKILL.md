@@ -44,7 +44,7 @@ _Plan source: <paths>. Verified against: <gates run, git range, runtime report>.
 
 ## 4 · Needs you
 | # | decision / approval | options | my recommendation | blocks |
-(only things an agent cannot decide: scope calls, live/real-write authorizations, conflicting rules, money/time trade-offs. Numbered so you can answer "1 A, 2 B". Explain any jargon or §-reference inline — never cite a section number the reader can't decode.)
+(only things an agent cannot decide: scope calls, live/real-write authorizations, conflicting rules, money/time trade-offs. Numbered so you can answer "1 A, 2 B". Each row is decidable from the table alone: state what each option gets and costs, the evidence behind the recommendation and its risk, even when low; write "unknown" for a fact the call needs and you lack. Explain any jargon or §-reference inline — never cite a section number the reader can't decode.)
 ```
 
 Rules: proof over prose; tables over paragraphs; every row cites something a reader can open; numbered items wherever the operator might answer positionally; no "all set" without a table behind it.

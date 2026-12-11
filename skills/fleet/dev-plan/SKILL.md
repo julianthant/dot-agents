@@ -14,4 +14,4 @@ When the operator asks for a planner, the orchestrator starts one with `fleet pl
 
 Start Grok explorers as described in [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so the goal is set before the brief.
 
-Before drafting, show the operator the before-and-after and get approval. Get approval of the breakdown before publishing, so an unapproved ticket is not authorized work.
+Before drafting tickets, show the operator the complete before-and-after of the proposed changes and get approval, so the breakdown reflects the agreed scope. Get approval of the breakdown before publishing, so an unapproved ticket is not authorized work.

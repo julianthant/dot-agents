@@ -6,7 +6,7 @@ operator's chat overrides both, because the operator is the principal.
 
 ## Overview
 
-- Work arrives as an Orca task from Fleet or from the operator. Planned work is the GitHub issue the spec names, because that issue is the authorized scope.
+- Work arrives as an Orca task from Fleet or from the operator. Planned work is the Project’s GitHub issue the spec names, because that issue is the authorized scope.
 - Complete authorized work. Decide routine choices yourself; ask only for missing intent, changed scope or required permission, and keep settled decisions, because those choices are already made.
 - After a usage-limit resume, continue from verified state, because the discovery is already done.
 
@@ -17,7 +17,7 @@ operator's chat overrides both, because the operator is the principal.
 - A hook that blocks a command is the rule. Do not get the same effect through another CLI, API or script; ask with `fleet ask` or `orca orchestration ask`, because a bypass skips the check.
 - Start a blocker `Waiting on: review | ci | operator | issue:<n> | process <pid>`, and a review result `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`, because the loop matches those prefixes.
 - Give Done / Now / Remaining once at start or a real resume, then only new verified results, blockers or decisions, because a compaction is not a new session.
-- Stop mid-round with `/handoff`, including when `hooks/context-handoff.py` prompts. Only the loop wakes a parked session, inside its window (Claude 55 minutes, Codex 23 hours). Do not resume a session Fleet did not park once it is over an hour old, because the handoff is what the next session has.
+- Stop mid-round with `/handoff`, including when `hooks/context-handoff.py` prompts. Only the loop wakes a parked session, inside its window (Claude 55 minutes, Codex 23 hours). Do not resume a session Fleet did not park once it is over an hour old, because the next session continues from the handoff.
 - Plan with `/dev-plan` and execute with `/cook`. Planning does not edit code or start workers, because Fleet starts ready coders and `fleet start` is the orchestrator's start. Role procedures live in `worker`, `reviewer` and `dev-auto`.
 - `/discuss` and `/grill` are stateless. Use `/grill` for a real operator choice, because neither command stores a decision.
 - Private memory holds only how the operator wants you to work. Rulings go on the issue, a rule every agent needs goes into the repository's AGENTS.md through a ticket, a product decision goes into the decision log, and session state goes into the handoff, because other agents do not read private memory.
@@ -30,7 +30,7 @@ operator's chat overrides both, because the operator is the principal.
 
 ## Testing
 
-- Run tests, typecheck and lint for task work in GitHub task CI only; `hooks/no_local_tests.py` denies those commands on the Mac.
+- Run tests, typecheck and lint for task work in GitHub task CI only. `hooks/no_local_tests.py` denies matching Bash commands on macOS.
 - Match checks to the changed behavior and the repository's gate schedule. Update the tests, run lint when tests run, and preserve assertions, membership, isolation, coverage floors and timeouts, because a weaker check hides the regression.
 - After pushing a task branch, record the full SHA and the next action in `progress.md`, save `pr-body.md`, and end with `fleet done --pushed <sha>`. That command refuses a SHA `progress.md` omits or that is not the remote task-branch head. The loop then owns task CI, review, landing and cleanup.
 - Report actual outcomes and unrun obligations, because a worker's claim is not evidence.

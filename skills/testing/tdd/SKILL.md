@@ -1,7 +1,8 @@
 ---
 name: tdd
-description: "Use this skill when a feature or bug fix should be built test-first: agree the seams, write one failing test, make it pass, and repeat in vertical slices. Use it when a user or ticket asks for TDD, red-green-refactor, a failing regression test before the fix, or tests through public interfaces, and whenever new behaviour needs tests worth keeping. Not for finding an unknown bug's cause (use `diagnose`) or for the final run of the checks before claiming done (use `done-check`)."
+description: "Use this skill when a feature or bug fix should be built test-first. Use it when a user or ticket asks for TDD, red-green-refactor, a failing regression test before the fix, or tests through public interfaces, and whenever new behaviour needs tests worth keeping. Not for finding an unknown bug's cause (use `diagnose`) or for the final run of the checks before claiming done (use `done-check`)."
 metadata:
+  method: "agree the seams, write one failing test, make it pass, and repeat in vertical slices."
   source: "https://github.com/mattpocock/skills"
   source_path: "skills/engineering/tdd"
   source_version: "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"

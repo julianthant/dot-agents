@@ -1,7 +1,8 @@
 ---
 name: decision-log
-description: "Use this skill when work runs long, unattended or across phases and a person will review it after stepping away: keep one append-only TSV with a row per decision (what, why, an evidence pointer, the result), audit it against what actually happened, and have an independent reviewer flag what deserves attention. Use it for overnight runs, migrations, hillclimbs and 'show me your work'. Not for the end-of-session note to a successor (use `handoff`) or a project status report (use `status-report`)."
+description: "Use this skill when work runs long, unattended or across phases and a person will review it after stepping away. Use it for overnight runs, migrations, hillclimbs and 'show me your work'. Not for the end-of-session note to a successor (use `handoff`) or a project status report (use `status-report`)."
 metadata:
+  method: "keep one append-only TSV with a row per decision (what, why, an evidence pointer, the result), audit it against what actually happened, and have an independent reviewer flag what deserves attention."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/show-me-your-work"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

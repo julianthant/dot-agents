@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A ticket's `Skills:` line is picked by ticket shape in `tickets`, may be `none`, and never names a
+  role skill. `expose --check` validates a line. `worker` and `reviewer` read the line accordingly.
+- `dev-auto`, `why` and `brainstorm` keep what every use needs; rare procedures move to references.
+- `fix-ci`, `babysit` and six unused playwright reference skills move to `deprecated` and are
+  typed-only. `cook`, `fleet-setup`, `find-skills`, `update` and `feedback` are typed-only.
+- Exposed skills carry a shorter description; how each works moved to `metadata.method`, which
+  `expose` prints. `ship-pr` applies outside Fleet tickets only and drops its stale PR rules.
 - `cook` is a router over playbooks (bug fix, feature, refactor, perf, investigation, prototype,
   large change, unattended, pickup), each ending in what the reply must contain.
 - New skills adapted from pstack: `principles`, `arena`, `swarm`, `no-comments`, `typescript`,

@@ -1,6 +1,6 @@
 ---
 name: pr
-description: "Use this skill when a pull request is being opened or its description written: a summary as a diagram or diff sketch, before-and-after evidence, and merge danger as a one-way or two-way door with its blast radius. Use it for 'open a PR', 'write the PR body', or the ship step of a ticket. Not for driving an already open PR to mergeable (use `babysit`) or fixing its failing checks (use `fix-ci`)."
+description: "Use this skill when a pull request is being opened or its description written: a summary as a diagram or diff sketch, before-and-after evidence, and merge danger as a one-way or two-way door with its blast radius. Use it for 'open a PR', 'write the PR body', or the ship step of a ticket. Not for watching an open PR's checks or landing it, which the repository's own instructions cover."
 metadata:
   credits:
     skill: show-me
@@ -11,7 +11,6 @@ metadata:
   source_path: "skills/engineering/pr"
   source_version: "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"
   license: "MIT"
-  exposed: "true"
 ---
 
 Use this template for writing the PR body:

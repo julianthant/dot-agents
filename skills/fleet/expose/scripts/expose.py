@@ -73,7 +73,9 @@ def main(argv=None):
                 bad = True
                 continue
             if (fm.get("metadata") or {}).get("exposed") == "true":
-                found.append((fm["name"], fm["description"], f.resolve()))
+                method = (fm.get("metadata") or {}).get("method")
+                desc = fm["description"] + (f" How: {method}" if method else "")
+                found.append((fm["name"], desc, f.resolve()))
     if args.check is not None:
         return check_line(args.check, {name for name, _, _ in found}) or (1 if bad else 0)
     for name, desc, path in sorted(found):

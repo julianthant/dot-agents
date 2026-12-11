@@ -1,7 +1,8 @@
 ---
 name: typescript
-description: "Use this skill when reading, writing or reviewing TypeScript (.ts or .tsx): discriminated unions over optional-field bags, branded primitives, types built so the illegal value cannot be constructed, schema-derived types, no unchecked casts, guards that verify their claim, and compiler-checked exhaustiveness, with a code example for each rule. Use it for any ticket that changes TypeScript types or signatures. Not for choosing module boundaries (use `architect`)."
+description: "Use this skill when reading, writing or reviewing TypeScript (.ts or .tsx). Use it for any ticket that changes TypeScript types or signatures. Not for choosing module boundaries (use `architect`)."
 metadata:
+  method: "discriminated unions over optional-field bags, branded primitives, types built so the illegal value cannot be constructed, schema-derived types, no unchecked casts, guards that verify their claim, and compiler-checked exhaustiveness, with a code example for each rule."
   source: "https://github.com/cursor/plugins"
   source_path: "pstack/skills/typescript-best-practices"
   source_version: "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"

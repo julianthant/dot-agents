@@ -63,6 +63,7 @@ Work outside a planned feature becomes a ticket, so it has a lease. Fold a small
 - Writing a ticket, starting a planner or clearing a stray: [tickets and planners](references/tickets-and-planners.md).
 - A red staging or production run, or a wake about the full suite: [red CI](references/red-ci.md).
 - A codebase audit: [audit](references/audit.md). A ticket check: [ticket check](references/ticket-check.md).
+- Review findings: run `fleet findings start` once a week, and at once when a ticket reaches the decision list for its third FIX round. The session is read-only: it groups the FIX blockers of the last week into classes and reports the check that would have caught each. Propose a guard or test ticket for each class it reports, through the `tickets` skill. `fleet findings list --since <days>` prints the tagged blockers.
 
 ## Launching Grok by hand
 

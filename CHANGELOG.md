@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `dev-auto` says when to run `fleet findings start` and what to do with its report.
 - Ten more exposed skills (nine `ui-*` skills and `architect`) carry the shorter description with
   `metadata.method`. `tdd` says that in a ticket round the seams are the ones the ticket names.
 - A ticket's `Skills:` line is picked by ticket shape in `tickets`, may be `none`, and never names a

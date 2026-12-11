@@ -340,9 +340,21 @@ class CiWaitHookTest(unittest.TestCase):
                 out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
                 self.assertEqual(out["permissionDecision"], "deny")
                 self.assertIn("fleet watch ci <sha>", out["permissionDecisionReason"])
-        for command in ("gh run view 123", "gh pr checks 42", "echo 'gh run watch 123'"):
+        for command in ("gh run view 123", "gh pr checks 42", "gh -R julianthant/agentic-loop issue view 7"):
+            with self.subTest(command=command):
+                out = json.loads(run("ci-wait.py", {"tool_name": "Bash", "tool_input": {"command": command}}))
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertIn("from FLEET_API_URL", out["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("echo 'gh run watch 123'", "gh -R octo/other issue view 7"):
             with self.subTest(command=command):
                 self.assertEqual(run("ci-wait.py", {"tool_name": "Bash", "tool_input": {"command": command}}), "")
+
+    def test_routes_grok_shell_reads(self):
+        for tool in ("run_terminal_command", "run_terminal_cmd"):
+            with self.subTest(tool=tool):
+                payload = {"tool_name": tool, "tool_input": {"command": "gh -R julianthant/hr-relay issue view 1"}}
+                out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], "deny")
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ Before publishing a move, split or extraction, do that change on a scratch branc
 
 A new storage table lists every registration file an existing table uses (schema lists, migration lists, inventories, guards) in `Owned paths`, so the table is actually loaded. An enum or schema that feeds DDL or another stored shape names that risk, treats member order and membership as part of the shape, and accepts only if a store from before the change still opens. A migration ticket leaves shipped migrations intact and puts the schema change in a new one, so databases that already migrated are not rewritten.
 
-Each acceptance item that changes behaviour ends with `(seam: <interface>)`, the public interface its test goes through. Settle it here, because the coder cannot ask the operator which seam to test. Acceptance that names evidence says exactly what is posted, for example “Links to all 4 passing shard runs are posted on this issue.” The coder posts and verifies each pre-merge result before `fleet done --pushed`. Evidence that exists only after merge goes on a ticket that depends on the landing ticket, so the original issue can close on merge.
+Each acceptance item that changes behaviour ends with `(seam: <interface>)`, the public interface its test goes through. Settle it here, because the coder cannot ask the operator which seam to test. Acceptance that names evidence says exactly what is posted and ends with `(evidence: <name>)`, a short lowercase kebab-case name, for example “Links to two green task CI runs on this head are posted on this issue (evidence: two-green-runs).” `fleet done --pushed` refuses until each name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit, or one with the same tree. A later trusted `Ruling:` can add a name the same way. `Gate:` proof is not an evidence item, because the landing round clears it. Evidence that exists only after merge goes on a ticket that depends on the landing ticket, so the original issue can close on merge.
 
 Show the numbered breakdown and iterate until the user approves. For each ticket show `<feature> / <lane>`, what blocks it, the end-to-end behaviour, skills, tier, kind, milestone and parent. Ask if it is too coarse or too fine, if each edge is a real gate, and if any ticket should merge or split. Repeat the scratch-branch check for a move, split or extraction the quiz changed.
 
@@ -83,7 +83,7 @@ Blocked by: <comma-separated owner/name#n or #n, or none>
 Do not touch: paths, systems and decisions outside this ticket.
 Acceptance:
 - [ ] Criterion 1 (seam: <interface>)
-- [ ] <Required evidence> is posted on this issue.
+- [ ] <Required evidence> is posted on this issue (evidence: <name>).
 
 Skills: none | a, b
 Tier: normal | hard | top

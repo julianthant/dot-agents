@@ -1,6 +1,6 @@
 ---
 name: "scout"
-description: "Cheapest read-only helper — search, trace a call path, read logs or a store copy, list tests, run one named command and report its verdict line. Never edits files. Use proactively for any lookup or scripted check a lead would otherwise do itself."
+description: "Cheapest read-only helper — search, trace a call path, read logs or a store copy, list tests, run one named command and report its verdict line. Never edits files."
 model: "haiku"
 effort: "low"
 tools: "Bash, Read, Grep, Glob"

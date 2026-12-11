@@ -3,10 +3,7 @@
 ## Claude
 
 - Subagents use the agent types Claude Code lists; Codex model and role names do not apply here. `scout` (read-only lookups and one-command checks), `mechanic` (fully specified edits a command can judge) and `builder` (small changes inside an agreed design) carry their model and effort in `~/.claude/agents/`.
-- Subagent use by worker:
-  - hard work: hand the coding to `builder` and `mechanic`, which do most of the execution; keep the plan, the design, root cause, tough bugs and the final read of every diff; use `scout` only for trivial, tightly scoped lookups and checks;
-  - UI and mock work: use `scout` only; make every edit yourself;
-  - planner and orchestrator: use `scout` for every repo fact and keep only its `file:line` answer; write no code, so use neither `mechanic` nor `builder`.
+- Delegate when it pays off: large independent searches, parallel work, and mechanical edits a command can judge. Do the work in this session when one grep or read can answer the lookup, and when you would re-check the result anyway.
 - Never fork a session into a subagent. A subagent's report is a claim: read the diff or re-run the command before relying on it.
 - Fleet roles. A coder's prompt loads the `worker` skill and a reviewer's loads the
   `reviewer` skill:
@@ -22,8 +19,7 @@
   - when every ticket of a Feature has landed, one `claude / claude-opus-5-5 / medium` review
     checks that the whole Feature is complete (operator 2026-11-28);
   - explorer, investigator and researcher = `grok / grok-4.7 / xhigh`, or
-    `cursor / grok-4.7-xhigh` when Grok has no room. Grok 4.7 xhigh takes all of this work; no
-    other model does it:
+    `cursor / grok-4.7-xhigh` when Grok has no room:
     - exploring a large part of the codebase before a coder touches it: mapping dependencies, tracing a
       feature end to end, summarizing a module. It reports `file:line` facts and edits nothing;
     - log analysis and root cause: stack traces, server logs and failure paths across files. It names
@@ -37,6 +33,4 @@
   finish its step, write a handoff file and run `fleet handoff --file <handoff-file>` to continue
   on the same lease.
 - Goals: Claude, Codex and Grok worker prompts start with `/goal <goal line>`; the orchestrator's prompt has no goal. Cursor prompts start with the goal line, then "Create this as your goal with your goal tool, update it as you work, and stop only when it is met."
-- Reading: grep first, then Read only the needed range with `offset`/`limit`. Do not re-read an
-  unchanged file already in context. Send "where is X / what does Y do" lookups to `scout` and keep
-  only its `file:line` answer.
+- Reading: grep first, then Read only the needed range with `offset`/`limit`. Do not re-read an unchanged file already in context.

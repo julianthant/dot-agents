@@ -10,7 +10,6 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from orca_worker import is_worker
 
 WRITES = {
     "pr": {"create", "comment", "merge", "edit", "ready", "close", "reopen", "review"},
@@ -24,7 +23,8 @@ RUNS = "/api/runs?repo=<repo>"
 ISSUES = "/api/issues?repo=<repo>"
 ISSUE = ISSUES + "&number=<issue>"
 PULLS = "/api/pulls?repo=<repo>"
-SERVED = {"julianthant/hr-relay", "julianthant/dot-agents"}
+SERVED = {"julianthant/hr-relay", "julianthant/dot-agents", "julianthant/agentic-loop"}
+SHELL_TOOLS = {"Bash", "run_terminal_command", "run_terminal_cmd"}
 SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
 ITEM_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/[0-9]+/?(?:[?#].*)?$", re.I)
 CI_WAIT = "Use fleet watch ci <sha> to wait for task CI."
@@ -310,7 +310,7 @@ def read_route(args, cwd):
 def main():
     try:
         event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash":
+        if event.get("tool_name") not in SHELL_TOOLS:
             return
         command = (event.get("tool_input") or {}).get("command", "")
         cwd = event.get("cwd") or "."
@@ -326,7 +326,7 @@ def main():
                 break
         if not reason:
             route = next((route for args in commands if (route := read_route(args, cwd))), None)
-            if route and is_worker():
+            if route:
                 reason = f"Request {route} from FLEET_API_URL."
                 if route == RUNS or any(repo_options(args)[:2] == ["pr", "checks"] for args in commands):
                     reason += f" {CI_WAIT}"

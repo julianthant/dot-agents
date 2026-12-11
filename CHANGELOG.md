@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ten more exposed skills (nine `ui-*` skills and `architect`) carry the shorter description with
+  `metadata.method`. `tdd` says that in a ticket round the seams are the ones the ticket names.
 - A ticket's `Skills:` line is picked by ticket shape in `tickets`, may be `none`, and never names a
   role skill. `expose --check` validates a line. `worker` and `reviewer` read the line accordingly.
 - `dev-auto`, `why` and `brainstorm` keep what every use needs; rare procedures move to references.

@@ -1,12 +1,11 @@
 ---
 name: architect
 description: >-
-  Use this skill when hard or non-trivial work needs its shape settled before code: types,
-  signatures and module boundaries sketched as at least two competing designs, then implemented
-  against the chosen sketch and scrapped if the code keeps fighting it. Use it for "architect this",
-  "design this" or any change where jumping to code would lock in the wrong shape; not for
-  deep-module vocabulary or refactor planning alone (codebase-design).
+  Use this skill when hard or non-trivial work needs its shape settled before code. Use it for
+  "architect this", "design this" or any change where jumping to code would lock in the wrong shape;
+  not for deep-module vocabulary or refactor planning alone (codebase-design).
 metadata:
+  method: "types, signatures and module boundaries sketched as at least two competing designs, then implemented against the chosen sketch and scrapped if the code keeps fighting it."
   source: "https://github.com/michael-denyer/pstack-claude"
   source_path: "plugins/pstack/skills/architect, plugins/pstack/skills/arena"
   source_version: "60ae9e25610744bccd45bd405c211413a471aaf8"

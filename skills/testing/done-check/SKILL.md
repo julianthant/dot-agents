@@ -1,6 +1,6 @@
 ---
 name: done-check
-description: "Use this skill when you are about to say work is done, fixed or passing, or to commit, push, open a PR or close a ticket: run the full verification commands fresh and read their output before any success claim. Use it whenever a status update, worker report or commit message would imply success, including after a subagent says it succeeded. Not for testing one specific claim with a baseline and treatment (use `verify-claim`) or vetting a measured performance number (use `benchmark-check`)."
+description: "Use this skill for work with no CI and reviewer behind the claim. Run the full verification commands fresh and read their output before any success claim. Not for a ticket that task CI and a reviewer already check. Not for testing one specific claim with a baseline and treatment (use `verify-claim`) or vetting a measured performance number (use `benchmark-check`)."
 metadata:
   source: "https://github.com/obra/superpowers"
   source_path: "skills/verification-before-completion"

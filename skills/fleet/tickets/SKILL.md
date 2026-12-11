@@ -95,6 +95,8 @@ picked interface (T2, T4); the three run in T1 order; only ticket 2 owns `run-qu
 `run-queue-projection.ts` stays under the ceiling (T3).
 
 For each ticket also choose the skills its worker needs, its tier and kind, and its milestone.
+A ticket checked by task CI and a reviewer omits `done-check`, and names `benchmark-check` only
+when an acceptance item reports a measured number.
 Name no model: the tier picks the coder and reviewer. Tickets that can run at the same time may
 share files at or below their size ceilings. Give each over-ceiling file to one ticket (T3). Every
 ticket has a milestone; group tickets into open milestones of the target repository by their

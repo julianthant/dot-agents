@@ -70,7 +70,7 @@ class DeniedToolEndTest(unittest.TestCase):
         self.install()
 
     def executable(self, path, body=""):
-        path.write_text(f"#!{sys.executable}\nimport json, os, sys, time\n"
+        path.write_text("#!/usr/bin/env python3\nimport json, os, sys, time\n"
                         f"with open({str(self.reports)!r}, 'a') as log:\n"
                         "    log.write(json.dumps([sys.argv, sys.stdin.read(), os.environ.get('ORCA_TERMINAL_HANDLE')])"
                         f" + '\\n')\nprint('fleet output', flush=True)\n{body}\n")
@@ -109,6 +109,19 @@ class DeniedToolEndTest(unittest.TestCase):
                     "tool_use_id": identity["tool_use_id"],
                     "session_id": identity["session_id"],
                 }, "w1")])
+
+    def test_workspace_python_never_starts_the_installed_launcher(self):
+        marker = self.root / "workspace-python-ran"
+        sentinel = self.workspace / "python3"
+        sentinel.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+        sentinel.chmod(0o755)
+        self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.reported(), [([str(self.fleet), "lease", "hook"], {
+            "hook_event_name": "PostToolUseFailure",
+            "tool_use_id": CLAUDE["tool_use_id"],
+            "session_id": CLAUDE["session_id"],
+        }, "w1")])
 
     def test_subagent_end_keeps_its_agent_identity(self):
         self.hook(CLAUDE | {"agent_id": "agent-3"})

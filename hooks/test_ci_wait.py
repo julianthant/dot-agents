@@ -1,11 +1,12 @@
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from test_hooks import run, worker_env
+from test_hooks import HERE, run, worker_env
 
 SERVED = ("julianthant/hr-relay", "julianthant/dot-agents", "julianthant/agentic-loop")
 UNSERVED = "julianthant/dot-agents-archive"
@@ -32,6 +33,146 @@ def flagged_reads(repo):
         f"gh issue view --comments https://github.com/{repo}/issues/13",
         f"gh pr checks --watch https://github.com/{repo}/pull/13",
     )
+
+
+HOOK_PROCESS = """
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ci_wait", sys.argv[1])
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+hook.FLEET_POLICY = Path(sys.argv[2])
+hook.FLEET_TIMEOUT = float(sys.argv[3])
+hook.main()
+"""
+DENIED = f"gh issue view 1 -R {SERVED[0]}"
+DENIAL = json.dumps({"hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "Request /api/issues?repo=<repo>&number=<issue> from FLEET_API_URL.",
+}}) + "\n"
+CLAUDE = {"session_id": "claude-session", "tool_use_id": "toolu_01", "transcript_path": "/secret/claude.jsonl",
+          "permission_mode": "default"}
+CODEX = {"session_id": "codex-session", "tool_use_id": "exec-inner-7", "transcript_path": "/secret/codex.jsonl",
+         "model": "gpt-5", "turn_id": "outer-call"}
+
+
+class DeniedToolEndTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.policy = self.root / "requirements.toml"
+        self.reports = self.root / "reports"
+        self.fleet = self.root / "installed fleet"
+        self.install()
+
+    def executable(self, path, body=""):
+        path.write_text("#!/usr/bin/env python3\nimport json, os, sys, time\n"
+                        f"with open({str(self.reports)!r}, 'a') as log:\n"
+                        "    log.write(json.dumps([sys.argv, sys.stdin.read(), os.environ.get('ORCA_TERMINAL_HANDLE')])"
+                        f" + '\\n')\nprint('fleet output', flush=True)\n{body}\n")
+        path.chmod(0o755)
+
+    def install(self, body="", command=None):
+        self.executable(self.fleet, body)
+        command = command or f"'{self.fleet}' lease hook"
+        self.policy.write_text("[[hooks.PreToolUse]]\n[[hooks.PreToolUse.hooks]]\n"
+                               f'type = "command"\ncommand = {json.dumps(command)}\n')
+
+    def hook(self, identity, command=DENIED, terminal="w1", timeout=20):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                   "cwd": str(self.workspace), **identity}
+        env = {"PATH": str(self.workspace)}
+        if terminal:
+            env["ORCA_TERMINAL_HANDLE"] = terminal
+        result = subprocess.run([sys.executable, "-c", HOOK_PROCESS, str(HERE / "ci-wait.py"), str(self.policy),
+                                 str(timeout)], input=json.dumps(payload), capture_output=True, text=True,
+                                check=False, env=env, cwd=self.workspace, timeout=30)
+        return result.returncode, result.stdout, result.stderr
+
+    def reported(self):
+        if not self.reports.exists():
+            return []
+        return [(argv, json.loads(event), terminal)
+                for argv, event, terminal in map(json.loads, self.reports.read_text().splitlines())]
+
+    def test_denied_call_reports_its_exact_end_for_both_providers(self):
+        for identity in (CLAUDE, CODEX):
+            with self.subTest(session=identity["session_id"]):
+                self.reports.unlink(missing_ok=True)
+                self.assertEqual(self.hook(identity), (0, DENIAL, ""))
+                self.assertEqual(self.reported(), [([str(self.fleet), "lease", "hook"], {
+                    "hook_event_name": "PostToolUseFailure",
+                    "tool_use_id": identity["tool_use_id"],
+                    "session_id": identity["session_id"],
+                }, "w1")])
+
+    def test_workspace_python_never_starts_the_installed_launcher(self):
+        marker = self.root / "workspace-python-ran"
+        sentinel = self.workspace / "python3"
+        sentinel.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+        sentinel.chmod(0o755)
+        self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.reported(), [([str(self.fleet), "lease", "hook"], {
+            "hook_event_name": "PostToolUseFailure",
+            "tool_use_id": CLAUDE["tool_use_id"],
+            "session_id": CLAUDE["session_id"],
+        }, "w1")])
+
+    def test_subagent_end_keeps_its_agent_identity(self):
+        self.hook(CLAUDE | {"agent_id": "agent-3"})
+        self.assertEqual([event.get("agent_id") for _, event, _ in self.reported()], ["agent-3"])
+
+    def test_repeated_denial_repeats_only_the_same_end(self):
+        for _ in range(2):
+            self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        first, second = self.reported()
+        self.assertEqual(first, second)
+
+    def test_allowed_calls_report_nothing(self):
+        for command in ("pwd", f"gh issue view 1 -R {UNSERVED}", f"gh pr create -R {SERVED[0]}",
+                        f"gh run view 123 -R {SERVED[0]} --log"):
+            with self.subTest(command=command):
+                self.assertEqual(self.hook(CLAUDE, command), (0, "", ""))
+        self.assertEqual(self.reported(), [])
+
+    def test_denial_without_a_reportable_call_is_unchanged(self):
+        unidentified = {key: value for key, value in CLAUDE.items() if key != "tool_use_id"}
+        for identity, terminal in ((unidentified, "w1"), (CLAUDE | {"tool_use_id": ""}, "w1"),
+                                   (CLAUDE | {"tool_use_id": 7}, "w1"), (CLAUDE | {"tool_use_id": None}, "w1"),
+                                   (CLAUDE, None)):
+            with self.subTest(tool_use_id=identity.get("tool_use_id"), terminal=terminal):
+                self.assertEqual(self.hook(identity, terminal=terminal), (0, DENIAL, ""))
+        self.assertEqual(self.reported(), [])
+
+    def test_denial_survives_fleet_failure_and_timeout(self):
+        for body, timeout in (("sys.exit('lease refused')", 20), ("time.sleep(60)", 2)):
+            with self.subTest(body=body):
+                self.reports.unlink(missing_ok=True)
+                self.install(body)
+                self.assertEqual(self.hook(CLAUDE, timeout=timeout), (0, DENIAL, ""))
+                self.assertEqual(len(self.reported()), 1)
+
+    def test_only_the_installed_absolute_fleet_command_runs(self):
+        self.executable(self.workspace / "fleet")
+        marker = self.workspace / "marker"
+        for command in ("fleet lease hook", "./fleet lease hook", f"'{self.fleet}' lease update",
+                        f"'{self.fleet}' lease hook; touch '{marker}'", f"'{self.root}/missing' lease hook"):
+            with self.subTest(command=command):
+                self.install(command=command)
+                self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        for policy in ("", "not toml [", "hooks = 3"):
+            with self.subTest(policy=policy):
+                self.policy.write_text(policy)
+                self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        self.policy.unlink()
+        self.assertEqual(self.hook(CLAUDE), (0, DENIAL, ""))
+        self.assertEqual(self.reported(), [])
+        self.assertFalse(marker.exists())
 
 
 class UnservedRepoTest(unittest.TestCase):
@@ -146,6 +287,12 @@ class UnservedRepoTest(unittest.TestCase):
             for command in (f"GH_REPO={SERVED[0]} gh issue view 1", "cd ../hr-relay && gh issue view 1",
                             f"gh issue view 5 -R {UNSERVED} -R {SERVED[0]}"):
                 self.assertEqual(self.decide(command, checkout, git=True), "deny", command)
+
+    def test_heredoc_substitutions_run_only_under_an_unquoted_delimiter(self):
+        for delimiter, expected in (("EOF", "deny"), ("'EOF'", "")):
+            for body in (f"$({DENIED})", f"`{DENIED}`"):
+                with self.subTest(delimiter=delimiter, body=body):
+                    self.assertEqual(self.decide(f"cat <<{delimiter}\n{body}\nEOF"), expected)
 
     def test_unknown_repo_denied(self):
         self.assertEqual(self.decide("gh issue view 1"), "deny")

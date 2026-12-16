@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Route tracked GitHub reads and CI waits through Fleet."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,8 @@ SERVED = {"julianthant/hr-relay", "julianthant/dot-agents", "julianthant/agentic
 SHELL_TOOLS = {"Bash", "run_terminal_command", "run_terminal_cmd"}
 SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
 ITEM_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/[0-9]+/?(?:[?#].*)?$", re.I)
+FLEET_POLICY = Path("/etc/codex/requirements.toml")
+FLEET_TIMEOUT = 5
 CI_WAIT = "Use fleet watch ci <sha> to wait for task CI."
 SEPARATORS = ";&|()\n`"
 FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field")
@@ -63,7 +66,6 @@ def shell_source(command):
                 if end is None:
                     return command
                 if marker == delimiter:
-                    # An unquoted delimiter permits command substitution inside the body.
                     for expansion in HEREDOC_EXPANSIONS.finditer(command, cursor, end.start()):
                         if source := expansion[1] or expansion[2]:
                             pieces.extend((source, "\n"))
@@ -81,7 +83,6 @@ def gh_commands(command):
 
 
 def shell_commands(command):
-    # shortcut: handles direct shell invocations, use a shell parser if the fleet needs to inspect embedded programs.
     words = []
     redirect = False
     for token in SHELL_TOKENS.finditer(shell_source(command) + "\n"):
@@ -169,7 +170,6 @@ def repo_of(args, cwd):
 
 
 def served(args, cwd):
-    # An unknown repository counts as served, so reads stay denied when the hook cannot tell.
     repo = repo_of(args, cwd)
     return not repo or repo in SERVED
 
@@ -288,6 +288,29 @@ def run_logs(args):
     return any(flags.values())
 
 
+def installed_lease_hook():
+    import tomllib
+
+    for group in tomllib.loads(FLEET_POLICY.read_text())["hooks"]["PreToolUse"]:
+        for hook in group["hooks"]:
+            command = shlex.split(hook["command"])
+            if command[1:] == ["lease", "hook"] and Path(command[0]).is_absolute():
+                return command
+    return None
+
+
+def report_denied(event):
+    tool_id = event.get("tool_use_id")
+    if not isinstance(tool_id, str) or not tool_id or not os.environ.get("ORCA_TERMINAL_HANDLE"):
+        return
+    with suppress(Exception):
+        if command := installed_lease_hook():
+            end = {"hook_event_name": "PostToolUseFailure", "tool_use_id": tool_id}
+            end.update({key: event[key] for key in ("session_id", "agent_id") if key in event})
+            subprocess.run([sys.executable, *command], input=json.dumps(end), text=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=FLEET_TIMEOUT, check=False)
+
+
 def read_route(args, cwd):
     args = repo_options(args)
     category, action = (args + ["", ""])[:2]
@@ -334,7 +357,6 @@ def main():
             return
         command = (event.get("tool_input") or {}).get("command", "")
         cwd = event.get("cwd") or "."
-        # A cd or GH_REPO in the command can point gh away from the event's cwd.
         origin = "" if re.search(r"\bGH_REPO=|(?:^|[\s;&|(])(?:cd|pushd)\b", command) else cwd
         commands = [args for args in gh_commands(command) if served(args, origin)]
         reason = ""
@@ -359,7 +381,8 @@ def main():
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
-        }}))
+        }}), flush=True)
+        report_denied(event)
 
 
 if __name__ == "__main__":

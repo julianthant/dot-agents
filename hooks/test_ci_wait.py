@@ -275,6 +275,12 @@ class UnservedRepoTest(unittest.TestCase):
                             f"gh issue view 5 -R {UNSERVED} -R {SERVED[0]}"):
                 self.assertEqual(self.decide(command, checkout, git=True), "deny", command)
 
+    def test_heredoc_substitutions_run_only_under_an_unquoted_delimiter(self):
+        for delimiter, expected in (("EOF", "deny"), ("'EOF'", "")):
+            for body in (f"$({DENIED})", f"`{DENIED}`"):
+                with self.subTest(delimiter=delimiter, body=body):
+                    self.assertEqual(self.decide(f"cat <<{delimiter}\n{body}\nEOF"), expected)
+
     def test_unknown_repo_denied(self):
         self.assertEqual(self.decide("gh issue view 1"), "deny")
 

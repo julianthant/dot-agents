@@ -306,8 +306,8 @@ def report_denied(event):
         if command := installed_lease_hook():
             end = {"hook_event_name": "PostToolUseFailure", "tool_use_id": tool_id}
             end.update({key: event[key] for key in ("session_id", "agent_id") if key in event})
-            subprocess.run(command, input=json.dumps(end), text=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=FLEET_TIMEOUT, check=False)
+            subprocess.run([sys.executable, *command], input=json.dumps(end), text=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=FLEET_TIMEOUT, check=False)
 
 
 def read_route(args, cwd):

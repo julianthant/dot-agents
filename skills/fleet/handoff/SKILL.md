@@ -15,7 +15,9 @@ metadata:
 
 Goal: leave a handoff a fresh agent can resume from, because this conversation will not be there.
 
-Save a uniquely named Markdown file in an existing writable worktree scratch area that `git check-ignore -- <relative-path>` already ignores, or in the session scratchpad if none qualifies, so the file is not committed.
+For a leased Fleet session, use the main checkout’s `roadmap/tickets/<leader>/`. Record the member numbers, SHA, role, stage, evidence, blockers and next action. For an operator-selected project handoff, save `handoff-coder.md` and run `fleet done --project-handoff` from the ticket worktree. For a session transfer run `fleet handoff --file <path>`. On exit 75 keep renewing and retry at the next renewal. Stop on success and skip the generic dispatch steps below.
+
+For other sessions, save a uniquely named Markdown file in an existing writable worktree scratch area that `git check-ignore -- <relative-path>` already ignores, or in the session scratchpad if none qualifies, so the file is not committed.
 
 Record the goal, verified state, remaining work and the next action. Include issue and PR URLs when they exist, the branch and commit when the next session needs them, and a Suggested skills section, so the successor does not rediscover them.
 

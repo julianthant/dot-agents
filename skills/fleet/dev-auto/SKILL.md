@@ -20,7 +20,11 @@ Goal: decide what the loop cannot, and steer with `fleet`, because the fleet run
 
 ## What is already running
 
-Tracking is the only GitHub reader, so you do not poll GitHub yourself. The loop starts ready tickets, waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. Sessions own their lease rows and cards. Read state from `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page. The detail is in [what is already running](references/system.md); read it before your first decision in a session.
+Read `fleet health` (`--verbose` or `--json` for details) and `roadmap health` for the page and tracking. Roadmap-only mode intentionally leaves the loop off. Skip loop registration, wakeups and starts in this mode. Keep paused or stopped work parked until the operator authorizes a change.
+
+Read `GET /api/execution?repo=<owner/name>` for local mode, selections and priority. Activation covers the current ticket membership. New children or changed groups need fresh selection. Pause prevents starts. Stop requests safe handoffs. When reducing limits or disabling accounts, let the operator choose the sessions in the Save dialog.
+
+Tracking is the only GitHub reader, so you do not poll GitHub yourself. The enabled loop starts selected, ready tickets in running projects within capacity, waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. Sessions own their lease rows and cards. Read state from `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page. The detail is in [what is already running](references/system.md); read it before your first decision in a session.
 
 ## Two sessions
 
@@ -45,14 +49,14 @@ Reply with `orca orchestration reply --id <forwarded message id> --body <text>`.
 
 Run these from the project checkout. Use each command's receipt. If a start prints `waiting:` and exits 75, retry later (`fleet/cli/start.py`).
 
-- `fleet start <n>` uses the tier's first free route. `--route` uses only that route. `--host` pins the host. Read fresh `leases` and `round` from `/api/issues?repo=<owner/name>&number=<n>` first. A missing lease is not "no round". Start only when there is no coder lease and `round` is `null`. A leased coder is `fleet restart <n>`. Leave a parked or waiting round with no coder lease to the loop. Hand-start only when the operator asks or the loop cannot (a named model, or a ticket outside the readiness rule). Pass the operator's route as `--route`, or omit it and let the tier decide. Re-queue for the loop or start by hand, never both, because both can launch a coder.
+- For an approved manual start, verify selection and running mode and use only the lowest member number. Never start a sibling separately. `fleet start <n>` uses the tier's first free route. `--route` uses only that route. `--host` pins the host. Read fresh `leases` and `round` from `/api/issues?repo=<owner/name>&number=<n>` first. A missing lease is not "no round". Start only when there is no coder lease and `round` is `null`. A leased coder is `fleet restart <n>`. Leave a parked or waiting round with no coder lease to the loop. Hand-start only when the operator asks and the ticket meets admission checks. Pass the operator's route as `--route`, or omit it and let the tier decide. Re-queue for the loop or start by hand, never both, because both can launch a coder.
 - `fleet restart <n>` replaces the coder with one fresh session from its progress file.
 - `fleet reroute <n> --tier <tier>` or `--route <agent/model/effort>` records the new seat and restarts. The top tier only advises; reroute refuses a coder there.
 - `fleet release <n> --reason <text> --request <id>` ends the coder, reviewer and advisor, drops the saved round and requeues Todo. Retry with the same `--request`, because a new id is refused while a release is unfinished.
 - `fleet cleanup --repo <owner/name> [--branch <name>] [--act]` lists, or removes, worktrees left after a merged ticket's session died.
 - Leave `fleet ci rerun <sha> --reason <issue-or-url>` to the coder, for an upstream outage or a recorded flake.
 - Leave `fleet close-spawned <n>` to the coder.
-- **Check loop** on the roadmap page forces a check.
+- Use **Check loop** only with an authorized, running scheduler.
 
 A card with no lease that is already eligible in Todo belongs to the loop. To repair any other open card with no lease, follow [card repair](references/card-repair.md) exactly, because a second writer or a lost reply can start two coders.
 

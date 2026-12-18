@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import errno
 import json
 import os
 import re
@@ -22,6 +23,17 @@ HARDCODED_HOME = re.compile(
 
 
 @dataclass(frozen=True)
+class TargetSnapshot:
+    exists: bool
+    was_symlink: bool
+    link_target: str | None
+    destination: Path
+    raw_bytes: bytes | None
+    identity: tuple[int, int] | None
+    mode: int
+
+
+@dataclass(frozen=True)
 class TargetReport:
     path: Path
     display: str
@@ -29,6 +41,7 @@ class TargetReport:
     details: tuple[str, ...] = ()
     updated: dict | None = None
     error: str | None = None
+    snapshot: TargetSnapshot | None = None
 
 
 def contains_hardcoded_home(value: object) -> bool:
@@ -258,24 +271,75 @@ def discover_targets(
     return targets
 
 
+def read_regular_file(path: Path) -> tuple[bytes, tuple[int, int], int]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        st = os.fstat(handle.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not a regular file")
+        return handle.read(), (st.st_dev, st.st_ino), stat.S_IMODE(st.st_mode)
+
+
 def inspect_target(path: Path, template: dict, home: Path, template_path: Path) -> TargetReport:
     shown = display_path(path, home)
-    if path.is_symlink() and not path.exists():
-        return TargetReport(path=path, display=shown, status="error", error="broken symlink")
-    if path.exists() and not path.is_file():
-        return TargetReport(path=path, display=shown, status="error", error="not a regular file")
-    if path.exists() and path.resolve() == template_path.resolve():
-        return TargetReport(path=path, display=shown, status="error", error="target resolves to template")
-    if not path.exists():
+    try:
+        path_stat = os.lstat(path)
+    except FileNotFoundError:
+        destination = path.parent.resolve() / path.name
+        if destination == template_path.resolve():
+            return TargetReport(path=path, display=shown, status="error", error="target resolves to template")
+        snapshot = TargetSnapshot(
+            exists=False,
+            was_symlink=False,
+            link_target=None,
+            destination=destination,
+            raw_bytes=None,
+            identity=None,
+            mode=0o600,
+        )
         return TargetReport(
             path=path,
             display=shown,
             status="missing",
             details=tuple(f"{key}: missing" for key in MANAGED_KEYS),
             updated=desired_settings(template, {}),
+            snapshot=snapshot,
         )
+    except OSError as exc:
+        return TargetReport(
+            path=path,
+            display=shown,
+            status="error",
+            error=sanitize_message(str(exc), home),
+        )
+
+    was_symlink = stat.S_ISLNK(path_stat.st_mode)
+    link_target: str | None = None
+    if was_symlink:
+        try:
+            link_target = os.readlink(path)
+        except OSError as exc:
+            return TargetReport(
+                path=path,
+                display=shown,
+                status="error",
+                error=sanitize_message(str(exc), home),
+            )
+        if not path.exists():
+            return TargetReport(path=path, display=shown, status="error", error="broken symlink")
+        destination = path.resolve()
+    else:
+        if not stat.S_ISREG(path_stat.st_mode):
+            return TargetReport(path=path, display=shown, status="error", error="not a regular file")
+        destination = path.parent.resolve() / path.name
+
+    if destination == template_path.resolve():
+        return TargetReport(path=path, display=shown, status="error", error="target resolves to template")
+
     try:
-        current = json.loads(path.read_text(encoding="utf-8"))
+        raw_bytes, identity, mode = read_regular_file(destination)
+        current = json.loads(raw_bytes.decode("utf-8"))
     except (OSError, ValueError) as exc:
         return TargetReport(
             path=path,
@@ -295,27 +359,120 @@ def inspect_target(path: Path, template: dict, home: Path, template_path: Path) 
             )
     desired = desired_settings(template, current)
     details = describe_drift(current, desired)
+    snapshot = TargetSnapshot(
+        exists=True,
+        was_symlink=was_symlink,
+        link_target=link_target,
+        destination=destination,
+        raw_bytes=raw_bytes,
+        identity=identity,
+        mode=mode,
+    )
     if details:
-        return TargetReport(path=path, display=shown, status="drift", details=details, updated=desired)
-    return TargetReport(path=path, display=shown, status="ok")
+        return TargetReport(
+            path=path,
+            display=shown,
+            status="drift",
+            details=details,
+            updated=desired,
+            snapshot=snapshot,
+        )
+    return TargetReport(path=path, display=shown, status="ok", snapshot=snapshot)
 
 
-def write_json_atomic(path: Path, data: dict, template_path: Path) -> None:
-    destination = path.resolve() if path.is_symlink() else path
-    if destination.resolve() == template_path.resolve():
+def verify_snapshot(path: Path, snapshot: TargetSnapshot, template_path: Path) -> None:
+    if snapshot.destination == template_path.resolve():
         raise ValueError("refusing to overwrite the template file")
-    mode = stat.S_IMODE(destination.stat().st_mode) if destination.exists() else 0o600
+
+    if not snapshot.exists:
+        if not snapshot.destination.parent.is_dir():
+            raise ValueError("target directory disappeared before write")
+        if path.parent.resolve() / path.name != snapshot.destination:
+            raise ValueError("target path retargeted before write")
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return
+        raise ValueError("target appeared before write")
+
+    try:
+        path_stat = os.lstat(path)
+    except FileNotFoundError as exc:
+        raise ValueError("target disappeared before write") from exc
+
+    now_symlink = stat.S_ISLNK(path_stat.st_mode)
+    if now_symlink != snapshot.was_symlink:
+        raise ValueError("target symlink state changed before write")
+
+    if now_symlink:
+        if os.readlink(path) != snapshot.link_target:
+            raise ValueError("target symlink retargeted before write")
+        if not path.exists():
+            raise ValueError("target disappeared before write")
+        if path.resolve() != snapshot.destination:
+            raise ValueError("target symlink retargeted before write")
+    elif path.parent.resolve() / path.name != snapshot.destination:
+        raise ValueError("target path retargeted before write")
+
+    try:
+        current_bytes, current_identity, _ = read_regular_file(snapshot.destination)
+    except FileNotFoundError as exc:
+        raise ValueError("target disappeared before write") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("target symlink state changed before write") from exc
+        raise
+
+    if current_identity != snapshot.identity or current_bytes != snapshot.raw_bytes:
+        raise ValueError("target changed before write")
+
+
+def write_json_atomic(
+    path: Path,
+    data: dict,
+    template_path: Path,
+    snapshot: TargetSnapshot | None = None,
+) -> None:
+    if snapshot is not None:
+        verify_snapshot(path, snapshot, template_path)
+        destination = snapshot.destination
+        mode = snapshot.mode
+    else:
+        destination = path.resolve() if path.is_symlink() else path
+        if destination.resolve() == template_path.resolve():
+            raise ValueError("refusing to overwrite the template file")
+        mode = stat.S_IMODE(destination.stat().st_mode) if destination.exists() else 0o600
     payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".settings-sync.", suffix=".tmp", dir=destination.parent)
     tmp_path = Path(tmp_name)
+    created_link = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         os.chmod(tmp_path, mode)
-        tmp_path.replace(destination)
+        if snapshot is not None:
+            verify_snapshot(path, snapshot, template_path)
+            if not snapshot.exists:
+                try:
+                    os.link(tmp_path, destination)
+                except FileExistsError as exc:
+                    raise ValueError("target appeared before write") from exc
+                created_link = True
+            else:
+                tmp_path.replace(destination)
+        else:
+            tmp_path.replace(destination)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
+    if created_link:
+        tmp_path.unlink(missing_ok=True)
+
+
+def apply_report(report: TargetReport, template_path: Path) -> None:
+    if report.updated is None or report.snapshot is None:
+        raise ValueError("report has no update to apply")
+    write_json_atomic(report.path, report.updated, template_path, snapshot=report.snapshot)
 
 
 def plural(count: int, singular: str, plural_word: str) -> str:
@@ -357,13 +514,13 @@ def main(argv: list[str] | None = None) -> int:
         print("no targets found")
         return 0
 
-    reports = [inspect_target(target, template, home, template_path) for target in targets]
     ok_count = 0
     drifted_count = 0
     updated_count = 0
     error_count = 0
 
-    for report in reports:
+    for target in targets:
+        report = inspect_target(target, template, home, template_path)
         if report.status == "error":
             error_count += 1
             print(f"error   {report.display}: {report.error}")
@@ -372,8 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ok      {report.display}")
         elif args.apply:
             try:
-                assert report.updated is not None
-                write_json_atomic(report.path, report.updated, template_path)
+                apply_report(report, template_path)
             except (OSError, ValueError) as exc:
                 error_count += 1
                 print(f"error   {report.display}: {sanitize_message(str(exc), home)}")
@@ -387,9 +543,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {detail}")
 
     if args.apply:
-        summary = f"summary: {plural(len(reports), 'target', 'targets')}, {ok_count} ok, {updated_count} updated"
+        summary = f"summary: {plural(len(targets), 'target', 'targets')}, {ok_count} ok, {updated_count} updated"
     else:
-        summary = f"summary: {plural(len(reports), 'target', 'targets')}, {ok_count} ok, {drifted_count} drifted"
+        summary = f"summary: {plural(len(targets), 'target', 'targets')}, {ok_count} ok, {drifted_count} drifted"
     if error_count:
         summary += f", {plural(error_count, 'error', 'errors')}"
     print(summary)

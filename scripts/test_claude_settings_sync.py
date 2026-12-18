@@ -408,6 +408,165 @@ class ClaudeSettingsSyncTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.write_json_atomic(link_path, template, local_template)
 
+    def test_apply_inspects_each_target_fresh_after_earlier_writes(self) -> None:
+        template = sync.load_template(sync.DEFAULT_TEMPLATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            shared_path = write_json(home / ".claude" / "settings.json", {"model": "model-shared"})
+            profiles = home / "Library" / "Application Support" / "orca" / "claude-profiles"
+            alpha_path = write_json(
+                profiles / "profile-alpha" / "home" / "settings.json",
+                {"model": "model-old", "custom": "keep"},
+            )
+
+            real_apply = sync.apply_report
+
+            def apply_and_edit_profile(report: sync.TargetReport, template_path: Path) -> None:
+                real_apply(report, template_path)
+                if report.path == shared_path:
+                    write_json(alpha_path, {"model": "model-updated", "custom": "keep"})
+
+            with mock.patch.object(sync, "apply_report", side_effect=apply_and_edit_profile):
+                code, out, err = run_cli("--home", str(home), "--apply")
+
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertIn("summary: 2 targets, 0 ok, 2 updated", out)
+            alpha_after = json.loads(alpha_path.read_text(encoding="utf-8"))
+            self.assertEqual(alpha_after["model"], "model-updated")
+            self.assertEqual(alpha_after["custom"], "keep")
+            self.assertEqual(alpha_after["hooks"], template["hooks"])
+            self.assertEqual(alpha_after["skillOverrides"], template["skillOverrides"])
+            self.assertEqual(alpha_after["enabledPlugins"], template["enabledPlugins"])
+
+    def test_apply_refuses_stale_and_disappeared_targets(self) -> None:
+        template = sync.load_template(sync.DEFAULT_TEMPLATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            profiles = home / "Library" / "Application Support" / "orca" / "claude-profiles"
+            alpha_path = write_json(profiles / "p-alpha" / "home" / "settings.json", {"model": "model-old"})
+            gone_path = write_json(profiles / "p-gone" / "home" / "settings.json", {"model": "model-gone"})
+            good_path = write_json(profiles / "p-good" / "home" / "settings.json", {"model": "model-good"})
+
+            real_inspect = sync.inspect_target
+
+            def inspect_with_race(path: Path, tmpl: dict, h: Path, tpath: Path) -> sync.TargetReport:
+                report = real_inspect(path, tmpl, h, tpath)
+                if path == alpha_path:
+                    write_json(alpha_path, {"model": "model-new", "note": "fresh"})
+                elif path == gone_path:
+                    gone_path.unlink()
+                return report
+
+            with mock.patch.object(sync, "inspect_target", side_effect=inspect_with_race):
+                code, out, _ = run_cli("--home", str(home), "--apply")
+
+            self.assertEqual(code, 2)
+            self.assertIn("target changed before write", out)
+            self.assertIn("target disappeared before write", out)
+            self.assertIn("updated ~/Library/Application Support/orca/claude-profiles/p-good/home/settings.json", out)
+            self.assertEqual(
+                json.loads(alpha_path.read_text(encoding="utf-8")),
+                {"model": "model-new", "note": "fresh"},
+            )
+            self.assertFalse(gone_path.exists())
+            good_after = json.loads(good_path.read_text(encoding="utf-8"))
+            self.assertEqual(good_after["model"], "model-good")
+            self.assertEqual(good_after["hooks"], template["hooks"])
+            self.assertEqual(list(alpha_path.parent.glob(".settings-sync.*.tmp")), [])
+
+            replace_path = write_json(profiles / "p-replace" / "home" / "settings.json", {"model": "v1"})
+            replace_report = sync.inspect_target(replace_path, template, home, sync.DEFAULT_TEMPLATE)
+            incoming = write_json(replace_path.parent / "incoming.json", {"model": "v2"})
+            incoming.replace(replace_path)
+            with self.assertRaisesRegex(ValueError, "target changed before write"):
+                sync.apply_report(replace_report, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(json.loads(replace_path.read_text(encoding="utf-8")), {"model": "v2"})
+
+            missing_home = profiles / "p-missing" / "home"
+            missing_home.mkdir(parents=True)
+            write_json(profiles / "p-missing" / "profile.json", {"version": 1})
+            missing_path = missing_home / "settings.json"
+            missing_report = sync.inspect_target(missing_path, template, home, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(missing_report.status, "missing")
+
+            victim = write_json(Path(tmp) / "victim.json", {"keep": True})
+            victim_bytes = victim.read_bytes()
+            missing_path.symlink_to(victim)
+            with self.assertRaisesRegex(ValueError, "target appeared before write"):
+                sync.apply_report(missing_report, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(victim.read_bytes(), victim_bytes)
+
+            missing_path.unlink()
+            write_json(missing_path, {"model": "appeared"})
+            with self.assertRaisesRegex(ValueError, "target appeared before write"):
+                sync.apply_report(missing_report, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(json.loads(missing_path.read_text(encoding="utf-8")), {"model": "appeared"})
+            self.assertEqual(list(missing_home.glob(".settings-sync.*.tmp")), [])
+
+    def test_apply_refuses_retargeted_and_swapped_symlinks(self) -> None:
+        template = sync.load_template(sync.DEFAULT_TEMPLATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            file_a = write_json(Path(tmp) / "file-a.json", {"model": "a"})
+            file_b = write_json(Path(tmp) / "file-b.json", {"model": "b"})
+            victim = write_json(Path(tmp) / "victim.json", {"model": "victim"})
+            file_a_bytes = file_a.read_bytes()
+            file_b_bytes = file_b.read_bytes()
+            victim_bytes = victim.read_bytes()
+
+            link_path = home / ".claude" / "settings.json"
+            link_path.parent.mkdir(parents=True)
+            link_path.symlink_to(file_a)
+
+            real_inspect = sync.inspect_target
+
+            def inspect_and_retarget(path: Path, tmpl: dict, h: Path, tpath: Path) -> sync.TargetReport:
+                report = real_inspect(path, tmpl, h, tpath)
+                if path == link_path:
+                    link_path.unlink()
+                    link_path.symlink_to(file_b)
+                return report
+
+            with mock.patch.object(sync, "inspect_target", side_effect=inspect_and_retarget):
+                code, out, _ = run_cli("--home", str(home), "--apply")
+
+            self.assertEqual(code, 2)
+            self.assertIn("target symlink retargeted before write", out)
+            self.assertEqual(file_a.read_bytes(), file_a_bytes)
+            self.assertEqual(file_b.read_bytes(), file_b_bytes)
+            self.assertEqual(list(Path(tmp).glob(".settings-sync.*.tmp")), [])
+
+            reg_path = write_json(home / "reg.json", {"model": "reg"})
+            reg_report = sync.inspect_target(reg_path, template, home, sync.DEFAULT_TEMPLATE)
+            reg_path.unlink()
+            reg_path.symlink_to(victim)
+            with self.assertRaisesRegex(ValueError, "target symlink state changed before write"):
+                sync.apply_report(reg_report, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(victim.read_bytes(), victim_bytes)
+
+            link_c = home / "link-c.json"
+            link_c.symlink_to(file_a)
+            report_c = sync.inspect_target(link_c, template, home, sync.DEFAULT_TEMPLATE)
+            link_c.unlink()
+            write_json(link_c, {"model": "now-regular"})
+            with self.assertRaisesRegex(ValueError, "target symlink state changed before write"):
+                sync.apply_report(report_c, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(json.loads(link_c.read_text(encoding="utf-8")), {"model": "now-regular"})
+            self.assertEqual(file_a.read_bytes(), file_a_bytes)
+
+            mid = Path(tmp) / "mid.json"
+            mid.symlink_to(file_a)
+            chain = home / "chain.json"
+            chain.symlink_to(mid)
+            report_d = sync.inspect_target(chain, template, home, sync.DEFAULT_TEMPLATE)
+            mid.unlink()
+            mid.symlink_to(victim)
+            with self.assertRaisesRegex(ValueError, "target symlink retargeted before write"):
+                sync.apply_report(report_d, sync.DEFAULT_TEMPLATE)
+            self.assertEqual(victim.read_bytes(), victim_bytes)
+            self.assertEqual(file_a.read_bytes(), file_a_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

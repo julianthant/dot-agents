@@ -13,7 +13,8 @@ Completion requires evidence for every item:
   documented launcher exceptions (see [platform adapters](platform-adapters.md));
 - explicit-only skills carry both invocation flags;
 - new or changed scripts and their tests execute successfully;
-- changes in `~/.agents` are committed by logical category with explicit paths; nothing is pushed.
+- changes are committed on a worktree branch by logical category with explicit paths and land through a
+  pull request; the live checkout at `~/.agents` carries no uncommitted edit.
 
 Return a compact table with scope, added, updated, retired, unchanged, blocked, validation, backup path
 and commit.

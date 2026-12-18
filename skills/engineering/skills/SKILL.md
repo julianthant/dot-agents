@@ -32,7 +32,9 @@ per-agent visibility. Hashes show byte drift, not semantic quality or runtime co
 ## Ownership and exposure
 
 Every skill lives once in `~/.agents/skills/<bucket>/<name>/`, and every agent reads that copy (see
-[links](references/links.md)). A skill carries what it needs in its own folder (`references/`,
+[links](references/links.md)). Change it on a worktree branch of the dot-agents repository and land it
+through a pull request; never edit the live checkout at `~/.agents`, because an uncommitted edit there
+blocks every later update for every agent. A skill carries what it needs in its own folder (`references/`,
 `scripts/`, `assets/`) and names other skills instead of reading their files. A skill
 taken from upstream records its origin in frontmatter `metadata` (`source`, `source_path`,
 `source_version`, `license`); compare against that revision before changing it. Preserve precise
@@ -46,8 +48,8 @@ worker loads, so the description decides whether a skill gets picked. Operator-o
 typed-only (see [platform adapters](references/platform-adapters.md)). Before exposing, retiring or
 merging a skill, count its use with `python3 <this-skill>/scripts/usage.py --days 30`.
 
-For authorized mutations, state scope, back up affected originals, commit `~/.agents` first and check
-for concurrent edits before replacing files. Resolve conflicts from the user's policy, never by
+For authorized mutations, state scope and make them on a worktree branch from `origin/main`, never in
+the live checkout, and land them through a pull request. Resolve conflicts from the user's policy, never by
 modification time. Plugin installation or enabled-state changes require their own explicit
 authorization.
 

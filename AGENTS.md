@@ -44,7 +44,7 @@ operator's chat overrides both, because the operator is the principal.
 ## Tools
 
 - Browser work uses the `playwright-cli` skill. Explain and ask before another tool. Never use Chrome-extension automation or chrome-devtools, because those drive a signed-in browser.
-- Skills live once in `~/.agents/skills/<bucket>/<name>/`; edit them only there. Model routes belong in each tool's own instructions, never in skills, because a second copy drifts.
+- Skills live once in `~/.agents/skills/<bucket>/<name>/`. Change a skill, hook or shared instruction on a worktree branch of the dot-agents repository and land it through a pull request; never edit the live checkout at `~/.agents`, because an uncommitted edit there blocks every later update for every agent. Model routes belong in each tool's own instructions, never in skills, because a second copy drifts.
 
 ## Security
 

@@ -36,8 +36,10 @@ For each changed source:
 2. Show the user what would change and what our skills would need, then wait for approval.
 3. Port the approved changes into the `local` skill by hand; its files are adapted, so never copy
    upstream over them. Set the entry's `commit` and the skill's `metadata.source_version` to the new
-   SHA, update every citing file, run `python3 ~/.agents/skills/engineering/skills/scripts/audit.py` until
-   `broken_references` is empty, and commit in `~/.agents`.
+   SHA, update every citing file, run `python3 skills/engineering/skills/scripts/audit.py` until
+   `broken_references` is empty. Make these changes on a worktree branch of the dot-agents repository
+   and land them through a pull request, never in the live checkout at `~/.agents`, because an
+   uncommitted edit there blocks every later update for every agent.
 
 Sources without a recorded upstream are reported as such; add one to `sources.json` when it becomes
 known.

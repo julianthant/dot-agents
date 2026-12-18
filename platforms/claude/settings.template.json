@@ -1,0 +1,250 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.agents/hooks/context-handoff.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.agents/hooks/repeat-failure-guard.py"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/read-guard.mjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.agents/hooks/bash-guards.py"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      },
+      {
+        "matcher": "compact|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/read-guard.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.config/iterm2/cc-status"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.agents/hooks/repeat-failure-guard.py"
+          }
+        ]
+      }
+    ]
+  },
+  "skillOverrides": {
+    "ponytail:ponytail-review": "off",
+    "ponytail:ponytail-audit": "off",
+    "ui-3d": "name-only",
+    "ui-accessibility": "name-only",
+    "ui-audit": "name-only",
+    "ui-components": "name-only",
+    "ui-critique": "name-only",
+    "ui-dashboard": "name-only",
+    "ui-design-md": "name-only",
+    "ui-direction": "name-only",
+    "ui-library": "name-only",
+    "ui-mock": "name-only",
+    "ui-motion": "name-only",
+    "ui-polish": "name-only",
+    "ui-redesign": "name-only",
+    "ui-review": "name-only",
+    "ui-states": "name-only",
+    "ui-stress": "name-only",
+    "ui-style": "name-only",
+    "anthropic-skills:android-widget-builder": "off",
+    "anthropic-skills:built-in-browser": "off",
+    "anthropic-skills:chrome-browser": "off",
+    "anthropic-skills:computer-use": "off",
+    "anthropic-skills:deep-research": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:iphone-widget-builder": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:pdf": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:skill-creator": "off",
+    "anthropic-skills:xlsx": "off",
+    "research": "name-only",
+    "domain-modeling": "name-only",
+    "why": "name-only",
+    "analyze": "name-only",
+    "discuss": "name-only",
+    "verify-claim": "name-only",
+    "create-verification-skill": "name-only",
+    "maintain-verification-skill": "name-only",
+    "babysit": "off",
+    "fix-ci": "off",
+    "playwright-ci": "off",
+    "playwright-core": "off",
+    "playwright-frontend": "off",
+    "playwright-migration": "off",
+    "playwright-pom": "off",
+    "playwright-qa": "off"
+  },
+  "enabledPlugins": {
+    "chrome-devtools-mcp@claude-plugins-official": false,
+    "claude-code-setup@claude-plugins-official": false,
+    "claude-md-management@claude-plugins-official": false,
+    "code-review@claude-plugins-official": false,
+    "code-simplifier@claude-plugins-official": false,
+    "commit-commands@claude-plugins-official": false,
+    "context-budget@dotclaude": false,
+    "context7@claude-plugins-official": true,
+    "debug-fix@dotclaude": false,
+    "feature-dev@claude-plugins-official": false,
+    "figma@claude-plugins-official": false,
+    "frontend-design@claude-plugins-official": false,
+    "frontend-designer@dotclaude": false,
+    "mattpocock-skills@claude-plugins-official": false,
+    "modern-web-guidance@claude-plugins-official": false,
+    "playground@claude-plugins-official": false,
+    "playwright@claude-plugins-official": false,
+    "pr-review@dotclaude": false,
+    "pyright-lsp@claude-plugins-official": false,
+    "ralph-loop@claude-plugins-official": false,
+    "refactor@dotclaude": false,
+    "setupdotclaude@dotclaude": false,
+    "ship@dotclaude": false,
+    "skill-creator@claude-plugins-official": false,
+    "superdesign@claude-plugins-official": false,
+    "swift-lsp@claude-plugins-official": false,
+    "tdd@dotclaude": false,
+    "test-writer@dotclaude": false,
+    "ponytail@ponytail": true,
+    "vercel@claude-plugins-official": false,
+    "codex@openai-codex": true,
+    "engineering@synced": false,
+    "design@synced": false,
+    "write@synced": false
+  }
+}

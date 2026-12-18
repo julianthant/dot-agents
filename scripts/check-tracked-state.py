@@ -12,6 +12,7 @@ SOURCE_JSON = {
     ".skill-lock.json",
     "hooks/ci-wait.json",
     "hooks/no-local-tests.json",
+    "platforms/claude/settings.template.json",
     "skills/engineering/analyze/evals/evals.json",
     "skills/engineering/discuss/evals/evals.json",
     "skills/engineering/skills/evals/evals.json",

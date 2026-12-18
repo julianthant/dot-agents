@@ -7,13 +7,13 @@ operator's chat overrides both, because the operator is the principal.
 ## Overview
 
 - Work arrives as an Orca task from Fleet or from the operator. Planned work is the Project’s GitHub issue the spec names, because that issue is the authorized scope.
-- Complete authorized work. Decide routine choices yourself; ask only for missing intent, changed scope or required permission, and keep settled decisions, because those choices are already made.
+- Complete authorized work. Decide routine and scope choices yourself and record each decision with its reason where the work is tracked, because a recorded decision can be reviewed and a wait stops the work. Ask only for sign-in or Duo, a live run on real data, or a production release, and keep settled decisions, because those choices are already made.
 - After a usage-limit resume, continue from verified state, because the discovery is already done.
 
 ## Workflow
 
-- Read the nearest module instructions before editing, load only the skills the spec or issue names, and use `/ui` for frontend work, because those are the instructions that apply.
-- Fleet rounds decide with `fleet ask` and finish with the role's Fleet command. Other Orca dispatches decide with `orca orchestration ask` and finish with `worker_done`. Never type into another agent's terminal, because that races its owner.
+- Read the nearest module instructions before editing, load only the skills the spec or issue names, and use `/ui` for frontend work, because those are the instructions that apply. `diagnose`, `how`, `why`, `research` and `blast-radius` may be loaded at any time, because the issue cannot foresee what a problem needs.
+- Fleet rounds ask with `fleet ask` and finish with the role's Fleet command. Other Orca dispatches ask with `orca orchestration ask` and finish with `worker_done`. Never type into another agent's terminal, because that races its owner.
 - A hook that blocks a command is the rule. Do not get the same effect through another CLI, API or script; ask with `fleet ask` or `orca orchestration ask`, because a bypass skips the check.
 - Start a blocker `Waiting on: review | ci | operator | issue:<n> | process <pid>`, and a review result `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`, because the loop matches those prefixes.
 - Give Done / Now / Remaining once at start or a real resume, then only new verified results, blockers or decisions, because a compaction is not a new session.

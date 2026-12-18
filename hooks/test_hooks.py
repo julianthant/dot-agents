@@ -109,8 +109,8 @@ class HandoffTest(unittest.TestCase):
         message = out["hookSpecificOutput"]["additionalContext"]
         for instruction in (
             "Finish your current step",
-            "write a handoff file",
-            "fleet handoff --file <handoff path>",
+            "bring the progress journal up to date",
+            "fleet handoff --file <progress.md path>",
             "same lease and stops this session",
         ):
             self.assertIn(instruction, message)
@@ -152,6 +152,30 @@ class HandoffTest(unittest.TestCase):
         ))
         self.assertNotIn("fleet handoff", held)
         self.assertEqual(held, "Context: 350000 tokens used, 0 remaining.")
+
+    def test_reads_the_last_usage_from_the_transcript_tail(self):
+        usage = {"type": "assistant", "message": {"usage": {"input_tokens": 87500}}}
+        stale = {"type": "assistant", "message": {"usage": {"input_tokens": 1}}}
+        bulk = {"type": "user", "message": {"content": "x" * 600_000}}
+        empty = {"type": "assistant", "message": {}}
+        for session, rows in (
+            ("behind-bulk", [stale, usage, bulk, empty]),
+            ("after-bulk", [stale, bulk, usage, empty, {"type": "user"}]),
+            ("no-newline", [bulk, usage]),
+        ):
+            with self.subTest(session=session):
+                ending = "" if session == "no-newline" else "\n"
+                Path(self.payload["transcript_path"]).write_text(
+                    "\n".join(json.dumps(row) for row in rows) + ending
+                )
+                payload = {**self.payload, "session_id": session}
+                self.assertEqual(
+                    text(run("context-handoff.py", payload, **self.env)),
+                    "Context: 87500 tokens used, 262500 remaining.",
+                )
+        Path(self.payload["transcript_path"]).write_text(json.dumps(bulk) + "\n")
+        payload = {**self.payload, "session_id": "no-usage"}
+        self.assertEqual(run("context-handoff.py", payload, **self.env), "")
 
     def test_unknown_window_budget_points(self):
         session = "fallback"
@@ -210,7 +234,7 @@ class HandoffTest(unittest.TestCase):
                     text(self.context(at - 1, session=session)),
                 )
                 message = text(self.context(at, session=session))
-                self.assertIn("fleet handoff --file <handoff path>", message)
+                self.assertIn("fleet handoff --file <progress.md path>", message)
                 self.assertIn("same lease and stops this session", message)
                 self.assertEqual(
                     self.context(at, session=session), ""
@@ -239,7 +263,7 @@ class HandoffTest(unittest.TestCase):
             session="override",
             HANDOFF_AT_TOKENS="100000",
         ))
-        self.assertIn("fleet handoff --file <handoff path>", message)
+        self.assertIn("fleet handoff --file <progress.md path>", message)
 
     def test_oversized_override_hands_off_after_skipping_the_threshold(self):
         self.publish_window("backstop", 200000)
@@ -256,7 +280,7 @@ class HandoffTest(unittest.TestCase):
             session="backstop",
             HANDOFF_AT_TOKENS="250000",
         ))
-        self.assertIn("fleet handoff --file <handoff path>", message)
+        self.assertIn("fleet handoff --file <progress.md path>", message)
         self.assertEqual(self.context(
             200000,
             session="backstop",
@@ -355,6 +379,62 @@ class CiWaitHookTest(unittest.TestCase):
                 payload = {"tool_name": tool, "tool_input": {"command": "gh -R julianthant/hr-relay issue view 1"}}
                 out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
                 self.assertEqual(out["permissionDecision"], "deny")
+
+
+class BashGuardsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"TMPDIR": self.tmp.name, "CI_WAIT_GRANT": str(Path(self.tmp.name) / "grant.json")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def payload(self, command, **extra):
+        return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, **extra}
+
+    def test_matches_each_guard_run_alone(self):
+        for script, command in (("ci-wait.py", "gh run watch 1"), ("ci-wait.py", "gh issue view 7"),
+                                ("no_local_tests.py", "npm test"), ("no_local_tests.py", "ls")):
+            with self.subTest(script=script, command=command):
+                payload = self.payload(command, session_id="s")
+                self.assertEqual(run("bash-guards.py", payload, **self.env), run(script, payload, **self.env))
+        denied = json.loads(run("bash-guards.py", self.payload("gh run watch 1"), **self.env))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn("fleet watch ci <sha>", denied["permissionDecisionReason"])
+        self.assertEqual(run("bash-guards.py", self.payload("ls"), **self.env), "")
+
+    def test_joins_the_reasons_of_every_denying_guard(self):
+        env = {**self.env, **worker_env(self.tmp.name)}
+        for _ in range(3):
+            guard(self.tmp.name, "PostToolUseFailure", "gh run watch 1", **worker_env(self.tmp.name))
+        out = json.loads(run("bash-guards.py", self.payload("gh run watch 1", session_id="s"), **env))
+        decision = out["hookSpecificOutput"]
+        self.assertEqual(decision["hookEventName"], "PreToolUse")
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("worker report", decision["permissionDecisionReason"])
+        self.assertIn("fleet watch ci <sha>", decision["permissionDecisionReason"])
+
+    def test_one_failing_guard_does_not_drop_another_denial(self):
+        env = {"PATH": "", **self.env, "ORCA_TERMINAL_HANDLE": "w1"}
+
+        def raw(command):
+            return subprocess.run(
+                [sys.executable, str(HERE / "bash-guards.py")],
+                input=json.dumps(self.payload(command)),
+                capture_output=True,
+                check=False,
+                text=True,
+                env=env,
+            )
+
+        denied = raw("gh run watch 1")
+        self.assertEqual(denied.returncode, 0, denied.stderr)
+        self.assertIn("KeyError", denied.stderr)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        quiet = raw("ls")
+        self.assertEqual(quiet.returncode, 1)
+        self.assertIn("KeyError", quiet.stderr)
+        self.assertEqual(quiet.stdout, "")
 
 
 if __name__ == "__main__":

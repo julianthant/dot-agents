@@ -10,7 +10,7 @@ description: >-
 
 Goal: approved, published tickets. Stop when the request is already met. Chain `brainstorm`, `grill`, `spec`, then `architect` only for hard work and only up to the agreed sketch, then `tickets`, so each skill settles the next decision. Implementation waits for the tickets.
 
-When the operator asks for a planner, the orchestrator starts one with `fleet plan start --issue <n>`, and it does the same for red staging or production CI. Otherwise the orchestrator writes the tickets with the `tickets` skill. Both publish only with `fleet ticket`, so the milestone, card and blockers exist.
+When the operator asks for a planner, the orchestrator starts one with `fleet plan start --issue <n>`, and it does the same for red staging or production CI. Otherwise the orchestrator writes the tickets with the `tickets` skill. Preview native GitHub milestones, parent links, sub-issues, dependencies and PR groupings with the `tickets` skill. Approval to publish issues is separate from approval to start work.
 
 Start Grok explorers as described in [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so the goal is set before the brief.
 

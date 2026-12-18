@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 
 
@@ -330,6 +331,25 @@ def read_route(args, cwd):
     return "/api/status"
 
 
+def grant_path():
+    return Path(os.environ.get("CI_WAIT_GRANT") or Path.home() / ".config/agentic-loop/ci-wait-grant.json")
+
+
+def granted(command, cwd):
+    path = grant_path()
+    try:
+        grant = json.loads(path.read_text())
+        until, reason = float(grant["until"]), str(grant["reason"]).strip()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not reason or time.time() >= until:
+        return False
+    entry = {"at": time.time(), "until": until, "reason": reason, "cwd": cwd, "command": command}
+    with path.with_suffix(".log").open("a") as log:
+        log.write(json.dumps(entry) + "\n")
+    return True
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -353,6 +373,8 @@ def main():
                 if route == RUNS or any(repo_options(args)[:2] == ["pr", "checks"] for args in commands):
                     reason += f" {CI_WAIT}"
     except ValueError:
+        return
+    if reason and granted(command, cwd):
         return
     if reason:
         print(json.dumps({"hookSpecificOutput": {

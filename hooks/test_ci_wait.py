@@ -300,3 +300,30 @@ class UnservedRepoTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GrantTest(unittest.TestCase):
+    def decide(self, command, grant):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "grant.json"
+            if grant is not None:
+                path.write_text(json.dumps(grant))
+            env = {**worker_env(t), "CI_WAIT_GRANT": str(path)}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": t}
+            out = run("ci-wait.py", payload, **env)
+            log = path.with_suffix(".log")
+            entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else ""), entries
+
+    def test_an_unexpired_grant_allows_a_routed_read_and_logs_it(self):
+        command = "gh project field-list 5 --owner julianthant --format json"
+        decision, entries = self.decide(command, {"until": 4102444800, "reason": "board options"})
+        self.assertEqual(decision, "")
+        self.assertEqual([(e["reason"], e["command"]) for e in entries], [("board options", command)])
+
+    def test_reads_stay_denied_without_a_valid_grant(self):
+        command = "gh project field-list 5 --owner julianthant"
+        for grant in (None, {"until": 1, "reason": "expired"}, {"until": 4102444800, "reason": " "},
+                      {"until": 4102444800}, ["not", "an", "object"]):
+            with self.subTest(grant=grant):
+                self.assertEqual(self.decide(command, grant), ("deny", []))

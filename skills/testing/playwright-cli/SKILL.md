@@ -57,7 +57,7 @@ playwright-cli close
 4. **Save auth state** — `state-save auth.json` after login, `state-load auth.json` to skip login next time
 5. **Trace before debugging** — `tracing-start` before the failing step, not after
 6. **`run-code` for advanced scenarios** — when CLI commands aren't enough, drop into full Playwright API
-7. **Clean up sessions** — `close` or `close-all` when done; `kill-all` for zombie processes
+7. **Close what you open** — before you end the turn, hand off, or finish the task, run `playwright-cli -s=<name> close` for every session you opened, because the browser daemon outlives your process and nothing else reaps it. Never close a session you did not open; `kill-all` only on the operator's request
 8. **Descriptive filenames** — `screenshot --filename=checkout-step3.png` not `screenshot`
 9. **Mock external APIs only** — use `route` to intercept third-party services, not your own app
 10. **Persistent profiles for stateful flows** — `--persistent` keeps cookies and storage across restarts

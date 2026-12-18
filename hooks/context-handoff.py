@@ -13,9 +13,11 @@ FALLBACK_WINDOW = 350_000
 TAIL_BYTES = 262_144
 POINT_FRACTIONS = ((1, 4), (1, 2), (3, 4))
 HANDOFF = (
-    "Context limit reached. Finish your current step, write a handoff file, "
-    "then run `fleet handoff --file <handoff path>`: it starts your "
-    "successor on the same lease and stops this session."
+    "Context limit reached. Finish your current step and bring the progress "
+    "journal up to date, so its last entry states the next action. Then run "
+    "`fleet handoff --file <progress.md path>`: it starts your successor on "
+    "the same lease and stops this session. A reviewer passes its saved "
+    "findings file instead."
 )
 USAGE_KEYS = (
     "input_tokens",

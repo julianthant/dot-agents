@@ -109,8 +109,8 @@ class HandoffTest(unittest.TestCase):
         message = out["hookSpecificOutput"]["additionalContext"]
         for instruction in (
             "Finish your current step",
-            "write a handoff file",
-            "fleet handoff --file <handoff path>",
+            "bring the progress journal up to date",
+            "fleet handoff --file <progress.md path>",
             "same lease and stops this session",
         ):
             self.assertIn(instruction, message)
@@ -234,7 +234,7 @@ class HandoffTest(unittest.TestCase):
                     text(self.context(at - 1, session=session)),
                 )
                 message = text(self.context(at, session=session))
-                self.assertIn("fleet handoff --file <handoff path>", message)
+                self.assertIn("fleet handoff --file <progress.md path>", message)
                 self.assertIn("same lease and stops this session", message)
                 self.assertEqual(
                     self.context(at, session=session), ""
@@ -263,7 +263,7 @@ class HandoffTest(unittest.TestCase):
             session="override",
             HANDOFF_AT_TOKENS="100000",
         ))
-        self.assertIn("fleet handoff --file <handoff path>", message)
+        self.assertIn("fleet handoff --file <progress.md path>", message)
 
     def test_oversized_override_hands_off_after_skipping_the_threshold(self):
         self.publish_window("backstop", 200000)
@@ -280,7 +280,7 @@ class HandoffTest(unittest.TestCase):
             session="backstop",
             HANDOFF_AT_TOKENS="250000",
         ))
-        self.assertIn("fleet handoff --file <handoff path>", message)
+        self.assertIn("fleet handoff --file <progress.md path>", message)
         self.assertEqual(self.context(
             200000,
             session="backstop",

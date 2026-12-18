@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Every issue or pull request comment an agent posts itself ends with `Posted by <Agent> (<role>)`;
+  `worker`, `dev-auto` and `tickets` say where.
+- Skills, hooks and shared instructions change on a worktree branch and land through a pull request,
+  never in the live checkout; `skills` and `update` follow.
+- A `Kind: ui` ticket gets a reviewer after green task CI; `reviewer` loads `ui-review` and judges
+  the rendered interface.
 - `dev-auto` says when to run `fleet findings start` and what to do with its report.
 - Ten more exposed skills (nine `ui-*` skills and `architect`) carry the shorter description with
   `metadata.method`. `tdd` says that in a ticket round the seams are the ones the ticket names.

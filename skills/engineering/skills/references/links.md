@@ -2,7 +2,8 @@
 
 Every user-owned skill lives once in `~/.agents/skills/<bucket>/<name>/`, with its references,
 scripts and assets inside that folder. Buckets and what belongs in each are in the repository's
-`SCOPE.md`. Edit only there. Each agent reaches that copy as follows (UI paths
+`SCOPE.md`. Change it on a worktree branch of this repository and land it through a pull request,
+never in the live checkout, because an uncommitted edit there blocks every later update. Each agent reaches that copy as follows (UI paths
 rechecked 2026-11-02):
 
 | Agent | How it finds the shared skills | Upkeep |
@@ -41,16 +42,17 @@ Plugin and system caches are platform-owned; audit them only when a skill refere
 
 ## Change the inventory
 
-1. Back up affected paths into `~/.agents/backups/<timestamp>/` and commit the current state of
-   `~/.agents` (a local git repository, no remote) before replacing or retiring anything.
-2. Create, edit, rename or retire skills in their bucket under `~/.agents/skills/` only; retire a
+1. Create a worktree of the dot-agents repository on a new branch from `origin/main`, and make
+   every change below there, never in the live checkout at `~/.agents`, because an uncommitted
+   edit there blocks every later update for every agent.
+2. Create, edit, rename or retire skills in their bucket under `skills/` of that worktree; retire a
    skill by moving it to `deprecated/`, then delete it in a later change. A skill installed with the `skills`
    CLI lands flat in `~/.agents/skills/<name>/`: move it into its bucket and set its `localPath` in
    `.skill-lock.json`. Update every router and
    reference that names a changed skill.
-3. Run `python3 scripts/link_skills.py` (dry run), then `--apply`. A real folder that shadows a
-   shared skill needs `--replace --backup <dir>`.
-4. Run `python3 ~/.agents/scripts/skills_index.py` to regenerate `README.md`.
-5. When `~/.agents/AGENTS.md` or `~/.agents/platforms/codex.md` changed, run
+3. Run `python3 scripts/skills_index.py` in the worktree to regenerate `README.md`.
+4. Validate, commit by logical category, push the branch and open a pull request into `main`.
+5. After it lands and the live checkout has updated, run `python3 scripts/link_skills.py` (dry run),
+   then `--apply`, when a skill was added, renamed or removed. A real folder that shadows a shared
+   skill needs `--replace --backup <dir>`. When `AGENTS.md` or `platforms/codex.md` changed, run
    `python3 scripts/build_instructions.py`; Claude imports the shared file directly.
-6. Validate, then commit by logical category.

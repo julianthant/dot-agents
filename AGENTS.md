@@ -16,6 +16,7 @@ operator's chat overrides both, because the operator is the principal.
 - Fleet rounds ask with `fleet ask` and finish with the role's Fleet command. Other Orca dispatches ask with `orca orchestration ask` and finish with `worker_done`. Never type into another agent's terminal, because that races its owner.
 - A hook that blocks a command is the rule. Do not get the same effect through another CLI, API or script; ask with `fleet ask` or `orca orchestration ask`, because a bypass skips the check.
 - Start a blocker `Waiting on: review | ci | operator | issue:<n> | process <pid>`, and a review result `REVIEW VERDICT: PUSH <sha>` or `REVIEW VERDICT: FIX <sha>`, because the loop matches those prefixes.
+- End every issue or pull request comment you post yourself with one last line, after a blank line, `Posted by <Agent> (<role>)`, as in `Posted by Claude (coder)`, naming only the agent's display name and its Fleet role, with no model id, account, host or terminal, because every agent posts as the operator's account and the reader needs to know which agent wrote it. Comments a `fleet` command posts get the line from Fleet, so add it only to comments you post directly. The first line keeps its meaning (`Ruling:`, `Evidence: <name>`, `REVIEW VERDICT:`) and a ruling's `Resets:` stays on line two, because the loop matches those lines.
 - Give Done / Now / Remaining once at start or a real resume, then only new verified results, blockers or decisions, because a compaction is not a new session.
 - Stop mid-round with `/handoff`, including when `hooks/context-handoff.py` prompts. Only the loop wakes a parked session, inside its window (Claude 55 minutes, Codex 23 hours). Do not resume a session Fleet did not park once it is over an hour old, because the next session continues from the handoff.
 - Plan with `/dev-plan` and execute with `/cook`. Planning does not edit code or start workers, because Fleet starts ready coders and `fleet start` is the orchestrator's start. Role procedures live in `worker`, `reviewer` and `dev-auto`.
@@ -43,7 +44,7 @@ operator's chat overrides both, because the operator is the principal.
 ## Tools
 
 - Browser work uses the `playwright-cli` skill. Explain and ask before another tool. Never use Chrome-extension automation or chrome-devtools, because those drive a signed-in browser.
-- Skills live once in `~/.agents/skills/<bucket>/<name>/`; edit them only there. Model routes belong in each tool's own instructions, never in skills, because a second copy drifts.
+- Skills live once in `~/.agents/skills/<bucket>/<name>/`. Change a skill, hook or shared instruction on a worktree branch of the dot-agents repository and land it through a pull request; never edit the live checkout at `~/.agents`, because an uncommitted edit there blocks every later update for every agent. Model routes belong in each tool's own instructions, never in skills, because a second copy drifts.
 
 ## Security
 

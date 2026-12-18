@@ -1,7 +1,0 @@
-# Two sessions
-
-The operator's assistant runs as two sessions, because forwarded worker mail and operator requests compete for one context and mail arriving mid-request interrupts the operator's work.
-
-- The mail session is titled `orchestrator` and is the one registered for mail. Until Fleet stops forwarding worker mail, it clears every forwarded item in the same sweep as this skill describes, because no worker waits on it. It never messages the operator session. Only sign-in or Duo, a live run on real data, and a production release go to the operator, each as one entry in `.work/handoffs/operator-inbox.md` in the project's main checkout: UTC time, issue, a one-line question that names the case with the phrase the skill lists, two lines of context with the comment URL, a recommendation, and the forwarded message id. In the same sweep it tells the worker to continue everything that does not depend on the answer.
-- The operator session is titled `operator`. It is not registered for mail, so Orca does not wake it for workers. It reads fleet state, explains it, and runs `fleet` commands when the operator asks. It reads the operator inbox only when idle, never in the middle of an operator request. It posts each answer as a `Ruling:` on the issue, ending with `Posted by <Agent> (operator)`, and removes the entry. The mail session relays that ruling to the worker on its next sweep.
-- Each session sweeps on its own cron. The operator session also confirms the mail session's terminal is alive, and restarts it from its brief if it is gone.

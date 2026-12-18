@@ -12,7 +12,7 @@ From the project's checkout:
 fleet ticket-check start
 ```
 
-It starts one session on the orchestrator's route from the machine config. A repeat on the same
+It starts one session on `roles.orchestrator` from the machine config. A repeat on the same
 UTC day finds the running session. The session holds no lease, edits no code and no issue, and
 sends its findings in its final report, each with issue numbers and `file:line` evidence.
 

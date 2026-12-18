@@ -15,7 +15,7 @@ metadata:
 
 Goal: leave a handoff a fresh agent can resume from, because this conversation will not be there.
 
-For a leased Fleet session, use the main checkout’s `roadmap/tickets/<leader>/`. Record the member numbers, SHA, role, stage, evidence, blockers and next action. For an operator-selected project handoff, save `handoff-coder.md` and run `fleet done --project-handoff` from the ticket worktree. For a session transfer run `fleet handoff --file <path>`. On exit 75 keep renewing and retry at the next renewal. Stop on success and skip the generic dispatch steps below.
+For a leased Fleet session the handoff is the progress journal, `progress.md` under the main checkout’s `roadmap/tickets/<leader>/`, so write no separate file. Make sure its last entry states the member numbers, SHA, stage, blockers and next action. For a session transfer run `fleet handoff --file <that progress.md>`. For an operator-selected project handoff, copy the journal to `handoff-coder.md` beside it and run `fleet done --project-handoff` from the ticket worktree, because that command refuses without the file. A reviewer keeps no journal: it saves its SHA, checks, draft findings and next action in the same folder and passes that file to `fleet handoff --file`. On exit 75 keep renewing and retry at the next renewal. Stop on success and skip the generic dispatch steps below.
 
 For other sessions, save a uniquely named Markdown file in an existing writable worktree scratch area that `git check-ignore -- <relative-path>` already ignores, or in the session scratchpad if none qualifies, so the file is not committed.
 

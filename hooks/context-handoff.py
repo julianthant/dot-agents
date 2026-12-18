@@ -10,6 +10,7 @@ from pathlib import Path
 from orca_worker import is_worker
 
 FALLBACK_WINDOW = 350_000
+TAIL_BYTES = 262_144
 POINT_FRACTIONS = ((1, 4), (1, 2), (3, 4))
 HANDOFF = (
     "Context limit reached. Finish your current step, write a handoff file, "
@@ -32,13 +33,8 @@ def read_window(session):
     return size if size > 0 else None
 
 
-def read_transcript(path):
-    used = 0
-    try:
-        lines = Path(path).read_text().splitlines()
-    except OSError:
-        return used
-    for line in lines:
+def last_usage(lines):
+    for line in reversed(lines):
         try:
             record = json.loads(line)
         except ValueError:
@@ -47,8 +43,25 @@ def read_transcript(path):
             continue
         usage = (record.get("message") or {}).get("usage")
         if usage:
-            used = sum(usage.get(key) or 0 for key in USAGE_KEYS)
-    return used
+            return sum(usage.get(key) or 0 for key in USAGE_KEYS)
+    return None
+
+
+def read_transcript(path):
+    try:
+        with open(path, "rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            span = TAIL_BYTES
+            while True:
+                start = max(0, size - span)
+                stream.seek(start)
+                lines = stream.read(size - start).split(b"\n")
+                used = last_usage(lines[1:] if start else lines)
+                if used is not None or not start:
+                    return used or 0
+                span *= 2
+    except OSError:
+        return 0
 
 
 def handoff_at(window):

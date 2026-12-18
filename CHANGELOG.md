@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fleet has no orchestrator session: `dev-auto` is one operator's-assistant session that answers listed
+  questions with `fleet decisions answer` on the operator's word, and `two-sessions` is gone.
+  `worker`, `tickets`, `dev-plan`, the shared `AGENTS.md` and Claude's instructions describe the
+  "Needs you" list, the wait clock, the failure ladder and gates cleared by `Evidence: <gate>`.
 - Every issue or pull request comment an agent posts itself ends with `Posted by <Agent> (<role>)`;
   `worker`, `dev-auto` and `tickets` say where.
 - Skills, hooks and shared instructions change on a worktree branch and land through a pull request,

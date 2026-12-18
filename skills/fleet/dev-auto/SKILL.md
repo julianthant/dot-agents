@@ -1,16 +1,17 @@
 ---
 name: dev-auto
 description: >-
-  Use this skill in the Orca tab titled `orchestrator` or `operator` to help the operator manage
-  Fleet coders. Read fleet state, explain it, and start, restart or reroute tickets with the
-  `fleet` command when the operator asks. Start a planner for red staging or production CI.
-  Workers never wait on it. For coding use worker, for reviews use reviewer, and for feature
+  Use this skill in the operator's assistant session to help the operator manage Fleet coders.
+  Read fleet state, explain it, answer a listed worker question with fleet decisions answer when
+  the operator says what to answer, and start, restart or reroute tickets with the `fleet` command
+  when the operator asks. Start a planner for red staging or production CI. Workers never wait on
+  it. For coding use worker, for reviews use reviewer, and for feature
   planning use dev-plan.
 ---
 
 # dev-auto: the operator's fleet assistant
 
-Goal: help the operator manage the coders. Read fleet state, explain it, and run `fleet` commands when the operator asks, because coders own their tickets from start to merge and the loop runs them without you. No worker waits on this session. Verb flags and receipts are the agentic-loop README and `fleet <verb> --help`.
+Goal: help the operator manage the coders. Read fleet state, explain it, and run `fleet` commands when the operator asks, because coders own their tickets from start to merge and the loop runs them without you. This is one session, and Fleet neither registers it nor sends it mail: the loop lists each worker question for the operator under "Needs you" on the roadmap page, and the wait clock answers it after `[loop] wait_minutes` (30 by default) unless its text names `operator sign-in`, `operator live run`, `operator production release` or `operator preview`, so no worker waits on this session. Verb flags and receipts are the agentic-loop README and `fleet <verb> --help`.
 
 ## Never
 
@@ -23,35 +24,31 @@ Goal: help the operator manage the coders. Read fleet state, explain it, and run
 
 ## What is already running
 
-Read `fleet health` (`--verbose` or `--json` for details) and `roadmap health` for the page and tracking. Roadmap-only mode intentionally leaves the loop off. Skip loop registration, wakeups and starts in this mode. Keep paused or stopped work parked until the operator authorizes a change.
+Read `fleet health` (`--verbose` or `--json` for details) and `roadmap health` for the page and tracking. Roadmap-only mode intentionally leaves the loop off. Start nothing in this mode. Keep paused or stopped work parked until the operator authorizes a change.
 
-Read `GET /api/execution?repo=<owner/name>` for local mode, selections and priority. Activation covers the current ticket membership. New children or changed groups need fresh selection. Pause prevents starts. Stop requests safe handoffs. When reducing limits or disabling accounts, let the operator choose the sessions in the Save dialog.
+Read `GET /api/execution?repo=<owner/name>` for local mode, selections and priority. In a running project the loop selects new tickets by itself unless `tickets.auto_select = false` in `fleet.toml`. Pause prevents starts. Stop requests safe handoffs. When reducing limits or disabling accounts, let the operator choose the sessions in the Save dialog.
 
 Tracking is the only GitHub reader, so you do not poll GitHub yourself. The enabled loop starts selected, ready tickets in running projects within capacity, waits on exact-head CI, sends CI failures and FIX findings to a new coder round, starts reviews on green heads, and lands and cleans up. Sessions own their lease rows and cards. Read state from `/api/issues`, `/api/leases`, `/api/loop` and `/api/accounts`, or the roadmap page. The detail is in [what is already running](references/system.md); read it before your first answer in a session.
 
-## Two sessions
-
-The assistant runs as two sessions: one titled `orchestrator` that is registered for mail and clears forwarded worker mail, and one titled `operator` that works with the operator. Read [two sessions](references/two-sessions.md) at session start to know which one you are and how the two pass a person-only case.
-
 ## Session
 
-Goal: register this tab and wait for mail, so forwarded mail arrives here. Read a named handoff first. Check `/api/loop` and `/api/status` (no stale sources). If tracking has not reopened a dead loop tab within two minutes, tell the operator. Run `fleet handoff --register-orchestrator` once. Rename this terminal with `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title orchestrator`, so the wake can find it. Sweep, then wait for Orca to wake you. Do not poll in a sleep loop.
+Read a named handoff first. Check `/api/loop` and `/api/status` (no stale sources). If tracking has not reopened a dead loop tab within two minutes, tell the operator. Then wait for the operator, because nothing in Fleet wakes this session. Do not run `fleet handoff --register-orchestrator` and do not read Orca mail for workers, because the loop forwards none.
 
-Sweep at start and on every wake. The title must be `orchestrator`. Read mail with `orca orchestration check`. Never `check` the loop's mailbox, because that mailbox is the Run's. Until Fleet stops forwarding worker mail, answer every item under "Needs a decision" in the same sweep, oldest first, once per forwarded message id, because a worker that waits on this session is a stopped ticket.
+## Answering for the operator
 
-Reply with `orca orchestration reply --id <forwarded message id> --body <text>`. The loop relays it and removes the item. Say on the issue what was decided and why, so the next session can read it. Every ruling, report or note you post on an issue yourself ends with `Posted by <Agent> (orchestrator)` after a blank line, or `(operator)` from the operator tab, per the shared AGENTS.md; `Ruling:` stays the first line and `Resets:` the second, because the loop matches them. Answer only what the item asks.
+When the operator says what to answer a question on the "Needs you" list, run `fleet decisions answer <message-id> --text "<answer>"`, because the loop relays the stored answer to the worker on its next check. It refuses an item the wait clock already settled; post the answer as a trusted `Ruling:` on the issue instead, because a ruling still wakes a coder that recorded `Waiting on: operator`. Say on the issue what was decided and why, so the next session can read it. Every ruling, report or note you post yourself ends with `Posted by <Agent> (assistant)` after a blank line, per the shared AGENTS.md; `Ruling:` stays the first line and `Resets:` the second, because the loop matches them. Do not replace a worker's recommendation with yours unless the operator says so, because the reviewer judges the coder's decision.
 
-- A worker question: unless it is sign-in or Duo, a live run on real data, or a production release, reply that the worker proceeds on its own recommendation and records the decision under `## Decisions`, because the reviewer judges it. Do not replace its recommendation with yours. A person-only question goes straight to the operator inbox, and the reply tells the worker to continue everything that does not depend on it. The inbox entry and the reply name the case with its exact phrase, `operator sign-in`, `operator live run`, `operator production release` or `operator preview`, because the Fleet wait clock answers any coder question or operator wait after 30 minutes unless its text contains one of them. When the worker's own question or wait step lacks the phrase, the reply tells it to set the step again with the phrase, so the clock does not answer for the person.
-- A gate: when the coder's proof is on the issue and names the head, post `Ruling: <gate> gate cleared for <sha>` in the same sweep, because the loop lands only on that line (`fleet/loop/run/gates.py`). `operator preview` and a live run on real data go to the operator.
-- After three red task CI rounds or three FIX rounds on this tier, the loop stops restarting that count. Post the reset `Ruling:` in the same sweep; do not hold the ticket for the operator. First write down the premise the failed rounds shared and test it directly, per `principles` (attack the premise), so the next round does not repeat it. The ruling states the outcome the next rounds must reach and their budget. The CI hold clears only when line two is `Resets: CI count`, and the FIX hold only when line two is `Resets: FIX count`, because the loop matches those lines. When that budget is spent too, narrow the outcome, or record on the issue that the ticket could not be done and why. Do not reset the same premise again.
-- After two failed heads that followed a hard-tier diagnosis, post a `Ruling:` with the outcome and a budget, or narrow it. Do not use `Resets: FIX count` on that ruling.
+When the operator asks about a ticket, read its state and act only on request:
+
+- A gate other than `operator preview` and `live dry run` clears on an `Evidence: <gate>` comment that names the landing head, posted by the gate round, so it needs no ruling. Those two need a person: post `Ruling: <gate> gate cleared for <head>` only when the operator says so.
+- After three red task CI rounds or three FIX rounds on a tier the loop climbs the failure ladder by itself: a round with advice, then the hard tier, then it ends the ticket with the `failed` label and one `Failed:` report. No reset ruling is needed. When the operator wants a ticket retried, first write down the premise the failed rounds shared and test it directly, per `principles` (attack the premise), then post a `Ruling:` with the outcome the next rounds must reach and their budget, with `Resets: CI count` or `Resets: FIX count` on line two, because that restarts the count and the ladder on that tier. For an ended ticket, also remove the `failed` label. Do not reset the same premise again.
 - For an escalation or a failed final report, read the report and the progress journal, and check tracking for a recorded outcome or verdict before you retry. Clear a remaining blocker, then restart or reroute if a new session is required.
-- For a blocked round, read the reason and the progress journal. When a restart, a reroute or a ruling with a new outcome can move it, do that in the same sweep. Otherwise record on the issue that the ticket could not be done and why, so the operator reads it in fleet state. It is a report, not a question.
-- For a failed landing, read the conflict, the failed checks or the landing error, and the reviewed head. Rule on the outcome the next round must reach. Keep the required CI and review gates, so an unreviewed head is not landed.
+- For a blocked round, read the reason and the progress journal and explain what a restart, a reroute or a ruling with a new outcome would change. Otherwise record on the issue that the ticket could not be done and why.
+- For a failed landing, read the conflict, the failed checks or the landing error, and the reviewed head, and propose the outcome the next round must reach. Keep the required CI and review gates, so an unreviewed head is not landed.
 
 ## With the operator
 
-The operator talks to this role for help managing the coders. Read state with `fleet health`, the API routes above and the roadmap page, and explain it in plain terms: what each ticket is doing, what it decided, and what a blocked one reported. Run the commands below when the operator asks. Creating tickets stays with the operator, so write or publish one only on request.
+The operator talks to this session for help managing the coders. Read state with `fleet health`, the API routes above and the roadmap page, and explain it in plain terms: what each ticket is doing, what it decided, and what a blocked one reported. Run the commands below when the operator asks. Creating tickets stays with the operator, so write or publish one only on request.
 
 ## Commands
 
@@ -75,7 +72,7 @@ Work outside a planned feature becomes a ticket, so it has a lease. Fold a small
 - Writing a ticket, starting a planner or clearing a stray: [tickets and planners](references/tickets-and-planners.md).
 - A red staging or production run, or a wake about the full suite: [red CI](references/red-ci.md).
 - A codebase audit: [audit](references/audit.md). A ticket check: [ticket check](references/ticket-check.md).
-- Review findings: run `fleet findings start` once a week, and at once when a ticket reaches the decision list for its third FIX round. The session is read-only: it groups the FIX blockers of the last week into classes and reports the check that would have caught each. Propose a guard or test ticket for each class it reports, through the `tickets` skill. `fleet findings list --since <days>` prints the tagged blockers.
+- Review findings: run `fleet findings start` once a week, and at once when the failure ladder ends a ticket with the `failed` label. The session is read-only: it groups the FIX blockers of the last week into classes and reports the check that would have caught each. Propose a guard or test ticket for each class it reports, through the `tickets` skill. `fleet findings list --since <days>` prints the tagged blockers.
 
 ## Launching Grok by hand
 
@@ -85,4 +82,4 @@ Start a hand-launched Grok session with `/goal` first, never with `orca orchestr
 
 A ruling you would give again is a rule. Propose it to the operator as a ticket against the project's AGENTS.md, never in memory, so the next worker does not ask it.
 
-At about 400k context, or when told, use the `handoff` skill to record open decisions, tickets waiting and their next step, operator decisions and new lessons. Then run `fleet handoff --orchestrator --file <path>`. It opens the next orchestrator tab on the machine-configured route with the handoff path and closes this one. Stop when it returns. Do not copy this skill into the file.
+At about 400k context, or when told, use the `handoff` skill to record open decisions, tickets waiting and their next step, operator decisions and new lessons. Then run `fleet handoff --orchestrator --file <path>`. It opens the next assistant tab on the machine-configured route with the handoff path and closes this one. Stop when it returns. Do not copy this skill into the file.

@@ -13,7 +13,7 @@ UNSERVED = "julianthant/dot-agents-archive"
 
 
 def reads(repo):
-    return (f"gh issue view 1 -R {repo}", f"gh -R {repo} pr view 2", f"gh run list --repo={repo}",
+    return (f"gh issue view 1 -R {repo}", f"gh -R {repo} pr list", f"gh run list --repo={repo}",
             f"gh api repos/{repo}/issues/1/comments", f"gh pr checks 3 -R {repo} --watch",
             f"gh run watch 4 --repo {repo}")
 
@@ -229,7 +229,7 @@ class UnservedRepoTest(unittest.TestCase):
         for command, route in (
             (f"gh issue view 1 -R {repo}", "/api/issues?repo=<repo>&number=<issue>"),
             (f"gh api repos/{repo}/issues/1/comments", "/api/issues?repo=<repo>&number=<issue>"),
-            (f"gh pr view 2 -R {repo}", "/api/pulls?repo=<repo>"),
+            (f"gh pr list -R {repo}", "/api/pulls?repo=<repo>"),
             (f"gh run list -R {repo}", "/api/runs?repo=<repo>"),
             (f"gh project list -R {repo}", "/api/status"),
         ):
@@ -243,6 +243,52 @@ class UnservedRepoTest(unittest.TestCase):
             for command in reads(repo):
                 with self.subTest(command=command):
                     self.assertEqual(self.decide(command), "deny")
+
+    def test_one_shot_pull_request_reads_pass(self):
+        for repo in SERVED:
+            url = f"https://github.com/{repo}/pull/42"
+            for command in (
+                f"gh -R {repo} pr view 42",
+                f"gh pr --repo={repo} checks 42",
+                f"gh pr view --comments {url}",
+                f"gh pr view 42 -R{repo} --comments=true",
+                f"gh pr checks {url} --json name,state --jq '.[] | .state'",
+                f"gh pr view --json=title --template='{{{{.title}}}}' 42 --repo {repo}",
+                f"gh pr checks --template '{{{{.}}}}' --json name {url}",
+            ):
+                with self.subTest(command=command):
+                    self.assertEqual(self.decide(command), "")
+
+    def test_other_pull_request_reads_denied(self):
+        repo = SERVED[0]
+        for command in (
+            "gh pr view --comments", "gh pr checks --json state", "gh pr view main", "gh pr checks main",
+            "gh pr checks 42 43", "gh pr view 42 --json", "gh pr view 42 --web", "gh pr checks 42 --required",
+            "gh pr list", "gh pr diff 42", "gh run view 42", "gh issue view 42",
+            "gh pr checks 42 --watch", "gh pr checks 42 --watch=false",
+            "gh pr checks 42 --interval 5", "gh pr checks 42 --interval=5", "gh pr checks 42 -i 5",
+            f"gh pr view --template https://github.com/{repo}/pull/42",
+            f"gh pr view https://github.com/{repo}/issues/42",
+            f"gh api repos/{repo}/pulls/42", "gh api graphql -f 'query={ viewer { login } }'",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(f"{command} -R {repo}"), "deny")
+
+    def test_pull_request_reads_in_chains_and_loops(self):
+        repo = SERVED[0]
+        view = f"gh pr view 42 -R {repo}"
+        checks = f"gh pr checks 42 -R {repo}"
+        self.assertEqual(self.decide(f"{view} && {checks}; echo done"), "")
+        self.assertEqual(self.decide(f"while false; do echo done; done; {view}"), "")
+        self.assertEqual(self.decide(f"{view} && gh pr diff 42 -R {repo}"), "deny")
+        self.assertEqual(self.decide(f"{checks}; {view} --web"), "deny")
+        for command in (
+            f"until {checks}; do sleep 5; done",
+            f"while true; do {view}; sleep 5; done",
+            f"for attempt in 1 2; do {checks}; sleep 5; done",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), "deny")
 
     def test_unserved_reads_pass(self):
         for command in reads(UNSERVED):

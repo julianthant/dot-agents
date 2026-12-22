@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Route tracked GitHub reads and CI waits through Fleet."""
+"""Route tracked GitHub reads and CI waits through Fleet, with one-shot PR exceptions.
+
+PR view and checks require a number or pull URL and accept --json, --jq,
+--template and -R/--repo. PR view also accepts --comments.
+"""
 
 from contextlib import suppress
 import json
@@ -77,14 +81,20 @@ def shell_source(command):
 
 
 def gh_commands(command):
-    for words in shell_commands(command):
+    for words, in_loop in shell_commands_with_loops(command):
         if PurePosixPath(words[0]).name in ("gh", "gh.exe"):
-            yield words[1:]
+            yield words[1:], in_loop
 
 
 def shell_commands(command):
+    for words, _ in shell_commands_with_loops(command):
+        yield words
+
+
+def shell_commands_with_loops(command):
     words = []
     redirect = False
+    loop_depth = 0
     for token in SHELL_TOKENS.finditer(shell_source(command) + "\n"):
         if token["comment"]:
             continue
@@ -94,16 +104,22 @@ def shell_commands(command):
         if not token["separator"]:
             word, = shlex.split(token[0])
             if not redirect:
-                words.append(word)
+                words.append((token[0], word))
             redirect = False
             continue
         redirect = False
-        while words and (words[0] in ("command", "exec", "env", "time", "!", "if", "elif",
-                                     "then", "else", "do", "while", "until", "{")
-                         or re.match(r"[A-Za-z_][A-Za-z_0-9]*=", words[0])):
+        while words and (words[0][1] in ("command", "exec", "env", "time", "!", "if", "elif",
+                                        "then", "else", "do", "while", "until", "{")
+                         or re.match(r"[A-Za-z_][A-Za-z_0-9]*=", words[0][1])):
+            if words[0][0] in ("while", "until"):
+                loop_depth += 1
             words.pop(0)
         if words:
-            yield words
+            if words[0][0] in ("for", "select"):
+                loop_depth += 1
+            elif words[0][0] == "done" and loop_depth:
+                loop_depth -= 1
+            yield [word for _, word in words], bool(loop_depth)
         words = []
 
 
@@ -311,6 +327,26 @@ def report_denied(event):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=FLEET_TIMEOUT, check=False)
 
 
+def pr_snapshot(action, args):
+    target = ""
+    options = iter(args)
+    for arg in options:
+        flag, equals, value = arg.partition("=")
+        if flag in ("--json", "--jq", "--template", "-R", "--repo"):
+            if not equals and next(options, None) is None:
+                return False
+        elif arg.startswith("-R") and len(arg) > 2:
+            continue
+        elif action == "view" and flag == "--comments" and (not equals or value in ("true", "false")):
+            continue
+        elif not target and arg and not arg.startswith("-"):
+            target = arg
+        else:
+            return False
+    url = ITEM_URL.fullmatch(target)
+    return bool(re.fullmatch(r"[0-9]+", target) or (url and url[2].lower() == "pull"))
+
+
 def read_route(args, cwd):
     args = repo_options(args)
     category, action = (args + ["", ""])[:2]
@@ -327,6 +363,8 @@ def read_route(args, cwd):
     if category == "issue":
         return ISSUE if action == "view" else ISSUES
     if category == "pr":
+        if action in ("view", "checks") and pr_snapshot(action, args[2:]):
+            return None
         return PULLS
     return "/api/status"
 
@@ -358,19 +396,21 @@ def main():
         command = (event.get("tool_input") or {}).get("command", "")
         cwd = event.get("cwd") or "."
         origin = "" if re.search(r"\bGH_REPO=|(?:^|[\s;&|(])(?:cd|pushd)\b", command) else cwd
-        commands = [args for args in gh_commands(command) if served(args, origin)]
+        commands = [(args, in_loop) for args, in_loop in gh_commands(command) if served(args, origin)]
         reason = ""
-        for args in commands:
+        for args, in_loop in commands:
             words = repo_options(args)
-            if words[:2] == ["run", "watch"] or (words[:2] == ["pr", "checks"]
-                    and any(arg in ("--watch", "--watch=true", "-w") for arg in words)):
+            if (words[:2] == ["run", "watch"]
+                    or (words[:2] in (["pr", "view"], ["pr", "checks"]) and in_loop)
+                    or (words[:2] == ["pr", "checks"]
+                        and any(arg in ("--watch", "--watch=true", "-w") for arg in words))):
                 reason = CI_WAIT
                 break
         if not reason:
-            route = next((route for args in commands if (route := read_route(args, cwd))), None)
+            route = next((route for args, _ in commands if (route := read_route(args, cwd))), None)
             if route:
                 reason = f"Request {route} from FLEET_API_URL."
-                if route == RUNS or any(repo_options(args)[:2] == ["pr", "checks"] for args in commands):
+                if route == RUNS or any(repo_options(args)[:2] == ["pr", "checks"] for args, _ in commands):
                     reason += f" {CI_WAIT}"
     except ValueError:
         return

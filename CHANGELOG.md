@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ci-wait` no longer covers `julianthant/hr-relay`, which stopped using Fleet. Its `gh` issue, pull
+  request and CI reads run directly. `dot-agents` and `agentic-loop` keep the Fleet route.
 - Fleet has no orchestrator session: `dev-auto` is one operator's-assistant session that answers listed
   questions with `fleet decisions answer` on the operator's word, and `two-sessions` is gone.
   `worker`, `tickets`, `dev-plan`, the shared `AGENTS.md` and Claude's instructions describe the

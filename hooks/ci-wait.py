@@ -29,7 +29,7 @@ RUNS = "/api/runs?repo=<repo>"
 ISSUES = "/api/issues?repo=<repo>"
 ISSUE = ISSUES + "&number=<issue>"
 PULLS = "/api/pulls?repo=<repo>"
-SERVED = {"julianthant/hr-relay", "julianthant/dot-agents", "julianthant/agentic-loop"}
+SERVED = {"julianthant/dot-agents", "julianthant/agentic-loop"}
 SHELL_TOOLS = {"Bash", "run_terminal_command", "run_terminal_cmd"}
 SLUG = re.compile(r"([^/:]+)/([^/]+?)(?:\.git)?/*$")
 ITEM_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/[0-9]+/?(?:[?#].*)?$", re.I)

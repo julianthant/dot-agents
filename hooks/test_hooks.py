@@ -376,7 +376,7 @@ class CiWaitHookTest(unittest.TestCase):
     def test_routes_grok_shell_reads(self):
         for tool in ("run_terminal_command", "run_terminal_cmd"):
             with self.subTest(tool=tool):
-                payload = {"tool_name": tool, "tool_input": {"command": "gh -R julianthant/hr-relay issue view 1"}}
+                payload = {"tool_name": tool, "tool_input": {"command": "gh -R julianthant/dot-agents issue view 1"}}
                 out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
                 self.assertEqual(out["permissionDecision"], "deny")
 

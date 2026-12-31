@@ -8,8 +8,8 @@ from pathlib import Path
 
 from test_hooks import HERE, run, worker_env
 
-SERVED = ("julianthant/hr-relay", "julianthant/dot-agents", "julianthant/agentic-loop")
-UNSERVED = "julianthant/dot-agents-archive"
+SERVED = ("julianthant/dot-agents", "julianthant/agentic-loop")
+UNSERVED = "julianthant/hr-relay"
 
 
 def reads(repo):

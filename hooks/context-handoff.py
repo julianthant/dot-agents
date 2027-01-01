@@ -14,10 +14,8 @@ TAIL_BYTES = 262_144
 POINT_FRACTIONS = ((1, 4), (1, 2), (3, 4))
 HANDOFF = (
     "Context limit reached. Finish your current step and bring the progress "
-    "journal up to date, so its last entry states the next action. Then run "
-    "`fleet handoff --file <progress.md path>`: it starts your successor on "
-    "the same lease and stops this session. A reviewer passes its saved "
-    "findings file instead."
+    "notes up to date, so the last entry states the next action. Then load the "
+    "`handoff` skill, write the handoff file and report its absolute path."
 )
 USAGE_KEYS = (
     "input_tokens",

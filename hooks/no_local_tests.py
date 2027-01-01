@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-import importlib.util
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import re
 import shlex
 import sys
 
-spec = importlib.util.spec_from_file_location("ci_wait", Path(__file__).with_name("ci-wait.py"))
-ci_wait = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ci_wait)
+from shell_commands import shell_commands
 
 REASON = ("Run tests, typecheck, and lint for task work in GitHub task CI only. "
-          "Follow CI with fleet watch ci.")
+          "Read the result once with gh pr checks.")
 TOOLS = {"vitest", "tsc", "oxlint", "eslint", "knip", "jscpd"}
 SCRIPT = re.compile(r"(?:test|typecheck|lint|check)", re.I)
 PACKAGE = {"npm", "pnpm", "yarn", "bun"}
@@ -57,7 +54,7 @@ def runs_tests(words):
 
 def blocked(command):
     try:
-        return any(runs_tests(words) for words in ci_wait.shell_commands(command))
+        return any(runs_tests(words) for words in shell_commands(command))
     except ValueError:
         return False
 

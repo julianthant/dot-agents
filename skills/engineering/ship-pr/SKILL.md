@@ -1,14 +1,14 @@
 ---
 name: ship-pr
 description: >-
-  Use this skill to take a change written outside a Fleet ticket from cleanup to an open pull
+  Use this skill to take a change written outside a dispatched ticket from cleanup to an open pull
   request: it chains deslop, no-comments, review, done-check and pr, adding interrogate for hard
   work. Not for writing the change (cook) or for reviewing a diff on its own (review).
 ---
 
 # ship-pr
 
-For a change made outside a Fleet ticket. Inside a ticket round the `worker` skill owns the round and the loop owns CI, review and landing, so this skill does not apply.
+For a change made outside a dispatched ticket. Inside one, the coordinating session owns CI, review and landing, so this skill does not apply.
 
 Load each skill in order; stop when the request is met.
 

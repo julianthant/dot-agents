@@ -109,9 +109,9 @@ class HandoffTest(unittest.TestCase):
         message = out["hookSpecificOutput"]["additionalContext"]
         for instruction in (
             "Finish your current step",
-            "bring the progress journal up to date",
-            "fleet handoff --file <progress.md path>",
-            "same lease and stops this session",
+            "bring the progress notes up to date",
+            "report its absolute path",
+            "so the last entry states the next action",
         ):
             self.assertIn(instruction, message)
         self.assertNotIn("worker_done", message)
@@ -139,7 +139,7 @@ class HandoffTest(unittest.TestCase):
         at_limit = transcript.read_text()
         transcript.write_text(at_limit.replace("99990", "99989"))
         self.assertNotIn(
-            "fleet handoff",
+            "`handoff` skill",
             text(run("context-handoff.py", self.payload, **self.env)),
         )
         transcript.write_text(at_limit)
@@ -150,7 +150,7 @@ class HandoffTest(unittest.TestCase):
             HANDOFF_AT_TOKENS="350001",
             **self.env,
         ))
-        self.assertNotIn("fleet handoff", held)
+        self.assertNotIn("`handoff` skill", held)
         self.assertEqual(held, "Context: 350000 tokens used, 0 remaining.")
 
     def test_reads_the_last_usage_from_the_transcript_tail(self):
@@ -230,12 +230,12 @@ class HandoffTest(unittest.TestCase):
                 session = f"size-{window}"
                 self.publish_window(session, window)
                 self.assertNotIn(
-                    "fleet handoff",
+                    "`handoff` skill",
                     text(self.context(at - 1, session=session)),
                 )
                 message = text(self.context(at, session=session))
-                self.assertIn("fleet handoff --file <progress.md path>", message)
-                self.assertIn("same lease and stops this session", message)
+                self.assertIn("report its absolute path", message)
+                self.assertIn("so the last entry states the next action", message)
                 self.assertEqual(
                     self.context(at, session=session), ""
                 )
@@ -251,7 +251,7 @@ class HandoffTest(unittest.TestCase):
             "Context: 100000 tokens used, 100000 remaining.",
         )
         self.assertNotIn(
-            "fleet handoff",
+            "`handoff` skill",
             text(self.context(
                 99999,
                 session="override",
@@ -263,12 +263,12 @@ class HandoffTest(unittest.TestCase):
             session="override",
             HANDOFF_AT_TOKENS="100000",
         ))
-        self.assertIn("fleet handoff --file <progress.md path>", message)
+        self.assertIn("report its absolute path", message)
 
     def test_oversized_override_hands_off_after_skipping_the_threshold(self):
         self.publish_window("backstop", 200000)
         self.assertNotIn(
-            "fleet handoff",
+            "`handoff` skill",
             text(self.context(
                 159999,
                 session="backstop",
@@ -280,7 +280,7 @@ class HandoffTest(unittest.TestCase):
             session="backstop",
             HANDOFF_AT_TOKENS="250000",
         ))
-        self.assertIn("fleet handoff --file <progress.md path>", message)
+        self.assertIn("report its absolute path", message)
         self.assertEqual(self.context(
             200000,
             session="backstop",
@@ -355,36 +355,10 @@ class RepeatTest(unittest.TestCase):
             self.assertEqual(list(Path(t).iterdir()), [], "records nothing")
 
 
-class CiWaitHookTest(unittest.TestCase):
-    def test_blocks_watches_but_allows_one_shot_reads(self):
-        for command in ("gh run watch 123", "gh pr checks 42 --watch", "git push && /usr/bin/gh run watch 4",
-                        "gh -R julianthant/dot-agents pr checks 42 --watch=true"):
-            with self.subTest(command=command):
-                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
-                out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
-                self.assertEqual(out["permissionDecision"], "deny")
-                self.assertIn("fleet watch ci <sha>", out["permissionDecisionReason"])
-        for command in ("gh run view 123", "gh pr list", "gh -R julianthant/agentic-loop issue view 7"):
-            with self.subTest(command=command):
-                out = json.loads(run("ci-wait.py", {"tool_name": "Bash", "tool_input": {"command": command}}))
-                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-                self.assertIn("from FLEET_API_URL", out["hookSpecificOutput"]["permissionDecisionReason"])
-        for command in ("echo 'gh run watch 123'", "gh pr checks 42", "gh -R octo/other issue view 7"):
-            with self.subTest(command=command):
-                self.assertEqual(run("ci-wait.py", {"tool_name": "Bash", "tool_input": {"command": command}}), "")
-
-    def test_routes_grok_shell_reads(self):
-        for tool in ("run_terminal_command", "run_terminal_cmd"):
-            with self.subTest(tool=tool):
-                payload = {"tool_name": tool, "tool_input": {"command": "gh -R julianthant/dot-agents issue view 1"}}
-                out = json.loads(run("ci-wait.py", payload))["hookSpecificOutput"]
-                self.assertEqual(out["permissionDecision"], "deny")
-
-
 class BashGuardsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = {"TMPDIR": self.tmp.name, "CI_WAIT_GRANT": str(Path(self.tmp.name) / "grant.json")}
+        self.env = {"TMPDIR": self.tmp.name}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -393,26 +367,26 @@ class BashGuardsTest(unittest.TestCase):
         return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, **extra}
 
     def test_matches_each_guard_run_alone(self):
-        for script, command in (("ci-wait.py", "gh run watch 1"), ("ci-wait.py", "gh issue view 7"),
-                                ("no_local_tests.py", "npm test"), ("no_local_tests.py", "ls")):
-            with self.subTest(script=script, command=command):
+        for command in ("npm test", "ls", "gh run watch 1", "gh issue view 7"):
+            with self.subTest(command=command):
                 payload = self.payload(command, session_id="s")
-                self.assertEqual(run("bash-guards.py", payload, **self.env), run(script, payload, **self.env))
-        denied = json.loads(run("bash-guards.py", self.payload("gh run watch 1"), **self.env))["hookSpecificOutput"]
+                self.assertEqual(run("bash-guards.py", payload, **self.env),
+                                 run("no_local_tests.py", payload, **self.env))
+        denied = json.loads(run("bash-guards.py", self.payload("npm test"), **self.env))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
-        self.assertIn("fleet watch ci <sha>", denied["permissionDecisionReason"])
+        self.assertIn("GitHub task CI only", denied["permissionDecisionReason"])
         self.assertEqual(run("bash-guards.py", self.payload("ls"), **self.env), "")
 
     def test_joins_the_reasons_of_every_denying_guard(self):
         env = {**self.env, **worker_env(self.tmp.name)}
         for _ in range(3):
-            guard(self.tmp.name, "PostToolUseFailure", "gh run watch 1", **worker_env(self.tmp.name))
-        out = json.loads(run("bash-guards.py", self.payload("gh run watch 1", session_id="s"), **env))
+            guard(self.tmp.name, "PostToolUseFailure", "npm test", **worker_env(self.tmp.name))
+        out = json.loads(run("bash-guards.py", self.payload("npm test", session_id="s"), **env))
         decision = out["hookSpecificOutput"]
         self.assertEqual(decision["hookEventName"], "PreToolUse")
         self.assertEqual(decision["permissionDecision"], "deny")
         self.assertIn("worker report", decision["permissionDecisionReason"])
-        self.assertIn("fleet watch ci <sha>", decision["permissionDecisionReason"])
+        self.assertIn("GitHub task CI only", decision["permissionDecisionReason"])
 
     def test_one_failing_guard_does_not_drop_another_denial(self):
         env = {"PATH": "", **self.env, "ORCA_TERMINAL_HANDLE": "w1"}
@@ -427,7 +401,7 @@ class BashGuardsTest(unittest.TestCase):
                 env=env,
             )
 
-        denied = raw("gh run watch 1")
+        denied = raw("npm test")
         self.assertEqual(denied.returncode, 0, denied.stderr)
         self.assertIn("KeyError", denied.stderr)
         self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")

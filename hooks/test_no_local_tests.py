@@ -35,6 +35,12 @@ class NoLocalTestsTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(no_local_tests.blocked(command))
 
+    def test_heredoc_substitutions_run_only_under_an_unquoted_delimiter(self):
+        for delimiter, expected in (("EOF", True), ("'EOF'", False)):
+            for body in ("$(npm test)", "`npm test`"):
+                with self.subTest(delimiter=delimiter, body=body):
+                    self.assertEqual(no_local_tests.blocked(f"cat <<{delimiter}\n{body}\nEOF"), expected)
+
     def decide(self, platform, command="npm test"):
         payload = {"tool_name": "Bash", "tool_input": {"command": command}}
         with mock.patch("sys.platform", platform), mock.patch("sys.stdin", mock.Mock(read=lambda: json.dumps(payload))), \
@@ -47,7 +53,7 @@ class NoLocalTestsTest(unittest.TestCase):
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertEqual(out["permissionDecisionReason"], no_local_tests.REASON)
         self.assertIn("GitHub task CI only", out["permissionDecisionReason"])
-        self.assertIn("fleet watch ci", out["permissionDecisionReason"])
+        self.assertIn("gh pr checks", out["permissionDecisionReason"])
         self.assertNotIn("WSL", out["permissionDecisionReason"])
         self.assertEqual(self.decide("darwin", "npm run build"), {})
 

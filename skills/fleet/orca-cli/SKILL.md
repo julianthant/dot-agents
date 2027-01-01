@@ -17,7 +17,7 @@ description: >-
 
 Goal: use this session's Orca binary and its matching guide, so a second binary is not a different build.
 
-Never start Grok with `orca orchestration worker-start`. Follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so `/goal` is first.
+Never start Grok with `orca orchestration worker-start`. Follow [Launching Grok by hand](../orchestration/references/grok-launch.md), so `/goal` is first.
 
 Pick the executable once and reuse it. Use `ORCA_CLI_COMMAND` when set. Otherwise use `orca-dev` when `ORCA_DEV_REPO_ROOT` is set. Otherwise, on Linux outside an Orca terminal, use `orca-ide`: bare `orca` there is the GNOME screen reader (`/usr/bin/orca`) and starts speech. Otherwise use `orca`. Below, `ORCA` means that executable. Substitute it; do not run the letters `ORCA` or define a variable with that name, so the same text works in POSIX shells, PowerShell and cmd.exe.
 

@@ -35,7 +35,7 @@ Claude Code analog of Cursor's built-in `/babysit`. The implementation is a loop
    - Review-bot comments (Bugbot and similar automation): classify fix/dismiss/ask before acting, per [`bugbot-triage.md`](references/bugbot-triage.md). Ask by default on security, data, and high-severity findings.
 
 3. **Loop.** Use the Claude Code `loop` skill to pace re-checks. Pick the interval from what you're watching:
-   - Active Fleet task CI run: use `fleet watch ci <full-sha>` in the ticket session.
+   - Active CI run: read `gh pr checks <n>` once per re-check.
    - Awaiting reviewer: 20–30 min heartbeat.
    - Idle but want to catch new comments: hourly.
 

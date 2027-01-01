@@ -197,7 +197,7 @@
     "research": "name-only",
     "domain-modeling": "name-only",
     "why": "name-only",
-    "analyze": "name-only",
+    "analyze": "off",
     "discuss": "name-only",
     "verify-claim": "name-only",
     "create-verification-skill": "name-only",
@@ -209,7 +209,12 @@
     "playwright-frontend": "off",
     "playwright-migration": "off",
     "playwright-pom": "off",
-    "playwright-qa": "off"
+    "playwright-qa": "off",
+    "anthropic-skills:write": "off",
+    "arena": "name-only",
+    "swarm": "name-only",
+    "hillclimb": "name-only",
+    "decision-log": "name-only"
   },
   "enabledPlugins": {
     "chrome-devtools-mcp@claude-plugins-official": false,
@@ -240,9 +245,9 @@
     "swift-lsp@claude-plugins-official": false,
     "tdd@dotclaude": false,
     "test-writer@dotclaude": false,
-    "ponytail@ponytail": true,
+    "ponytail@ponytail": false,
     "vercel@claude-plugins-official": false,
-    "codex@openai-codex": true,
+    "codex@openai-codex": false,
     "engineering@synced": false,
     "design@synced": false,
     "write@synced": false

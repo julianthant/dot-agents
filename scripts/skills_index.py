@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "skills" / "fleet" / "expose" / "scripts"))
 from expose import parse  # noqa: E402
 
 BUCKETS = {
-    "fleet": "Run the Fleet: plan, start, code, review and hand off tickets across agents.",
+    "fleet": "Planning, tickets, handoff and Orca skills.",
     "engineering": "Design, build, debug, review and ship code.",
     "testing": "Prove behaviour: tests, verification, benchmarks and browser automation.",
     "ui": "Design, build and review user interfaces.",

@@ -359,9 +359,17 @@ class BashGuardsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = {"TMPDIR": self.tmp.name}
+        for script in ("bash-guards.py", "no_local_tests.py"):
+            self.mac(script).write_text(
+                f"import runpy, sys\nsys.platform = 'darwin'\nsys.path.insert(0, {str(HERE)!r})\n"
+                f"runpy.run_path({str(HERE / script)!r}, run_name='__main__')\n"
+            )
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def mac(self, script):
+        return Path(self.tmp.name) / f"mac-{script}"
 
     def payload(self, command, **extra):
         return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, **extra}
@@ -370,18 +378,18 @@ class BashGuardsTest(unittest.TestCase):
         for command in ("npm test", "ls", "gh run watch 1", "gh issue view 7"):
             with self.subTest(command=command):
                 payload = self.payload(command, session_id="s")
-                self.assertEqual(run("bash-guards.py", payload, **self.env),
-                                 run("no_local_tests.py", payload, **self.env))
-        denied = json.loads(run("bash-guards.py", self.payload("npm test"), **self.env))["hookSpecificOutput"]
+                self.assertEqual(run(self.mac("bash-guards.py"), payload, **self.env),
+                                 run(self.mac("no_local_tests.py"), payload, **self.env))
+        denied = json.loads(run(self.mac("bash-guards.py"), self.payload("npm test"), **self.env))["hookSpecificOutput"]
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn("GitHub task CI only", denied["permissionDecisionReason"])
-        self.assertEqual(run("bash-guards.py", self.payload("ls"), **self.env), "")
+        self.assertEqual(run(self.mac("bash-guards.py"), self.payload("ls"), **self.env), "")
 
     def test_joins_the_reasons_of_every_denying_guard(self):
         env = {**self.env, **worker_env(self.tmp.name)}
         for _ in range(3):
             guard(self.tmp.name, "PostToolUseFailure", "npm test", **worker_env(self.tmp.name))
-        out = json.loads(run("bash-guards.py", self.payload("npm test", session_id="s"), **env))
+        out = json.loads(run(self.mac("bash-guards.py"), self.payload("npm test", session_id="s"), **env))
         decision = out["hookSpecificOutput"]
         self.assertEqual(decision["hookEventName"], "PreToolUse")
         self.assertEqual(decision["permissionDecision"], "deny")
@@ -393,7 +401,7 @@ class BashGuardsTest(unittest.TestCase):
 
         def raw(command):
             return subprocess.run(
-                [sys.executable, str(HERE / "bash-guards.py")],
+                [sys.executable, str(self.mac("bash-guards.py"))],
                 input=json.dumps(self.payload(command)),
                 capture_output=True,
                 check=False,

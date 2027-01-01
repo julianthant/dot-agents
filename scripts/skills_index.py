@@ -59,12 +59,7 @@ def readme(root: Path) -> str:
         for path in sorted((root / "skills" / bucket).glob("*/SKILL.md")):
             header = parse(path.read_text())
             rel = path.relative_to(root).as_posix()
-            link = f"- [{header['name']}]({rel})"
-            description = summary(header["description"])
-            if bucket == "deprecated" and "Fleet" in description:
-                rows.append(link)
-            else:
-                rows.append(f"{link} — {description}")
+            rows.append(f"- [{header['name']}]({rel}) — {summary(header['description'])}")
         lines += ["", f"## {bucket}", "", blurb, ""] + (rows or ["None yet."])
     return "\n".join(lines) + "\n"
 

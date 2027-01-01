@@ -120,14 +120,14 @@ None yet.
 Skills on their way out; not in the plugin.
 
 - [babysit](skills/deprecated/babysit/SKILL.md) — Use this skill when an open PR needs shepherding to mergeable without re-prompting: resolve merge conflicts, fix failing checks, act on review and bot comments, and loop until it is green and clean or a design choice needs the user.
-- [dev-auto](skills/deprecated/dev-auto/SKILL.md)
+- [dev-auto](skills/deprecated/dev-auto/SKILL.md) — Use this skill in the operator's assistant session to help the operator manage Fleet coders.
 - [fix-ci](skills/deprecated/fix-ci/SKILL.md) — Use this skill when CI or PR checks are failing and need to go green: find the failing jobs, read the logs down to the first real error, apply the smallest safe fix, push and repeat.
-- [fleet-setup](skills/deprecated/fleet-setup/SKILL.md)
+- [fleet-setup](skills/deprecated/fleet-setup/SKILL.md) — Set up Fleet on this machine or account and prepare the current project.
 - [playwright-ci](skills/deprecated/playwright-ci/SKILL.md) — Production-ready CI/CD configurations for Playwright — GitHub Actions, GitLab CI, CircleCI, Azure DevOps, Jenkins, Docker, parallel sharding, reporting, code coverage, and global setup/teardown.
 - [playwright-core](skills/deprecated/playwright-core/SKILL.md) — Battle-tested Playwright patterns for writing and debugging reliable E2E, API, component, visual, accessibility, and security tests.
 - [playwright-frontend](skills/deprecated/playwright-frontend/SKILL.md) — For frontend engineers authoring UI — how to make components reliably locatable by tests and AI agents.
 - [playwright-migration](skills/deprecated/playwright-migration/SKILL.md) — Step-by-step migration guides for moving to Playwright from Cypress or Selenium/WebDriver — command mappings, architecture changes, and incremental adoption strategies.
 - [playwright-pom](skills/deprecated/playwright-pom/SKILL.md) — Page Object Model patterns for Playwright — when to use POM, how to structure page objects, and when fixtures or helpers are a better fit.
 - [playwright-qa](skills/deprecated/playwright-qa/SKILL.md) — QA engineering workflows on top of Playwright.
-- [reviewer](skills/deprecated/reviewer/SKILL.md)
-- [worker](skills/deprecated/worker/SKILL.md)
+- [reviewer](skills/deprecated/reviewer/SKILL.md) — Review one Fleet ticket at the exact SHA in the brief.
+- [worker](skills/deprecated/worker/SKILL.md) — Own one Fleet ticket from its first round to merge.

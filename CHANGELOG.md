@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Claude settings template turns off `analyze`, the duplicate `anthropic-skills:write` and the
+  `codex` plugin. `arena`, `swarm`, `hillclimb` and `decision-log` are listed by name only.
 - Fleet no longer runs work. The `ci-wait` hook is gone, so `gh` reads run directly in every project.
   `dev-auto`, `fleet-setup`, `worker` and `reviewer` moved to `deprecated`. The shared instructions,
   `tickets`, `handoff` and `dev-plan` no longer name `fleet` commands. Roadmap keeps tracking projects.

@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- `ci-wait` no longer covers `julianthant/hr-relay`, which stopped using Fleet. Its `gh` issue, pull
-  request and CI reads run directly. `dot-agents` and `agentic-loop` keep the Fleet route.
+- Fleet no longer runs work. The `ci-wait` hook is gone, so `gh` reads run directly in every project.
+  `dev-auto`, `fleet-setup`, `worker` and `reviewer` moved to `deprecated`. The shared instructions,
+  `tickets`, `handoff` and `dev-plan` no longer name `fleet` commands. Roadmap keeps tracking projects.
 - Fleet has no orchestrator session: `dev-auto` is one operator's-assistant session that answers listed
   questions with `fleet decisions answer` on the operator's word, and `two-sessions` is gone.
   `worker`, `tickets`, `dev-plan`, the shared `AGENTS.md` and Claude's instructions describe the

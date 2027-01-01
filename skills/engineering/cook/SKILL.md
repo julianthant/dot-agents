@@ -44,7 +44,7 @@ Stopping mid-task is the `handoff` skill. A new subject in the same conversation
 - Run each check on the surface the change ships on, where the repository's instructions allow it. When tests run only in CI, push and read the CI result. A verdict is VERIFIED, NOT VERIFIED or INCONCLUSIVE. Inconclusive or wrong-surface is not a pass, so say so.
 - Ship with `ship-pr`, then the project's own verify skill on the real surface if it has one.
 
-Inside a Fleet ticket round the `worker` skill owns the round and its commands and gates win; a playbook supplies only the method.
+Inside a dispatched ticket the brief’s commands and gates win; a playbook supplies only the method.
 
 ## Autonomy
 

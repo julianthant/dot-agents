@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-GUARDS = ("repeat-failure-guard.py", "ci-wait.py", "no_local_tests.py")
+GUARDS = ("repeat-failure-guard.py", "no_local_tests.py")
 
 
 def run_guard(name, event):

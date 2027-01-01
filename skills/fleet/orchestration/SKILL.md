@@ -21,7 +21,7 @@ description: >-
 
 Goal: load the orchestration guide from this session's binary, so the workers match that build.
 
-Never substitute a non-Orca subagent when the user asked for Orca orchestration. Never start Grok with `orca orchestration worker-start`; follow [Launching Grok by hand](../dev-auto/SKILL.md#launching-grok-by-hand), so `/goal` is first.
+Never substitute a non-Orca subagent when the user asked for Orca orchestration. Never start Grok with `orca orchestration worker-start`; follow [Launching Grok by hand](references/grok-launch.md), so `/goal` is first.
 
 Pick the executable once and reuse it. Use `ORCA_CLI_COMMAND` when set. Otherwise use `orca-dev` when `ORCA_DEV_REPO_ROOT` is set. Otherwise, on Linux outside an Orca terminal, use `orca-ide`: bare `orca` there is the GNOME screen reader (`/usr/bin/orca`) and starts speech. Otherwise use `orca`. Below, `ORCA` means that executable. Substitute it; do not run the letters `ORCA` or define a variable with that name, so the same text works in POSIX shells, PowerShell and cmd.exe.
 

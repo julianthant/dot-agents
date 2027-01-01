@@ -6,8 +6,8 @@ instructions (`AGENTS.md`), subagent roles (`agents/`, `platforms/`), hooks (`ho
 
 ## What belongs here
 
-- A skill that more than one agent tool uses, or that the Fleet workflow names: one folder at
-  `skills/<bucket>/<name>/` holding `SKILL.md` and everything it reads.
+- Skills shared by multiple agent tools. Each lives in `skills/<bucket>/<name>/` with its
+  `SKILL.md` and everything it reads.
 - Shared instructions, subagent roles and hooks that apply to every repository.
 - Scripts and CI that keep the above valid.
 
@@ -26,7 +26,7 @@ instructions (`AGENTS.md`), subagent roles (`agents/`, `platforms/`), hooks (`ho
 
 | Bucket | Holds | In the plugin |
 | --- | --- | --- |
-| `fleet` | Running the Fleet: planning, tickets, workers, reviewers, handoff, Orca | yes |
+| `fleet` | Planning, tickets, handoff and Orca skills | yes |
 | `engineering` | Designing, building, debugging, reviewing and shipping code | yes |
 | `testing` | Tests, verification, benchmarks and browser automation | yes |
 | `ui` | Interface design, building and review | yes |

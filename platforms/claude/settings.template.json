@@ -245,7 +245,7 @@
     "swift-lsp@claude-plugins-official": false,
     "tdd@dotclaude": false,
     "test-writer@dotclaude": false,
-    "ponytail@ponytail": false,
+    "ponytail@ponytail": true,
     "vercel@claude-plugins-official": false,
     "codex@openai-codex": false,
     "engineering@synced": false,

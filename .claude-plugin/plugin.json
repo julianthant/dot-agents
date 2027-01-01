@@ -1,7 +1,7 @@
 {
   "name": "dot-agents",
   "version": "0.1.0",
-  "description": "Fleet, engineering, testing, UI and writing skills shared by every coding agent on one machine.",
+  "description": "Planning, engineering, testing, UI and writing skills shared by every coding agent on one machine.",
   "skills": [
     "./skills/fleet/",
     "./skills/engineering/",
